@@ -18,6 +18,7 @@ const LOG_FILE: &str = "server.log";
 const KEPT_PORT_FILE: &str = "server.port";
 const STRICT_FILE: &str = "strict";
 const SERVED_PORTS_FILE: &str = "served-ports";
+const ORIGIN_FILE: &str = "origin";
 
 /// The longest socket path, in bytes, that `bind` and `connect` accept: the size of `sun_path` less its final NUL.
 pub const SOCKET_PATH_LIMIT: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
@@ -75,6 +76,11 @@ impl Prepared {
     /// The ports a strict home served, which a strict start does not take again.
     pub fn served_ports(&self) -> PathBuf {
         self.folder.join(SERVED_PORTS_FILE)
+    }
+
+    /// The named origin of the web app behind a reverse proxy (`quadratique server origin set <origin>`), when one is set.
+    pub fn origin(&self) -> PathBuf {
+        self.folder.join(ORIGIN_FILE)
     }
 }
 

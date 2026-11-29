@@ -640,3 +640,260 @@ fn the_first_start_after_strict_off_makes_a_new_token_even_with_no_strict_start_
         "the old token outlived strict on and off"
     );
 }
+
+fn origin_setting(home: &Home, elsewhere: &Path, args: &[&str]) -> crate::support::Run {
+    home.quadratique(elsewhere)
+        .args(["server", "origin"])
+        .args(args)
+        .run()
+}
+
+/// A reverse proxy as Caddy's `reverse_proxy` is by default: it passes the bytes of each connection to `target`
+/// unchanged, `Host` and `Origin` included. It runs until the test ends.
+fn proxy(listener: std::net::TcpListener, target: String) {
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(client) = client else { return };
+            let Ok(server) = std::net::TcpStream::connect(&target) else {
+                return;
+            };
+            let (mut from_client, mut to_server) = (
+                client.try_clone().expect("the client side"),
+                server.try_clone().expect("the server side"),
+            );
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_client, &mut to_server);
+                let _ = to_server.shutdown(std::net::Shutdown::Write);
+            });
+            let (mut from_server, mut to_client) = (server, client);
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from_server, &mut to_client);
+                let _ = to_client.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    });
+}
+
+/// `request` sent to the proxy at `proxy_port`, as a browser at `origin` sends it: `{host}` is the origin's authority.
+fn through_proxy(proxy_port: u16, origin: &str, request: &str) -> (u16, String) {
+    let authority = origin.strip_prefix("http://").expect("an http origin");
+    let request = request.replace("{host}", authority);
+    exchange_at(&format!("127.0.0.1:{proxy_port}"), &request)
+}
+
+fn exchange_at(address: &str, request: &str) -> (u16, String) {
+    let (address, request) = (address.to_owned(), request.to_owned());
+    let answer = within("a request through the proxy", async move {
+        let mut stream = TcpStream::connect(&address).await.expect("a connection");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("the request is sent");
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.expect("an answer");
+        String::from_utf8_lossy(&answer).into_owned()
+    });
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .expect("a status");
+    (status, body.to_owned())
+}
+
+/// The owner's proxy listens on a name under `.localhost` and sends each request on, `Host` and `Origin` unchanged, to
+/// the web app's loopback port: with `server origin set`, `ui` links to that name, the page pairs and calls there, and
+/// `server status` says both addresses; the numeric address still answers, and nothing else does.
+#[test]
+fn behind_a_reverse_proxy_the_web_app_pairs_and_answers_at_the_named_origin() {
+    let home = Home::new();
+    let elsewhere = outside();
+    let app = built_app(elsewhere.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port for the proxy");
+    let proxy_port = listener.local_addr().expect("its address").port();
+    let named = format!("http://quadratique.localhost:{proxy_port}");
+
+    let set = origin_setting(&home, elsewhere.path(), &["set", &format!("{named}/")]).ok();
+    assert_eq!(set["origin"], named, "{set}");
+    assert_eq!(set["from"], "the next start of the server", "{set}");
+    let printed = ui_url(&home, elsewhere.path(), &app);
+    let status = server_status(&home, elsewhere.path());
+    let address = status["address"]
+        .as_str()
+        .expect("the loopback address")
+        .to_owned();
+    proxy(
+        listener,
+        origin(&address)
+            .strip_prefix("http://")
+            .expect("an http address")
+            .to_owned(),
+    );
+
+    assert_eq!(printed["url"], format!("{named}/"), "{printed}");
+    assert!(
+        link_of(&printed).starts_with(&format!("{named}/#pair=")),
+        "{printed}"
+    );
+    assert_eq!(status["web"], format!("{named}/"), "{status}");
+    assert!(address.starts_with("http://127.0.0.1:"), "{status}");
+    let (_, code) = link_of(&printed)
+        .split_once("#pair=")
+        .map(|(url, code)| (url.to_owned(), code.to_owned()))
+        .expect("a code");
+    let body = json!({ "code": code }).to_string();
+    let (redeemed, answer) = through_proxy(
+        proxy_port,
+        &named,
+        &format!(
+            "POST /session HTTP/1.1\r\nHost: {{host}}\r\nOrigin: http://{{host}}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert_eq!(redeemed, 200, "{answer}");
+    let token = serde_json::from_str::<Value>(&answer).expect("a JSON answer")["token"]
+        .as_str()
+        .expect("a token")
+        .to_owned();
+    let call = |host: &str, origin: &str| {
+        exchange_at(
+            &format!("127.0.0.1:{proxy_port}"),
+            &format!(
+                "POST /web/capabilities/project.list HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .0
+    };
+    let authority = named.strip_prefix("http://").expect("an http origin");
+    let numeric = origin(&address)
+        .strip_prefix("http://")
+        .expect("an address");
+    assert_eq!(call(authority, &named), 200, "the page at {named}");
+    assert_eq!(
+        through_proxy(
+            proxy_port,
+            &named,
+            "GET /issues/ABC-1 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .0,
+        200,
+        "the issue page at {named}"
+    );
+    assert_eq!(listed_with(&address, &token), 200, "the page at {address}");
+    for (host, origin) in [
+        (authority, format!("http://{numeric}")),
+        (numeric, named.clone()),
+        (authority, format!("https://{authority}")),
+        (
+            "quadratique.localhost",
+            "http://quadratique.localhost".to_owned(),
+        ),
+        (
+            &format!("other.localhost:{proxy_port}") as &str,
+            format!("http://other.localhost:{proxy_port}"),
+        ),
+    ] {
+        assert_eq!(call(host, &origin), 403, "Host {host}, Origin {origin}");
+    }
+    stop(&home, elsewhere.path());
+}
+
+/// `server origin clear` forgets the origin from the next start: `ui` links to the numeric address again, which a
+/// browser paired there kept, and `server status` says it alone.
+#[test]
+fn after_server_origin_clear_the_next_start_answers_only_at_its_numeric_address() {
+    let home = Home::new();
+    let elsewhere = outside();
+    let app = built_app(elsewhere.path());
+    origin_setting(
+        &home,
+        elsewhere.path(),
+        &["set", "http://quadratique.localhost"],
+    )
+    .ok();
+    let named = ui_url(&home, elsewhere.path(), &app);
+    assert_eq!(named["url"], "http://quadratique.localhost/", "{named}");
+
+    let cleared = origin_setting(&home, elsewhere.path(), &["clear"]).ok();
+    let still = server_status(&home, elsewhere.path());
+    stop(&home, elsewhere.path());
+    let after = ui_url(&home, elsewhere.path(), &app);
+    let status = server_status(&home, elsewhere.path());
+    stop(&home, elsewhere.path());
+
+    assert_eq!(cleared["origin"], Value::Null, "{cleared}");
+    assert_eq!(
+        still["web"], "http://quadratique.localhost/",
+        "clear changed the running server: {still}"
+    );
+    let url = url_of(&after);
+    assert!(url.starts_with("http://127.0.0.1:"), "{after}");
+    assert_eq!(status["web"], json!(url), "{status}");
+    assert_eq!(status.get("address"), None, "{status}");
+    assert!(!home.path().join("origin").exists());
+}
+
+#[test]
+fn an_origin_other_than_a_name_under_localhost_is_refused_and_says_why() {
+    let home = Home::new();
+    let elsewhere = outside();
+
+    for (given, why) in [
+        ("http://quadratique.example", "does not end in .localhost"),
+        ("http://127.0.0.1:4100", "does not end in .localhost"),
+        (
+            "quadratique.localhost",
+            "does not start with http:// or https://",
+        ),
+        ("http://quadratique.localhost/app", "has a path"),
+        ("http://me@quadratique.localhost", "has a user name"),
+    ] {
+        let refused = origin_setting(&home, elsewhere.path(), &["set", given]);
+        assert_eq!(refused.code, 3, "{given}: {refused:?}");
+        assert!(refused.stderr.contains("invalid-input"), "{refused:?}");
+        assert!(refused.stderr.contains(why), "{given}: {refused:?}");
+    }
+    assert!(!home.path().join("origin").exists());
+}
+
+/// Strict mode gives each start a new address, and a named origin keeps one for every start: setting either while the
+/// other is on is refused, says which to turn off, and changes nothing.
+#[test]
+fn strict_mode_and_a_named_origin_refuse_each_other() {
+    let home = Home::new();
+    let elsewhere = outside();
+
+    strict(&home, elsewhere.path(), "on");
+    let refused = origin_setting(
+        &home,
+        elsewhere.path(),
+        &["set", "http://quadratique.localhost"],
+    );
+    assert_eq!(refused.code, 3, "{refused:?}");
+    assert!(
+        refused.stderr.contains("strict mode is on")
+            && refused.stderr.contains("quadratique server strict off"),
+        "{refused:?}"
+    );
+    assert!(!home.path().join("origin").exists());
+
+    strict(&home, elsewhere.path(), "off");
+    origin_setting(
+        &home,
+        elsewhere.path(),
+        &["set", "http://quadratique.localhost"],
+    )
+    .ok();
+    let refused = home
+        .quadratique(elsewhere.path())
+        .args(["server", "strict", "on"])
+        .run();
+    assert_eq!(refused.code, 3, "{refused:?}");
+    assert!(
+        refused.stderr.contains("http://quadratique.localhost")
+            && refused.stderr.contains("quadratique server origin clear"),
+        "{refused:?}"
+    );
+    assert!(!home.path().join("strict").exists());
+}

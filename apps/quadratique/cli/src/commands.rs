@@ -25,12 +25,12 @@ pub fn all() -> Vec<CliCommand<Context>> {
         ),
         command(
             "server",
-            "server status: whether the server of this home runs, and the address of its web app (web) while that listens. server stop: stop it. server strict on: for a machine whose other accounts you do not trust; from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart and quadratique ui --open lets the browser in again. server strict off: back to the default from the next start, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Neither starts a server. server sign-out: a new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
+            "server status: whether the server of this home runs, and the address of its web app (web) while that listens; behind a named origin, web is that origin and address is where the proxy sends it. server stop: stop it. server strict on: for a machine whose other accounts you do not trust; from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart and quadratique ui --open lets the browser in again. server strict off: back to the default from the next start, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. server origin set <origin>: from the next start of the server, the web app also answers at that origin, behind your reverse proxy, and quadratique ui links there; give http or https and a host that is localhost or ends in .localhost, such as http://quadratique.localhost, and pin the port the proxy sends to with serve --port. server origin clear: forget it. Strict and an origin are never on together. None of these starts a server. server sign-out: a new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
             |args, io| server_command(args, io).boxed(),
         ),
         command(
             "ui",
-            "Make sure the server runs and its web app listens, and print the address of the web app (url), a one-time link that lets a browser in (link, valid 60 seconds and once), and addressKept: whether the server keeps that address across restarts (false under server strict on). ui --open: instead of printing the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; opened: true means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
+            "Make sure the server runs and its web app listens, and print the address of the web app (url; the named origin of server origin set when one is set), a one-time link that lets a browser in (link, valid 60 seconds and once), and addressKept: whether the server keeps that address across restarts (false under server strict on). ui --open: instead of printing the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; opened: true means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
             |args, io| ui(args, io).boxed(),
         ),
         command("init", crate::init::USAGE, |args, io| {
@@ -225,8 +225,10 @@ async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
     let answer = match words(&args)[..] {
         ["status"] => status(&home).await,
         ["stop"] => stop(&home).await,
-        ["strict", "on"] => set_strict(&home, true).await,
-        ["strict", "off"] => set_strict(&home, false).await,
+        ["strict", "on"] => return settled(io, set_strict(&home, true)),
+        ["strict", "off"] => return settled(io, set_strict(&home, false)),
+        ["origin", "set", origin] => return settled(io, set_origin(&home, Some(origin))),
+        ["origin", "clear"] => return settled(io, set_origin(&home, None)),
         ["sign-out"] => match sign_out(&home).await {
             Ok(value) => Ok(value),
             Err(message) => return report(io, Kind::Unavailable, message),
@@ -235,7 +237,7 @@ async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
             return report(
                 io,
                 Kind::InvalidInput,
-                "Give one of: quadratique server status, quadratique server stop, quadratique server strict on, quadratique server strict off, quadratique server sign-out.",
+                "Give one of: quadratique server status, quadratique server stop, quadratique server strict on, quadratique server strict off, quadratique server origin set <origin>, quadratique server origin clear, quadratique server sign-out.",
             );
         }
     };
@@ -344,8 +346,14 @@ fn answered_over_socket(home: &Home, identity: &server::Identity) -> Value {
     if let Some(kept) = kept_by(home, identity) {
         value["addressKept"] = json!(kept);
     }
-    if let Some(web) = &identity.web {
-        value["web"] = json!(web);
+    // Behind a proxy, `web` is where the browser goes, and `address` is where the proxy sends it.
+    match (&identity.web, &identity.origin) {
+        (Some(address), Some(origin)) => {
+            value["web"] = json!(origin);
+            value["address"] = json!(address);
+        }
+        (Some(web), None) => value["web"] = json!(web),
+        (None, _) => {}
     }
     value
 }
@@ -359,13 +367,52 @@ fn unreachable(home: &Home, reason: String) -> Value {
     })
 }
 
+/// The answer of a setting: its value, or why it was refused.
+fn settled(io: &mut CliIo, answer: Result<Value, (Kind, String)>) -> i32 {
+    match answer {
+        Ok(value) => {
+            print_json(io, &value);
+            exit::VALUE
+        }
+        Err((kind, message)) => report(io, kind, message),
+    }
+}
+
+/// A setting that names what it conflicts with is the caller's to change; a folder it cannot write is not.
+fn setting_refused(home: &Home, error: server::SettingError) -> (Kind, String) {
+    match error {
+        server::SettingError::Refused(reason) => (Kind::InvalidInput, reason),
+        server::SettingError::Io(error) => (
+            Kind::Unavailable,
+            home.unusable(error, background::Attempt::Start).to_string(),
+        ),
+    }
+}
+
 /// The setting applies from the next start of the server: neither turning it on nor off starts or changes one.
-async fn set_strict(home: &Home, on: bool) -> Result<Value, background::LifeError> {
-    server::set_strict(home.prepared(), on)
-        .map_err(|error| home.unusable(error, background::Attempt::Start))?;
+fn set_strict(home: &Home, on: bool) -> Result<Value, (Kind, String)> {
+    server::set_strict(home.prepared(), on).map_err(|error| setting_refused(home, error))?;
     Ok(located(
         home,
         json!({ "strict": on, "from": "the next start of the server" }),
+    ))
+}
+
+/// The named origin of the web app behind a reverse proxy, from the next start of the server, or none. Like strict, it
+/// starts and changes no server.
+fn set_origin(home: &Home, origin: Option<&str>) -> Result<Value, (Kind, String)> {
+    let named = origin
+        .map(server::NamedOrigin::parse)
+        .transpose()
+        .map_err(|reason| (Kind::InvalidInput, reason))?;
+    server::set_named_origin(home.prepared(), named.as_ref())
+        .map_err(|error| setting_refused(home, error))?;
+    Ok(located(
+        home,
+        json!({
+            "origin": named.map(|named| named.to_string()),
+            "from": "the next start of the server",
+        }),
     ))
 }
 

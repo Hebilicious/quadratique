@@ -592,7 +592,12 @@ async fn every_route_answers_as_the_route_table_says_and_only_under_the_servers_
 
     for (method, path, extra, status) in routes {
         let body = (method == "POST").then(|| json!({}));
-        for host in [foreign_host.as_str(), localhost.as_str()] {
+        // A name under `.localhost` is no exception without `server origin set`.
+        for host in [
+            foreign_host.as_str(),
+            localhost.as_str(),
+            "quadratique.localhost",
+        ] {
             let mut headers = vec![("Host", host)];
             headers.extend_from_slice(extra);
             let refused = request(site.address(), method, path, &headers, body.clone()).await;
@@ -736,4 +741,204 @@ async fn a_second_host_header_or_an_absolute_request_line_of_another_authority_i
         absolute_own.status, 200,
         "an absolute request line of the own authority"
     );
+}
+
+/// A server of a home whose named origin is `named`, with `strict` on or off, and its built app.
+async fn start_named(named: &str, strict: bool) -> (Server, TempDir, TempDir) {
+    let app = tempfile::tempdir().expect("a folder for the built app");
+    built(app.path());
+    let home = crate::support::private_home();
+    let origin = server::NamedOrigin::parse(named).expect("a named origin");
+    server::set_named_origin(&prepared(home.path()), Some(&origin)).expect("the origin is kept");
+    if strict {
+        // `server strict on` refuses while an origin is set: only a hand-edited home has both.
+        std::fs::write(home.path().join("strict"), "on\n").expect("the strict file");
+    }
+    let server = within(
+        "the server's start",
+        server::start_with(
+            &Paths::in_home(home.path()).expect("an absolute home"),
+            server::loopback(),
+            WebApp::Directory(app.path().to_path_buf()),
+            watcher::EVERY,
+            Waits::default(),
+        ),
+    )
+    .await
+    .expect("the server starts");
+    (server, home, app)
+}
+
+/// With `server origin set http://quadratique.localhost`, the requests a reverse proxy passes on unchanged are served
+/// as the ones under the numeric address: each route table row answers the same under either, the link of `ui` names
+/// the named origin, and the identity says both. A page of one calling under the other, another name, the named host
+/// with a port, or the named host with another scheme is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_a_named_origin_every_route_answers_under_it_as_under_the_numeric_address() {
+    let (server, home, _app) = start_named("http://quadratique.localhost/", false).await;
+    let issued = pair(home.path(), false).await;
+    let address = server.web().expect("the web app listens").address;
+    let identity = server::identity_over_socket(&prepared(home.path()))
+        .await
+        .expect("the identity");
+    let named_host = "quadratique.localhost";
+    let named = "http://quadratique.localhost";
+    let numeric_host = address.to_string();
+    let numeric = format!("http://{address}");
+
+    assert_eq!(issued.url, "http://quadratique.localhost/");
+    assert!(
+        issued
+            .link
+            .starts_with("http://quadratique.localhost/#pair=")
+    );
+    assert_eq!(
+        identity.origin.as_deref(),
+        Some("http://quadratique.localhost/")
+    );
+    assert_eq!(identity.web, Some(format!("{numeric}/")));
+    let code = code_of(&issued);
+    let refused = request(
+        address,
+        "POST",
+        "/session",
+        &[("Host", named_host), ("Origin", numeric.as_str())],
+        Some(json!({ "code": code })),
+    )
+    .await;
+    assert_eq!(
+        refused.status, 403,
+        "a code sent under the named host from the numeric origin"
+    );
+    let redeemed = request(
+        address,
+        "POST",
+        "/session",
+        &[("Host", named_host), ("Origin", named)],
+        Some(json!({ "code": code })),
+    )
+    .await;
+    assert_eq!(redeemed.status, 200, "{}", redeemed.body);
+    let bearer = format!("Bearer {}", token_of(&redeemed));
+
+    for (host, origin) in [
+        (named_host, named),
+        (numeric_host.as_str(), numeric.as_str()),
+    ] {
+        let page = [("Origin", origin), ("Authorization", bearer.as_str())];
+        let rows: [Row; 7] = [
+            ("GET", "/", &[], 200),
+            ("HEAD", "/issues/DEM-1", &[], 200),
+            ("GET", "/assets/app-1a2b.js", &[], 200),
+            ("GET", "/server", &[], 404),
+            ("POST", "/web/capabilities/project.list", &page, 200),
+            ("POST", "/webmcp/capabilities/issue.list", &page, 200),
+            (
+                "POST",
+                "/web/capabilities/project.list",
+                &[("Origin", origin)],
+                401,
+            ),
+        ];
+        for (method, path, extra, status) in rows {
+            let body = (method == "POST").then(|| json!({}));
+            let mut headers = vec![("Host", host)];
+            headers.extend_from_slice(extra);
+            let answer = request(address, method, path, &headers, body).await;
+            assert_eq!(
+                answer.status, status,
+                "{method} {path} under {host}: {}",
+                answer.body
+            );
+        }
+    }
+
+    let with_port = format!("{named_host}:{}", address.port());
+    let secure = "https://quadratique.localhost";
+    for (host, origin) in [
+        (named_host, numeric.as_str()),
+        (numeric_host.as_str(), named),
+        (named_host, secure),
+        ("other.localhost", "http://other.localhost"),
+        (with_port.as_str(), format!("http://{with_port}").as_str()),
+    ] {
+        let call = request(
+            address,
+            "POST",
+            "/web/capabilities/project.list",
+            &[
+                ("Host", host),
+                ("Origin", origin),
+                ("Authorization", bearer.as_str()),
+            ],
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(call.status, 403, "Host {host}, Origin {origin}");
+    }
+    for host in ["other.localhost", with_port.as_str()] {
+        let page = request(address, "GET", "/", &[("Host", host)], None).await;
+        assert_eq!(page.status, 403, "the page under {host}");
+    }
+}
+
+/// An `https` origin is the origin a browser sends for a proxy that ends TLS: `Host` is the same name, `Origin` names
+/// the scheme.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_https_origin_is_served_with_its_own_scheme_only() {
+    let (server, home, _app) = start_named("https://quadratique.localhost", false).await;
+    let issued = pair(home.path(), false).await;
+    let address = server.web().expect("the web app listens").address;
+    let code = code_of(&issued);
+
+    let plain = request(
+        address,
+        "POST",
+        "/session",
+        &[
+            ("Host", "quadratique.localhost"),
+            ("Origin", "http://quadratique.localhost"),
+        ],
+        Some(json!({ "code": code })),
+    )
+    .await;
+    let secure = request(
+        address,
+        "POST",
+        "/session",
+        &[
+            ("Host", "quadratique.localhost"),
+            ("Origin", "https://quadratique.localhost"),
+        ],
+        Some(json!({ "code": code })),
+    )
+    .await;
+
+    assert_eq!(issued.url, "https://quadratique.localhost/");
+    assert_eq!(plain.status, 403, "the http origin of an https setting");
+    assert_eq!(secure.status, 200, "{}", secure.body);
+}
+
+/// A home that has both settings, which only a hand edit makes, is strict: the named origin is not served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_with_both_strict_and_a_named_origin_is_strict() {
+    let (server, home, _app) = start_named("http://quadratique.localhost", true).await;
+    let issued = pair(home.path(), false).await;
+    let address = server.web().expect("the web app listens").address;
+    let identity = server::identity_over_socket(&prepared(home.path()))
+        .await
+        .expect("the identity");
+
+    let named = request(
+        address,
+        "GET",
+        "/",
+        &[("Host", "quadratique.localhost")],
+        None,
+    )
+    .await;
+
+    assert_eq!(issued.url, format!("http://{address}/"));
+    assert_eq!(identity.origin, None);
+    assert_eq!(named.status, 403);
 }

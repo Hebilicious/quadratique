@@ -15,6 +15,7 @@ use crate::app::Context;
 use crate::assets::media_type;
 use crate::domain::{Actor, Binding, Caller, WorkingCopy};
 use crate::pairing::{BearerGuard, Pairing};
+use crate::server::NamedOrigin;
 use crate::store::Store;
 
 pub const WEB_TARGET: &str = "web";
@@ -94,24 +95,42 @@ struct AppFile {
     media_type: &'static str,
 }
 
+/// Where the web app answers: its own numeric address once it listens, and the named origin behind the owner's proxy
+/// when one was set at the start.
 #[derive(Clone, Default)]
-pub struct Origin(Arc<OnceLock<SocketAddr>>);
+pub struct Origin {
+    address: Arc<OnceLock<SocketAddr>>,
+    named: Option<NamedOrigin>,
+}
 
 impl Origin {
+    pub fn named(named: Option<NamedOrigin>) -> Origin {
+        Origin {
+            address: Arc::default(),
+            named,
+        }
+    }
+
     pub fn set(&self, address: SocketAddr) {
-        let _ = self.0.set(address);
+        let _ = self.address.set(address);
     }
 
     pub fn address(&self) -> Option<SocketAddr> {
-        self.0.get().copied()
+        self.address.get().copied()
     }
 
-    /// Only the numeric address: `localhost` may resolve to `[::1]`, where another account can listen on the same port.
-    fn hosts(&self) -> Vec<String> {
-        self.0
-            .get()
-            .map(|address| vec![address.to_string()])
-            .unwrap_or_default()
+    /// The origin a page served under `host` has, when `host` is one this server answers to. Only the numeric address
+    /// (`localhost` may resolve to `[::1]`, where another account can listen on the same port) and the named origin,
+    /// which only the owner's proxy forwards; nothing before the web app listens.
+    fn page_origin(&self, host: &str) -> Option<String> {
+        let address = self.address()?.to_string();
+        if host == address {
+            return Some(format!("http://{address}"));
+        }
+        self.named
+            .as_ref()
+            .filter(|named| named.authority() == host)
+            .map(NamedOrigin::to_string)
     }
 }
 
@@ -185,7 +204,8 @@ pub fn guarded(origin: &Origin, routes: Routes, origin_header: OriginHeader) -> 
 
 /// The `Host` check refuses a page of another site whose name was made to resolve to the loopback interface; a
 /// refused request gets `403` with no CORS header, so a browser's preflight from another origin fails too. A request
-/// names one `Host`, and an absolute-form request line names that same authority.
+/// names one `Host`, and an absolute-form request line names that same authority. The `Origin`, when there is one, is
+/// the origin of that `Host`: a page of the named origin calls under the named origin, never under the numeric address.
 struct SameOrigin {
     origin: Origin,
     origin_header: OriginHeader,
@@ -197,10 +217,9 @@ impl Handler for SameOrigin {
         &self,
         mut request: Request<RequestBody>,
     ) -> BoxFuture<'static, Response<ResponseBody>> {
-        let hosts = self.origin.hosts();
-        let mut named = request.headers().get_all(header::HOST).iter();
+        let mut hosts = request.headers().get_all(header::HOST).iter();
         // Exactly one `Host`, and an absolute-form request line that names the same authority or none.
-        let host = match (named.next(), named.next()) {
+        let host = match (hosts.next(), hosts.next()) {
             (Some(value), None) => value.to_str().ok(),
             _ => None,
         }
@@ -210,7 +229,7 @@ impl Handler for SameOrigin {
                 .authority()
                 .is_none_or(|authority| authority.as_str() == *host)
         });
-        let own_host = host.filter(|host| hosts.iter().any(|own| own == host));
+        let page_origin = host.and_then(|host| self.origin.page_origin(host));
         if self.origin_header == OriginHeader::Refused
             && request.headers().contains_key(header::ORIGIN)
         {
@@ -222,10 +241,10 @@ impl Handler for SameOrigin {
         let origins = request.headers().get_all(header::ORIGIN);
         // A browser sends one `Origin` at most: more than one is refused on every route.
         let count = origins.iter().count();
-        let own_origin = own_host.is_some_and(|host| {
+        let own_origin = page_origin.is_some_and(|own| {
             origins
                 .iter()
-                .all(|origin| origin.as_bytes() == format!("http://{host}").as_bytes())
+                .all(|origin| origin.as_bytes() == own.as_bytes())
         }) && count <= 1
             && (count == 1 || self.origin_header != OriginHeader::Required);
         if !own_origin {

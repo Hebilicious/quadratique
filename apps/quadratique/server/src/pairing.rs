@@ -14,7 +14,6 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -41,7 +40,7 @@ pub const PAIR: &str = "/server/pair";
 /// `server sign-out` makes a new bearer here, on the socket.
 pub const SIGN_OUT: &str = "/server/sign-out";
 pub const TOKEN_FILE: &str = "web-token";
-/// The fragment of the link that carries the code: `http://127.0.0.1:<port>/#pair=<code>`.
+/// The fragment of the link that carries the code: `http://127.0.0.1:<port>/#pair=<code>`, or the named origin's.
 pub const FRAGMENT: &str = "pair";
 pub const CODE_LIFETIME: Duration = Duration::from_secs(60);
 pub const PENDING_LIMIT: usize = 16;
@@ -207,18 +206,13 @@ impl Pairing {
         self.current().is_some()
     }
 
-    /// A new code for the web app at `origin`, valid for [`CODE_LIFETIME`], with a bootstrap file when asked; the first
-    /// code makes the bearer. The server's listener and routes exist before this is called, so the link names a
-    /// listener of this server.
-    pub fn issue(
-        self: &Arc<Self>,
-        origin: SocketAddr,
-        bootstrap: bool,
-    ) -> Result<Issued, IssueError> {
+    /// A new code for the web app at `url` (`http://127.0.0.1:<port>/`, or the named origin's), valid for
+    /// [`CODE_LIFETIME`], with a bootstrap file when asked; the first code makes the bearer. The server's listener and
+    /// routes exist before this is called, so the link names a listener of this server.
+    pub fn issue(self: &Arc<Self>, url: String, bootstrap: bool) -> Result<Issued, IssueError> {
         self.make_bearer()?;
         let now = (self.clock)();
         let code = Secret::random()?;
-        let url = format!("http://{origin}/");
         let link = format!("{url}#{FRAGMENT}={}", code.encoded());
         let mut pending = self.pending();
         sweep_locked(&mut pending, now);
@@ -628,7 +622,6 @@ pub async fn read_bounded(mut body: RequestBody, limit: usize) -> Option<Vec<u8>
 
 #[cfg(test)]
 mod tests {
-    use std::net::SocketAddr;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -673,8 +666,8 @@ mod tests {
         }
     }
 
-    fn origin() -> SocketAddr {
-        "127.0.0.1:4100".parse().expect("an address")
+    fn origin() -> String {
+        "http://127.0.0.1:4100/".to_owned()
     }
 
     fn code_of(link: &str) -> String {

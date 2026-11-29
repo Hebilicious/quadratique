@@ -4,7 +4,8 @@ Date: 2026-11-25 (revised after the design review of the same day, and on 2026-1
 its open questions and three corrections)
 
 Status: proposed. Supersedes [0003](0003-the-caller-check-on-macos-and-windows.md), and replaces
-the Linux kernel check that 0003 kept.
+the Linux kernel check that 0003 kept. Amended by [0005](0005-a-named-origin-behind-a-reverse-proxy.md):
+with `quadratique server origin set`, §4 also accepts one named origin under `localhost`.
 
 ## Context
 

@@ -15,6 +15,8 @@ use tokio::net::{TcpListener, TcpSocket};
 
 use crate::home::{self, Prepared};
 
+use super::origin::SettingError;
+
 /// `server.port` holds one port number: anything longer is not one.
 const PORT_FILE_LIMIT: u64 = 16;
 /// How many ports `served-ports` remembers, the most recent last. Older ones may be served again.
@@ -169,8 +171,19 @@ pub fn strict(home: &Prepared) -> bool {
 
 /// Turns the strict setting on or off, for the next start of the server. On, the kept port joins the served ports and
 /// is forgotten, so that no later start asks for it. Off, the next start takes a port the system chooses and keeps it,
-/// and makes a new token for the web app.
-pub fn set_strict(home: &Prepared, on: bool) -> std::io::Result<()> {
+/// and makes a new token for the web app. A named origin keeps one address for every start, so strict is refused while
+/// one is set.
+pub fn set_strict(home: &Prepared, on: bool) -> Result<(), SettingError> {
+    if on && let Some(origin) = super::origin::named_origin(home) {
+        return Err(SettingError::Refused(format!(
+            "the web app has the origin {origin} behind a proxy, which stays the same at every start, and strict mode \
+             gives it a new address at each start; run `quadratique server origin clear` first"
+        )));
+    }
+    Ok(switch_strict(home, on)?)
+}
+
+fn switch_strict(home: &Prepared, on: bool) -> std::io::Result<()> {
     if on {
         home::write_atomically(&home.strict(), b"on\n")?;
         return forget_kept_port(home);
@@ -190,7 +203,7 @@ fn forget_kept_port(home: &Prepared) -> std::io::Result<()> {
     remove(&home.kept_port())
 }
 
-fn remove(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -268,7 +281,7 @@ fn add_served(home: &Prepared, ports: &[u16]) -> std::io::Result<()> {
 
 /// The text of a regular file of at most `limit` bytes: a link, a FIFO, a folder or a longer file gives nothing. The
 /// data folder is private to its account, so nothing else can swap the file between the check and the read.
-fn read_small(path: &Path, limit: u64) -> Option<String> {
+pub(super) fn read_small(path: &Path, limit: u64) -> Option<String> {
     let looked = std::fs::symlink_metadata(path).ok()?;
     if !looked.is_file() || looked.len() > limit {
         return None;

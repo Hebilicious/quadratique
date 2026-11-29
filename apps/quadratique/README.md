@@ -254,6 +254,63 @@ its local end reaches the web app as you would; the page still needs the token. 
 socket (`ssh -L ./q.sock:<data folder>/server.sock`) unless you mean it: whoever can connect to the
 forwarded socket can call every command as you, with no token.
 
+### Serve the web app behind a reverse proxy
+
+A reverse proxy on your machine can give the web app a name, such as `http://quadratique.localhost`,
+instead of a port. Browsers send every name under `localhost` to this machine without asking DNS, so
+the name needs no hosts entry.
+
+1. Find the port of the web app: `quadratique server status` gives it in `web`. Pin it, so that the
+   proxy always finds the server there: in the unit of "Keep the server up after a reboot", run
+   `quadratique serve --take-over --port <port>` with that port. `--port` keeps nothing, so a server
+   that a command starts while the unit is stopped listens on the kept port; using the same port
+   for both keeps them on one address.
+2. Point the proxy at that port. With Caddy:
+
+   ```caddy
+   {
+       default_bind 127.0.0.1 [::1]
+   }
+
+   http://quadratique.localhost {
+       reverse_proxy 127.0.0.1:<port>
+   }
+   ```
+
+   `default_bind` keeps the proxy on the loopback addresses, so nothing on your network reaches it.
+   Caddy passes the `Host` and `Origin` of each request on unchanged, which is what the server
+   needs: do not set `header_up Host`.
+3. Tell Quadratique the name, then restart the server and let the browser in at the new name:
+
+   ```sh
+   quadratique server origin set http://quadratique.localhost
+   quadratique server stop          # or restart your unit
+   quadratique ui --open
+   ```
+
+From the next start, the web app answers at that origin as well as at `http://127.0.0.1:<port>`.
+`quadratique ui` links to the origin, so the browser saves its token there. A browser that was
+let in at `127.0.0.1` keeps its token at that address: a browser keeps tokens apart for each origin,
+so it is let in once more at the new name. `quadratique server status` gives the origin in `web` and
+the address that the proxy sends to in `address`. `quadratique server origin clear` forgets the
+origin from the next start. Neither command starts a server.
+
+The origin is `http` or `https`, a host that is `localhost` or ends in `.localhost`, and a port if
+the proxy does not listen on the scheme's own (80 or 443). It has no path, no query, no fragment and
+no user name. Other names are refused: a name that DNS resolves could be made to point at this
+machine by another site, and the server would then answer that site's pages. For `https`, give the
+origin with `https://`; Caddy makes a certificate for a `.localhost` name from its own local
+authority.
+
+Strict mode and an origin are never on together. Strict mode gives the web app a new address at each
+start, which no proxy follows, so `server origin set` is refused while strict is on, and
+`server strict on` is refused while an origin is set. Each says which one to turn off first.
+
+Everyone who can connect to the proxy reaches the page, as they could at the port; the data still
+needs the token. If the proxy listens on a port above 1023, another account can listen on that port
+while the proxy is down, as the "kept address" paragraph above says of the server's own port. Ports
+80 and 443 are safe from that, because only root may listen on them.
+
 ## Install from a release
 
 Each [GitHub release](https://github.com/Hebilicious/quadratique/releases) has a prebuilt binary,
