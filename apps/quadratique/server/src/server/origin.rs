@@ -1,10 +1,10 @@
-//! A named origin for the web app, behind the owner's reverse proxy: `quadratique server origin set
-//! http://quadratique.localhost` keeps it in `origin` in the data folder, and the web app then also answers a request
-//! whose `Host` names it, and pairs browsers there. Only names under `localhost` are taken: browsers resolve them to the
-//! loopback interface without asking DNS, so no site of the internet can make a browser send that `Host`.
-//! docs/decisions/0005-a-named-origin-behind-a-reverse-proxy.md.
+//! The origin of the web app behind a reverse proxy, such as `http://quadratique.localhost`.
+//! `quadratique ui --origin <origin>` and `quadratique serve --origin <origin>` save it in `origin` in the data folder,
+//! and the web app then also answers a request whose `Host` names it, and pairs browsers there. The page's data still
+//! needs the browser's token. docs/decisions/0005-a-port-and-an-origin-saved-and-a-service.md.
 
 use std::fmt;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::home::{self, Prepared};
 
@@ -14,9 +14,9 @@ use super::address;
 const ORIGIN_FILE_LIMIT: u64 = 512;
 /// The longest host name DNS allows; a browser refuses a longer one.
 const HOST_LIMIT: usize = 253;
-const LOCALHOST: &str = "localhost";
+const EXAMPLE: &str = "give an origin such as http://quadratique.localhost";
 
-/// `http` or `https`, a host that is `localhost` or ends in `.localhost`, and a port when it is not the scheme's own.
+/// `http` or `https`, a host, and a port when it is not the scheme's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamedOrigin {
     secure: bool,
@@ -36,12 +36,12 @@ impl NamedOrigin {
             (true, rest)
         } else {
             return Err(format!(
-                "{text} does not start with http:// or https://; give an origin such as http://quadratique.localhost"
+                "the origin {text} does not start with http:// or https://; {EXAMPLE}"
             ));
         };
         let refusal = |why: &str| {
             Err(format!(
-                "{text} {why}; give only a scheme, a host and a port, such as http://quadratique.localhost"
+                "the origin {text} {why}; an origin is only a scheme, a host and a port: {EXAMPLE}"
             ))
         };
         if rest.contains('#') {
@@ -57,10 +57,7 @@ impl NamedOrigin {
         if authority.contains('@') {
             return refusal("has a user name (@)");
         }
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (authority, None),
-        };
+        let (host, port) = split_port(authority);
         let port = match port {
             None => None,
             Some(port) => match port.parse::<u16>() {
@@ -74,18 +71,11 @@ impl NamedOrigin {
                 }
             },
         };
-        if !is_host_name(host) {
-            return Err(format!(
-                "{text} does not name a host such as quadratique.localhost: a host has letters, digits and '-', in parts \
-                 separated by '.'"
-            ));
-        }
-        if host != LOCALHOST && !host.ends_with(".localhost") {
-            return Err(format!(
-                "{text} names {host}, which is not localhost and does not end in .localhost; only those names are \
-                 accepted, because a browser sends them only to this machine, so no other site can use them to reach \
-                 the web app"
-            ));
+        if !is_host(host) {
+            return refusal(
+                "does not name a host: a host is a name of letters, digits and '-' in parts separated by '.', an \
+                 IPv4 address, or an IPv6 address in brackets",
+            );
         }
         let default = if secure { 443 } else { 80 };
         Ok(NamedOrigin {
@@ -117,8 +107,41 @@ impl fmt::Display for NamedOrigin {
     }
 }
 
-/// Labels of letters, digits and `-`, separated by `.`, none empty and none starting or ending with `-`.
-fn is_host_name(host: &str) -> bool {
+/// The host and the port of an authority; the colons inside an IPv6 address in brackets are not a port's.
+fn split_port(authority: &str) -> (&str, Option<&str>) {
+    if authority.starts_with('[') {
+        return match authority.find(']') {
+            Some(end) => match &authority[end + 1..] {
+                "" => (authority, None),
+                rest => match rest.strip_prefix(':') {
+                    Some(port) => (&authority[..=end], Some(port)),
+                    None => (authority, None),
+                },
+            },
+            None => (authority, None),
+        };
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    }
+}
+
+/// A name of labels of letters, digits and `-`, separated by `.`, none empty and none starting or ending with `-`; an
+/// IPv4 address; or an IPv6 address in brackets.
+fn is_host(host: &str) -> bool {
+    if let Some(inside) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return inside.parse::<Ipv6Addr>().is_ok();
+    }
+    if host
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return host.parse::<Ipv4Addr>().is_ok();
+    }
     !host.is_empty()
         && host.len() <= HOST_LIMIT
         && host.split('.').all(|label| {
@@ -132,16 +155,7 @@ fn is_host_name(host: &str) -> bool {
         })
 }
 
-/// A setting that cannot change while another is on.
-#[derive(Debug, thiserror::Error)]
-pub enum SettingError {
-    #[error("{0}")]
-    Refused(String),
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-}
-
-/// The home's named origin, or nothing. A file that does not hold a valid one is said in the log and counts as none.
+/// The home's saved origin, or nothing. A file that does not hold a valid one is said in the log and counts as none.
 pub fn named_origin(home: &Prepared) -> Option<NamedOrigin> {
     let text = address::read_small(&home.origin(), ORIGIN_FILE_LIMIT)?;
     NamedOrigin::parse(&text)
@@ -154,21 +168,13 @@ pub fn named_origin(home: &Prepared) -> Option<NamedOrigin> {
         .ok()
 }
 
-/// Keeps `origin` for the next start of the server, or forgets it. Strict mode gives the web app a new address at each
-/// start, which a proxy cannot follow, so the two are never on together.
-pub fn set_named_origin(home: &Prepared, origin: Option<&NamedOrigin>) -> Result<(), SettingError> {
-    let Some(origin) = origin else {
-        return Ok(address::remove(&home.origin())?);
-    };
-    if address::strict(home) {
-        return Err(SettingError::Refused(
-            "strict mode is on: it gives the web app a new address at each start, which a proxy cannot follow; run \
-             `quadratique server strict off` first"
-                .to_owned(),
-        ));
+/// Saves `origin` for every later start of the server, and for the running server at its next pairing; `None` forgets
+/// it.
+pub fn save_origin(home: &Prepared, origin: Option<&NamedOrigin>) -> std::io::Result<()> {
+    match origin {
+        Some(origin) => home::write_atomically(&home.origin(), format!("{origin}\n").as_bytes()),
+        None => address::remove(&home.origin()),
     }
-    home::write_atomically(&home.origin(), format!("{origin}\n").as_bytes())?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -180,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn an_origin_under_localhost_is_kept_as_a_browser_sends_it() {
+    fn an_origin_is_kept_as_a_browser_sends_it() {
         for (text, origin, authority) in [
             (
                 "http://quadratique.localhost",
@@ -197,17 +203,13 @@ mod tests {
                 "http://quadratique.localhost",
                 "quadratique.localhost",
             ),
-            ("https://q.localhost", "https://q.localhost", "q.localhost"),
+            ("https://q.example", "https://q.example", "q.example"),
             (
                 "http://localhost:8080",
                 "http://localhost:8080",
                 "localhost:8080",
             ),
-            (
-                "http://a.b-c.localhost:80",
-                "http://a.b-c.localhost",
-                "a.b-c.localhost",
-            ),
+            ("http://a.b-c.lan:80", "http://a.b-c.lan", "a.b-c.lan"),
             (
                 "https://q.localhost:443/",
                 "https://q.localhost",
@@ -218,6 +220,13 @@ mod tests {
                 "https://q.localhost:80",
                 "q.localhost:80",
             ),
+            ("http://myhost", "http://myhost", "myhost"),
+            (
+                "http://192.168.1.4:4000",
+                "http://192.168.1.4:4000",
+                "192.168.1.4:4000",
+            ),
+            ("http://[::1]:4000", "http://[::1]:4000", "[::1]:4000"),
             (
                 "  http://q.localhost\n",
                 "http://q.localhost",
@@ -242,28 +251,13 @@ mod tests {
                 "ftp://q.localhost",
                 "does not start with http:// or https://",
             ),
-            (
-                "http://quadratique.example",
-                "is not localhost and does not end in .localhost",
-            ),
-            (
-                "http://localhost.example",
-                "is not localhost and does not end in .localhost",
-            ),
-            (
-                "http://evillocalhost",
-                "is not localhost and does not end in .localhost",
-            ),
-            (
-                "http://127.0.0.1:4100",
-                "is not localhost and does not end in .localhost",
-            ),
-            ("http://[::1]:4100", "does not name a host"),
             ("http://", "does not name a host"),
             ("http://.localhost", "does not name a host"),
             ("http://q..localhost", "does not name a host"),
             ("http://-q.localhost", "does not name a host"),
             ("http://q_q.localhost", "does not name a host"),
+            ("http://999.1.1.1", "does not name a host"),
+            ("http://[nonsense]", "does not name a host"),
             ("http://q.localhost/app", "has a path"),
             ("http://q.localhost//", "has a path"),
             ("http://q.localhost/?a=1", "has a query"),

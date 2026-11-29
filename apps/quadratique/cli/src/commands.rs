@@ -20,19 +20,22 @@ pub fn all() -> Vec<CliCommand<Context>> {
     vec![
         command(
             "serve",
-            "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without --port, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). --port <port>: the web app's loopback port, 0 letting the system choose; it reads and keeps no port. --take-over: first stop the server that owns the home, of any build, while no command can start another; a supervisor that keeps the server up runs this.",
+            "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui), on the port the data folder saved; with none saved, on one the system chooses, which is saved. --port <port>: save the web app's loopback port for this and every later start (0: forget it, and let the system choose). --origin <origin>: save the origin of the web app behind a reverse proxy, such as http://quadratique.localhost, which it then also answers at (\"\": forget it). --take-over: first stop the server that owns the home, of any build, while no command can start another; a supervisor that keeps the server up runs this.",
             |args, io| serve(args, io).boxed(),
         ),
         command(
             "server",
-            "server status: whether the server of this home runs, and the address of its web app (web) while that listens; behind a named origin, web is that origin and address is where the proxy sends it. server stop: stop it. server strict on: for a machine whose other accounts you do not trust; from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart and quadratique ui --open lets the browser in again. server strict off: back to the default from the next start, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. server origin set <origin>: from the next start of the server, the web app also answers at that origin, behind your reverse proxy, and quadratique ui links there; give http or https and a host that is localhost or ends in .localhost, such as http://quadratique.localhost, and pin the port the proxy sends to with serve --port. server origin clear: forget it. Strict and an origin are never on together. None of these starts a server. server sign-out: a new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
+            "server status: whether the server of this home runs, and the address of its web app (web) while that listens; with a saved origin, web is that origin and address is where a reverse proxy sends it. server stop: stop it. server sign-out: a new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
             |args, io| server_command(args, io).boxed(),
         ),
         command(
             "ui",
-            "Make sure the server runs and its web app listens, and print the address of the web app (url; the named origin of server origin set when one is set), a one-time link that lets a browser in (link, valid 60 seconds and once), and addressKept: whether the server keeps that address across restarts (false under server strict on). ui --open: instead of printing the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; opened: true means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
+            "Make sure the server runs and its web app listens, and print the address of the web app (url: the saved origin, or http://127.0.0.1:<port>/), a one-time link that lets a browser in (link, valid 60 seconds and once), and addressKept: whether the server keeps that address across restarts. --port <port> and --origin <origin> save the web app's port and its origin behind a reverse proxy, as serve does, and a running server applies them at once. ui --open: instead of printing the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; opened: true means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out.",
             |args, io| ui(args, io).boxed(),
         ),
+        command("service", crate::service::USAGE, |args, io| {
+            async move { crate::service::service(&words(&args), io).await }.boxed()
+        }),
         command("init", crate::init::USAGE, |args, io| {
             async move { crate::init::init(&words(&args), io).await }.boxed()
         }),
@@ -121,34 +124,79 @@ pub fn existing_home() -> Result<Option<Home>, String> {
 }
 
 const TAKE_OVER_FLAG: &str = "--take-over";
+const PORT_FLAG: &str = "--port";
+const ORIGIN_FLAG: &str = "--origin";
+
+/// The web app's settings that `serve` and `ui` take as flags. Each one given is saved in the data folder, and every
+/// later start reads it: a server that a command starts, `serve` in a supervisor's unit, and `ui` without flags.
+#[derive(Default)]
+struct WebFlags {
+    /// 0 forgets the saved port.
+    port: Option<u16>,
+    /// `Some(None)` forgets the saved origin.
+    origin: Option<Option<server::NamedOrigin>>,
+}
+
+impl WebFlags {
+    /// The flags in `words`, and the other words, in their order.
+    fn of<'a>(words: &[&'a str]) -> Result<(WebFlags, Vec<&'a str>), String> {
+        let mut flags = WebFlags::default();
+        let mut rest = Vec::new();
+        let mut words = words.iter();
+        while let Some(word) = words.next() {
+            match *word {
+                PORT_FLAG => {
+                    let given = words.next().ok_or("--port takes a port number")?;
+                    let port = given.parse::<u16>().map_err(|_| {
+                        format!("--port takes a port number from 0 to 65535: {given}")
+                    })?;
+                    flags.port = Some(port);
+                }
+                ORIGIN_FLAG => {
+                    let given = words
+                        .next()
+                        .ok_or("--origin takes an origin, such as http://quadratique.localhost, or \"\" to forget it")?;
+                    flags.origin = Some(if given.trim().is_empty() {
+                        None
+                    } else {
+                        Some(server::NamedOrigin::parse(given)?)
+                    });
+                }
+                other => rest.push(other),
+            }
+        }
+        Ok((flags, rest))
+    }
+
+    fn save(&self, home: &Home) -> Result<(), String> {
+        let unsaved = |what: &str, error: std::io::Error| {
+            let why = home.unusable(error, background::Attempt::Start);
+            format!("the {what} was not saved: {why}")
+        };
+        if let Some(port) = self.port {
+            server::save_port(home.prepared(), port).map_err(|error| unsaved("port", error))?;
+        }
+        if let Some(origin) = &self.origin {
+            server::save_origin(home.prepared(), origin.as_ref())
+                .map_err(|error| unsaved("origin", error))?;
+        }
+        Ok(())
+    }
+}
 
 async fn serve(args: Vec<String>, io: &mut CliIo) -> i32 {
-    let words = words(&args);
-    let take_over = words.contains(&TAKE_OVER_FLAG);
-    let words: Vec<&str> = words
-        .into_iter()
-        .filter(|word| *word != TAKE_OVER_FLAG)
-        .collect();
-    let listen = match words[..] {
-        [] => server::Listen::Home,
-        ["--port", port] => match port.parse::<u16>() {
-            Ok(port) => server::Listen::On(std::net::SocketAddr::from((
-                std::net::Ipv4Addr::LOCALHOST,
-                port,
-            ))),
-            Err(_) => {
-                return report(
-                    io,
-                    Kind::InvalidInput,
-                    format!("--port takes a port number from 0 to 65535: {port}"),
-                );
-            }
-        },
+    let (flags, rest) = match WebFlags::of(&words(&args)) {
+        Ok(parsed) => parsed,
+        Err(message) => return report(io, Kind::InvalidInput, message),
+    };
+    let take_over = match rest[..] {
+        [] => false,
+        [TAKE_OVER_FLAG] => true,
         _ => {
             return report(
                 io,
                 Kind::InvalidInput,
-                "Give one of: quadratique serve [--take-over], quadratique serve [--take-over] --port <port>.",
+                "Give: quadratique serve [--take-over] [--port <port>] [--origin <origin>].",
             );
         }
     };
@@ -184,7 +232,10 @@ async fn serve(args: Vec<String>, io: &mut CliIo) -> i32 {
     let left = taken
         .as_ref()
         .map_or(server::START_LIMIT, background::StartLockHeld::left);
-    match server::start_by_within(home.prepared(), listen, started, left).await {
+    if let Err(message) = flags.save(&home) {
+        return report(io, Kind::Unavailable, message);
+    }
+    match server::start_by_within(home.prepared(), server::Listen::Home, started, left).await {
         Ok(server) => {
             drop(taken);
             server::until_stopped(server).await;
@@ -225,10 +276,6 @@ async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
     let answer = match words(&args)[..] {
         ["status"] => status(&home).await,
         ["stop"] => stop(&home).await,
-        ["strict", "on"] => return settled(io, set_strict(&home, true)),
-        ["strict", "off"] => return settled(io, set_strict(&home, false)),
-        ["origin", "set", origin] => return settled(io, set_origin(&home, Some(origin))),
-        ["origin", "clear"] => return settled(io, set_origin(&home, None)),
         ["sign-out"] => match sign_out(&home).await {
             Ok(value) => Ok(value),
             Err(message) => return report(io, Kind::Unavailable, message),
@@ -237,7 +284,7 @@ async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
             return report(
                 io,
                 Kind::InvalidInput,
-                "Give one of: quadratique server status, quadratique server stop, quadratique server strict on, quadratique server strict off, quadratique server origin set <origin>, quadratique server origin clear, quadratique server sign-out.",
+                "Give one of: quadratique server status, quadratique server stop, quadratique server sign-out.",
             );
         }
     };
@@ -253,7 +300,7 @@ async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
 /// `addressKept` comes from the running server when one answered; with none, it says what the next start does.
 fn located(home: &Home, mut value: Value) -> Value {
     if value.get("addressKept").is_none() {
-        value["addressKept"] = json!(!server::strict(home.prepared()));
+        value["addressKept"] = json!(true);
     }
     value["log"] = json!(home.log());
     value
@@ -367,55 +414,6 @@ fn unreachable(home: &Home, reason: String) -> Value {
     })
 }
 
-/// The answer of a setting: its value, or why it was refused.
-fn settled(io: &mut CliIo, answer: Result<Value, (Kind, String)>) -> i32 {
-    match answer {
-        Ok(value) => {
-            print_json(io, &value);
-            exit::VALUE
-        }
-        Err((kind, message)) => report(io, kind, message),
-    }
-}
-
-/// A setting that names what it conflicts with is the caller's to change; a folder it cannot write is not.
-fn setting_refused(home: &Home, error: server::SettingError) -> (Kind, String) {
-    match error {
-        server::SettingError::Refused(reason) => (Kind::InvalidInput, reason),
-        server::SettingError::Io(error) => (
-            Kind::Unavailable,
-            home.unusable(error, background::Attempt::Start).to_string(),
-        ),
-    }
-}
-
-/// The setting applies from the next start of the server: neither turning it on nor off starts or changes one.
-fn set_strict(home: &Home, on: bool) -> Result<Value, (Kind, String)> {
-    server::set_strict(home.prepared(), on).map_err(|error| setting_refused(home, error))?;
-    Ok(located(
-        home,
-        json!({ "strict": on, "from": "the next start of the server" }),
-    ))
-}
-
-/// The named origin of the web app behind a reverse proxy, from the next start of the server, or none. Like strict, it
-/// starts and changes no server.
-fn set_origin(home: &Home, origin: Option<&str>) -> Result<Value, (Kind, String)> {
-    let named = origin
-        .map(server::NamedOrigin::parse)
-        .transpose()
-        .map_err(|reason| (Kind::InvalidInput, reason))?;
-    server::set_named_origin(home.prepared(), named.as_ref())
-        .map_err(|error| setting_refused(home, error))?;
-    Ok(located(
-        home,
-        json!({
-            "origin": named.map(|named| named.to_string()),
-            "from": "the next start of the server",
-        }),
-    ))
-}
-
 async fn stop(home: &Home) -> Result<Value, background::LifeError> {
     let value = match background::stop(home).await? {
         Stopped::Ended { pid, generation } => {
@@ -430,14 +428,18 @@ async fn stop(home: &Home) -> Result<Value, background::LifeError> {
 }
 
 async fn ui(args: Vec<String>, io: &mut CliIo) -> i32 {
-    let open = match words(&args)[..] {
+    let (flags, rest) = match WebFlags::of(&words(&args)) {
+        Ok(parsed) => parsed,
+        Err(message) => return report(io, Kind::InvalidInput, message),
+    };
+    let open = match rest[..] {
         [] => false,
         ["--open"] => true,
         _ => {
             return report(
                 io,
                 Kind::InvalidInput,
-                "Give one of: quadratique ui, quadratique ui --open.",
+                "Give: quadratique ui [--open] [--port <port>] [--origin <origin>].",
             );
         }
     };
@@ -445,6 +447,9 @@ async fn ui(args: Vec<String>, io: &mut CliIo) -> i32 {
         Ok(home) => home,
         Err(error) => return report(io, home_refusal_kind(&error), error.to_string()),
     };
+    if let Err(message) = flags.save(&home) {
+        return report(io, Kind::Unavailable, message);
+    }
     let paired = match pair(&home, open).await {
         Ok(paired) => paired,
         Err(message) => return report(io, Kind::Unavailable, message),
@@ -526,10 +531,9 @@ async fn sign_out(home: &Home) -> Result<Value, String> {
     #[cfg(unix)]
     {
         match server::sign_out_over_socket(home.prepared()).await {
-            Ok(server::Asked::Answered(signed_out)) => Ok(located(
-                home,
-                json!({ "signedOut": signed_out.signed_out, "lasting": signed_out.lasting }),
-            )),
+            Ok(server::Asked::Answered(signed_out)) => {
+                Ok(located(home, json!({ "signedOut": signed_out.signed_out })))
+            }
             Ok(server::Asked::Refused(reason)) => Err(reason),
             Err(unanswered) => Err(format!(
                 "the server on {} did not sign out: {}",
@@ -554,7 +558,7 @@ async fn address_kept(home: &Home) -> bool {
     {
         return kept;
     }
-    !server::strict(home.prepared())
+    true
 }
 
 /// What the running server said when its web app began to listen, checked against the home as it is now; nothing

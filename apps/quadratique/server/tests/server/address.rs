@@ -1,4 +1,4 @@
-//! Where the server listens when no port is given: on the port it kept by default, on a fresh one in strict mode.
+//! Where the server listens when no port is given: on the port its home saved.
 //!
 //! A start that blocks on `server.port` blocks the worker thread it runs on, so the read test starts each server on a
 //! task of its own, which the test's task can outlive.
@@ -30,12 +30,6 @@ impl Home {
         }
     }
 
-    fn strict() -> Home {
-        let home = Home::new();
-        server::set_strict(&home.prepared, true).expect("the setting is written");
-        home
-    }
-
     async fn start(&self) -> server::Server {
         within("the server's start", server::start_in_home(&self.paths))
             .await
@@ -48,14 +42,6 @@ impl Home {
 
     fn write_kept(&self, text: &str) {
         std::fs::write(self.prepared.kept_port(), text).expect("server.port is written");
-    }
-
-    fn served(&self) -> Vec<u16> {
-        std::fs::read_to_string(self.prepared.served_ports())
-            .unwrap_or_default()
-            .lines()
-            .map(|line| line.parse().expect("a port per line"))
-            .collect()
     }
 
     /// The web app's address that the server's identity names, on its socket.
@@ -120,7 +106,7 @@ async fn by_default_the_server_restarts_on_its_address() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn when_the_kept_port_is_taken_the_server_listens_on_another_publishes_it_and_keeps_it() {
+async fn when_the_saved_port_is_taken_the_server_listens_on_another_for_this_start_only() {
     let home = Home::new();
     let first = home.start().await;
     let address = web_address(&first).await;
@@ -135,7 +121,18 @@ async fn when_the_kept_port_is_taken_the_server_listens_on_another_publishes_it_
     drop(squatter);
     assert_ne!(moved, address);
     assert_eq!(published, Some(moved));
-    assert_eq!(home.kept(), Some(format!("{}\n", moved.port())));
+    assert_eq!(
+        home.kept(),
+        Some(format!("{}\n", address.port())),
+        "a proxy in front of the web app would lose the saved port"
+    );
+    let again = home.start().await;
+    let back = web_address(&again).await;
+    again.shutdown().await;
+    assert_eq!(
+        back, address,
+        "the next start did not ask for the saved port"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -162,40 +159,6 @@ async fn a_given_port_even_zero_never_reads_or_writes_the_kept_port() {
     assert_ne!(chosen, held.port, "--port 0 read server.port");
     assert_eq!(on, given);
     assert_eq!(home.kept(), Some(format!("{}\n", held.port)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_strict_home_never_takes_a_kept_port_forgets_it_and_lists_the_ports_it_served() {
-    let home = Home::strict();
-    let held = held_port();
-    home.write_kept(&format!("{}\n", held.port));
-
-    let first = home.start().await;
-    let one = web_address(&first).await.port();
-    first.shutdown().await;
-    let second = home.start().await;
-    let two = web_address(&second).await.port();
-    second.shutdown().await;
-
-    assert_ne!(one, held.port, "a strict home read server.port");
-    assert_ne!(one, two, "a strict home served a port twice");
-    assert_eq!(home.kept(), None, "a strict start kept server.port");
-    assert_eq!(home.served(), vec![held.port, one, two]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn turning_strict_on_forgets_the_kept_port_and_lists_it_as_served() {
-    let home = Home::new();
-    home.write_kept("4100\n");
-
-    server::set_strict(&home.prepared, true).expect("strict on");
-
-    assert!(server::strict(&home.prepared));
-    assert_eq!(home.kept(), None);
-    assert_eq!(home.served(), vec![4100]);
-    server::set_strict(&home.prepared, false).expect("strict off");
-    assert!(!server::strict(&home.prepared));
-    assert_eq!(home.kept(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

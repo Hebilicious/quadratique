@@ -2,9 +2,9 @@
 //! the code at `POST /session` for the bearer, saves it, and sends it on every request.
 //! docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4 "Pairing contract".
 //!
-//! The bearer is made at the first pairing. By default it is one per data folder, kept in `web-token`, so that a
-//! bookmark or an open tab keeps working after a restart or an upgrade; `quadratique server sign-out` makes a new one,
-//! which signs every browser out. In strict mode it is made at the first pairing of each start and kept in memory only.
+//! The bearer is made at the first pairing. It is one per data folder, kept in `web-token`, so that a bookmark or an
+//! open tab keeps working after a restart or an upgrade; `quadratique server sign-out` makes a new one, which signs
+//! every browser out.
 //! Every request of the web app carries it: one without it gets `401`.
 //!
 //! An event stream admitted with the bearer ends when the bearer is replaced: a sign-out leaves no reader of the
@@ -96,15 +96,6 @@ impl Secret {
     }
 }
 
-/// How long the bearer lives.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Lifetime {
-    /// Kept in this file of the data folder, across restarts, until it is rotated.
-    Folder(PathBuf),
-    /// Made at this start, in memory only (strict mode).
-    Start,
-}
-
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 struct Pending {
@@ -131,7 +122,8 @@ impl Bearer {
 /// The bearer of the web app, once a pairing made it, and the codes waiting to be redeemed.
 pub struct Pairing {
     bearer: RwLock<Option<Bearer>>,
-    lifetime: Lifetime,
+    /// The bearer's file in the data folder, kept across restarts until it is rotated.
+    file: PathBuf,
     folder: PathBuf,
     pending: Mutex<Vec<Pending>>,
     clock: Clock,
@@ -141,7 +133,7 @@ impl std::fmt::Debug for Pairing {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Pairing")
-            .field("lifetime", &self.lifetime)
+            .field("file", &self.file)
             .finish_non_exhaustive()
     }
 }
@@ -176,32 +168,25 @@ pub enum IssueError {
 
 impl Pairing {
     /// The pairing of the server of `home`: it removes the bootstrap files that an earlier server left, then loads the
-    /// folder's bearer when the file holds one. A strict home starts with no bearer, and the folder's file is removed.
-    /// A missing bearer is made at the first pairing.
-    pub fn open(home: &Prepared, strict: bool) -> std::io::Result<Arc<Pairing>> {
-        Pairing::open_with(home.folder(), strict, Arc::new(Instant::now))
+    /// folder's bearer when the file holds one. A missing bearer is made at the first pairing.
+    pub fn open(home: &Prepared) -> std::io::Result<Arc<Pairing>> {
+        Pairing::open_with(home.folder(), Arc::new(Instant::now))
     }
 
-    pub fn open_with(folder: &Path, strict: bool, clock: Clock) -> std::io::Result<Arc<Pairing>> {
+    pub fn open_with(folder: &Path, clock: Clock) -> std::io::Result<Arc<Pairing>> {
         remove_bootstraps(folder);
         let file = folder.join(TOKEN_FILE);
-        let (bearer, lifetime) = if strict {
-            remove(&file)?;
-            (None, Lifetime::Start)
-        } else {
-            (read_token(&file), Lifetime::Folder(file))
-        };
+        let bearer = read_token(&file);
         Ok(Arc::new(Pairing {
             bearer: RwLock::new(bearer.map(Bearer::new)),
-            lifetime,
+            file,
             folder: folder.to_path_buf(),
             pending: Mutex::new(Vec::new()),
             clock,
         }))
     }
 
-    /// Whether a pairing made the bearer: by default at any earlier start of this home, in strict mode at this start. A
-    /// browser may hold it, so the web app must answer at its address.
+    /// Whether a pairing made the bearer, at any earlier start of this home. A browser may hold it, so the web app must answer at its address.
     pub fn paired(&self) -> bool {
         self.current().is_some()
     }
@@ -273,9 +258,7 @@ impl Pairing {
         // and the memory on different tokens, and no stream is admitted with the earlier token once this returns.
         let mut current = self.bearer.write().unwrap_or_else(PoisonError::into_inner);
         if current.is_some() {
-            if let Lifetime::Folder(file) = &self.lifetime {
-                write_token(file, &secret)?;
-            }
+            write_token(&self.file, &secret)?;
             if let Some(earlier) = current.replace(Bearer::new(secret)) {
                 earlier.replaced.cancel();
             }
@@ -295,11 +278,6 @@ impl Pairing {
         sweep_locked(&mut self.pending(), now);
     }
 
-    /// Whether the bearer lasts across restarts (false in strict mode).
-    pub fn lasting(&self) -> bool {
-        matches!(self.lifetime, Lifetime::Folder(_))
-    }
-
     fn current(&self) -> std::sync::RwLockReadGuard<'_, Option<Bearer>> {
         self.bearer.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -309,9 +287,7 @@ impl Pairing {
         let mut current = self.bearer.write().unwrap_or_else(PoisonError::into_inner);
         if current.is_none() {
             let secret = Secret::random()?;
-            if let Lifetime::Folder(file) = &self.lifetime {
-                write_token(file, &secret)?;
-            }
+            write_token(&self.file, &secret)?;
             *current = Some(Bearer::new(secret));
         }
         Ok(())
@@ -355,13 +331,6 @@ fn sweep_locked(pending: &mut Vec<Pending>, now: Instant) {
         }
         live
     });
-}
-
-fn remove(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// The bearer in `file`, or nothing when it is missing or is not a small regular file holding one.
@@ -634,17 +603,16 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(strict: bool) -> Fixture {
+        fn new() -> Fixture {
             let folder = tempfile::tempdir().expect("a folder");
-            Fixture::in_folder(folder, strict)
+            Fixture::in_folder(folder)
         }
 
-        fn in_folder(folder: tempfile::TempDir, strict: bool) -> Fixture {
+        fn in_folder(folder: tempfile::TempDir) -> Fixture {
             let now = Arc::new(Mutex::new(Instant::now()));
             let clock = Arc::clone(&now);
             let pairing = Pairing::open_with(
                 folder.path(),
-                strict,
                 Arc::new(move || *clock.lock().expect("the clock")),
             )
             .expect("a pairing");
@@ -679,7 +647,7 @@ mod tests {
 
     #[test]
     fn a_code_redeems_once_for_the_bearer() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let issued = fixture.issue(false);
         assert_eq!(issued.url, "http://127.0.0.1:4100/");
         let code = code_of(&issued.link);
@@ -694,7 +662,7 @@ mod tests {
 
     #[test]
     fn a_code_after_its_lifetime_is_refused_and_its_bootstrap_file_is_removed() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let issued = fixture.issue(true);
         let file = issued.file.expect("a bootstrap file");
         assert!(file.exists());
@@ -711,7 +679,7 @@ mod tests {
 
     #[test]
     fn a_code_beyond_the_pending_limit_is_refused_until_one_expires() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         for _ in 0..PENDING_LIMIT {
             fixture.issue(false);
         }
@@ -728,7 +696,7 @@ mod tests {
     fn the_bootstrap_file_is_private_holds_the_link_and_is_gone_after_use() {
         use std::os::unix::fs::PermissionsExt;
 
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let issued = fixture.issue(true);
         let file = issued.file.clone().expect("a bootstrap file");
 
@@ -767,7 +735,7 @@ mod tests {
 
     #[test]
     fn the_folders_bearer_survives_a_restart_and_a_rotation_changes_it() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let bearer = fixture
             .pairing
             .redeem(&code_of(&fixture.issue(false).link))
@@ -777,7 +745,7 @@ mod tests {
         } = fixture;
         drop(pairing);
 
-        let restarted = Fixture::in_folder(folder, false);
+        let restarted = Fixture::in_folder(folder);
 
         assert!(
             restarted.pairing.admits(&bearer),
@@ -796,39 +764,8 @@ mod tests {
             pairing, folder, ..
         } = restarted;
         drop(pairing);
-        let again = Fixture::in_folder(folder, false);
+        let again = Fixture::in_folder(folder);
         assert!(again.pairing.admits(&rotated), "the rotation was not kept");
-    }
-
-    #[test]
-    fn a_strict_bearer_changes_at_each_start_and_leaves_no_file() {
-        let fixture = Fixture::new(false);
-        let lasting = fixture
-            .pairing
-            .redeem(&code_of(&fixture.issue(false).link))
-            .expect("the bearer");
-        let Fixture {
-            pairing, folder, ..
-        } = fixture;
-        drop(pairing);
-
-        let strict = Fixture::in_folder(folder, true);
-        let first = strict
-            .pairing
-            .redeem(&code_of(&strict.issue(false).link))
-            .expect("a bearer");
-        let Fixture {
-            pairing, folder, ..
-        } = strict;
-        drop(pairing);
-        let restarted = Fixture::in_folder(folder, true);
-
-        assert!(!restarted.pairing.admits(&lasting));
-        assert!(
-            !restarted.pairing.admits(&first),
-            "a strict restart kept the bearer"
-        );
-        assert!(!restarted.folder.path().join(TOKEN_FILE).exists());
     }
 
     #[cfg(unix)]
@@ -840,7 +777,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         std::fs::write(folder.path().join(TOKEN_FILE), "not a bearer\n").expect("a damaged file");
 
-        let fixture = Fixture::in_folder(folder, false);
+        let fixture = Fixture::in_folder(folder);
         assert!(!fixture.pairing.paired(), "a damaged file gave a bearer");
         fixture.issue(false);
 
@@ -862,7 +799,7 @@ mod tests {
         let kept = folder.path().join("opened.txt");
         std::fs::write(&kept, "not a bootstrap file").expect("another file");
 
-        let _fixture = Fixture::in_folder(folder, false);
+        let _fixture = Fixture::in_folder(folder);
 
         assert!(!left.exists());
         assert!(kept.exists());
@@ -918,7 +855,7 @@ mod tests {
     #[tokio::test]
     async fn a_request_without_the_bearer_or_with_another_gets_401_and_the_bearer_never_reaches_the_route()
      {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let unpaired = guarded(&fixture.pairing, Some(&"A".repeat(43))).await;
         let bearer = fixture
             .pairing
@@ -938,7 +875,7 @@ mod tests {
 
     #[test]
     fn no_bearer_exists_and_no_token_file_is_written_before_the_first_pairing() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let file = fixture.folder.path().join(TOKEN_FILE);
 
         let before = (fixture.pairing.paired(), file.exists());
@@ -959,7 +896,7 @@ mod tests {
     /// the same token, or browsers paired after the second sign-out are signed out by the next restart.
     #[test]
     fn rotations_at_once_leave_the_file_and_the_memory_on_the_same_token() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         fixture.issue(false);
         let file = fixture.folder.path().join(TOKEN_FILE);
 
@@ -986,7 +923,7 @@ mod tests {
 
     #[test]
     fn no_debug_output_shows_a_secret() {
-        let fixture = Fixture::new(false);
+        let fixture = Fixture::new();
         let issued = fixture.issue(false);
         let code = code_of(&issued.link);
 

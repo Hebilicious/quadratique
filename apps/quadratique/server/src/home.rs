@@ -16,8 +16,6 @@ pub const SOCKET_FILE: &str = "server.sock";
 const START_LOCK_FILE: &str = "start.lock";
 const LOG_FILE: &str = "server.log";
 const KEPT_PORT_FILE: &str = "server.port";
-const STRICT_FILE: &str = "strict";
-const SERVED_PORTS_FILE: &str = "served-ports";
 const ORIGIN_FILE: &str = "origin";
 
 /// The longest socket path, in bytes, that `bind` and `connect` accept: the size of `sun_path` less its final NUL.
@@ -63,22 +61,13 @@ impl Prepared {
         self.folder.join(CREDENTIALS_FILE)
     }
 
-    /// The port the web app keeps across restarts. Unlike the runtime file, it stays after the server stops.
+    /// The port the web app keeps across restarts (`quadratique ui --port <port>`, or the first one it took). Unlike the
+    /// runtime file, it stays after the server stops.
     pub fn kept_port(&self) -> PathBuf {
         self.folder.join(KEPT_PORT_FILE)
     }
 
-    /// Present while the owner asked for the strict setting (`quadratique server strict on`).
-    pub fn strict(&self) -> PathBuf {
-        self.folder.join(STRICT_FILE)
-    }
-
-    /// The ports a strict home served, which a strict start does not take again.
-    pub fn served_ports(&self) -> PathBuf {
-        self.folder.join(SERVED_PORTS_FILE)
-    }
-
-    /// The named origin of the web app behind a reverse proxy (`quadratique server origin set <origin>`), when one is set.
+    /// The origin of the web app behind a reverse proxy (`quadratique ui --origin <origin>`), when one is saved.
     pub fn origin(&self) -> PathBuf {
         self.folder.join(ORIGIN_FILE)
     }

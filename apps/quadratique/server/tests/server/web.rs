@@ -743,17 +743,13 @@ async fn a_second_host_header_or_an_absolute_request_line_of_another_authority_i
     );
 }
 
-/// A server of a home whose named origin is `named`, with `strict` on or off, and its built app.
-async fn start_named(named: &str, strict: bool) -> (Server, TempDir, TempDir) {
+/// A server of a home whose saved origin is `named`, and its built app.
+async fn start_named(named: &str) -> (Server, TempDir, TempDir) {
     let app = tempfile::tempdir().expect("a folder for the built app");
     built(app.path());
     let home = crate::support::private_home();
     let origin = server::NamedOrigin::parse(named).expect("a named origin");
-    server::set_named_origin(&prepared(home.path()), Some(&origin)).expect("the origin is kept");
-    if strict {
-        // `server strict on` refuses while an origin is set: only a hand-edited home has both.
-        std::fs::write(home.path().join("strict"), "on\n").expect("the strict file");
-    }
+    server::save_origin(&prepared(home.path()), Some(&origin)).expect("the origin is saved");
     let server = within(
         "the server's start",
         server::start_with(
@@ -769,13 +765,13 @@ async fn start_named(named: &str, strict: bool) -> (Server, TempDir, TempDir) {
     (server, home, app)
 }
 
-/// With `server origin set http://quadratique.localhost`, the requests a reverse proxy passes on unchanged are served
+/// With the origin `http://quadratique.localhost` saved, the requests a reverse proxy passes on unchanged are served
 /// as the ones under the numeric address: each route table row answers the same under either, the link of `ui` names
 /// the named origin, and the identity says both. A page of one calling under the other, another name, the named host
 /// with a port, or the named host with another scheme is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_a_named_origin_every_route_answers_under_it_as_under_the_numeric_address() {
-    let (server, home, _app) = start_named("http://quadratique.localhost/", false).await;
+    let (server, home, _app) = start_named("http://quadratique.localhost/").await;
     let issued = pair(home.path(), false).await;
     let address = server.web().expect("the web app listens").address;
     let identity = server::identity_over_socket(&prepared(home.path()))
@@ -886,7 +882,7 @@ async fn with_a_named_origin_every_route_answers_under_it_as_under_the_numeric_a
 /// the scheme.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_named_https_origin_is_served_with_its_own_scheme_only() {
-    let (server, home, _app) = start_named("https://quadratique.localhost", false).await;
+    let (server, home, _app) = start_named("https://quadratique.localhost").await;
     let issued = pair(home.path(), false).await;
     let address = server.web().expect("the web app listens").address;
     let code = code_of(&issued);
@@ -919,26 +915,123 @@ async fn a_named_https_origin_is_served_with_its_own_scheme_only() {
     assert_eq!(secure.status, 200, "{}", secure.body);
 }
 
-/// A home that has both settings, which only a hand edit makes, is strict: the named origin is not served.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_home_with_both_strict_and_a_named_origin_is_strict() {
-    let (server, home, _app) = start_named("http://quadratique.localhost", true).await;
-    let issued = pair(home.path(), false).await;
-    let address = server.web().expect("the web app listens").address;
-    let identity = server::identity_over_socket(&prepared(home.path()))
-        .await
-        .expect("the identity");
+/// A server of its home's port, as every command and `serve` start one.
+async fn start_in_home(home: &Path) -> Server {
+    within(
+        "the server's start",
+        server::start_in_home(&Paths::in_home(home).expect("an absolute home")),
+    )
+    .await
+    .expect("the server starts")
+}
 
-    let named = request(
-        address,
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port()
+}
+
+/// `quadratique ui --port <port> --origin <origin>` saves both and asks for a link: the running server, which a
+/// supervisor may have started, applies them at that pairing, with no restart. The web app moves to the new port, the
+/// earlier port stops answering, and the link names the origin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_applies_a_port_and_an_origin_saved_while_the_server_runs() {
+    let home = crate::support::private_home();
+    let running = start_in_home(home.path()).await;
+    let before = pair(home.path(), false).await;
+    let earlier = running.web().expect("the web app listens").address;
+    let port = free_port();
+    let saved = prepared(home.path());
+    server::save_port(&saved, port).expect("the port is saved");
+    server::save_origin(
+        &saved,
+        Some(&server::NamedOrigin::parse("http://quadratique.localhost").expect("an origin")),
+    )
+    .expect("the origin is saved");
+
+    let after = pair(home.path(), false).await;
+
+    let moved = running.web().expect("the web app listens");
+    assert_eq!(before.url, format!("http://{earlier}/"));
+    assert_eq!(after.url, "http://quadratique.localhost/");
+    assert_eq!(moved.address.port(), port);
+    assert!(moved.kept, "the saved port is not kept");
+    let page = request(
+        moved.address,
         "GET",
         "/",
         &[("Host", "quadratique.localhost")],
         None,
     )
     .await;
+    assert_eq!(
+        page.status, 200,
+        "the page at the new port, under the origin"
+    );
+    assert!(
+        TcpStream::connect(earlier).await.is_err(),
+        "the earlier port still answers"
+    );
+    let identity = server::identity_over_socket(&saved)
+        .await
+        .expect("the identity");
+    assert_eq!(identity.web, Some(format!("http://{}/", moved.address)));
+    assert_eq!(
+        identity.origin.as_deref(),
+        Some("http://quadratique.localhost/")
+    );
+    running.shutdown().await;
+}
 
-    assert_eq!(issued.url, format!("http://{address}/"));
-    assert_eq!(identity.origin, None);
-    assert_eq!(named.status, 403);
+/// A port saved while the server runs that another program holds: the pairing is refused with the reason, and the web
+/// app stays where it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_port_that_another_program_holds_is_refused_and_the_web_app_stays() {
+    let home = crate::support::private_home();
+    let running = start_in_home(home.path()).await;
+    pair(home.path(), false).await;
+    let earlier = running.web().expect("the web app listens").address;
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").expect("another program's port");
+    let taken = squatter.local_addr().expect("its address").port();
+    server::save_port(&prepared(home.path()), taken).expect("the port is saved");
+
+    let refused = server::pair_over_socket(&prepared(home.path()), false).await;
+
+    match refused {
+        Ok(Asked::Refused(reason)) => {
+            assert!(
+                reason.contains(&format!("port {taken} is not free")),
+                "{reason}"
+            );
+        }
+        other => panic!("a link on a port another program holds: {other:?}"),
+    }
+    assert_eq!(running.web().expect("the web app listens").address, earlier);
+    running.shutdown().await;
+    drop(squatter);
+}
+
+/// Without a saved origin, no other name is served; an origin can name any host, not only one under `localhost`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_origin_may_name_any_host() {
+    let (server, home, _app) = start_named("https://quadratique.example.org:8443").await;
+    let issued = pair(home.path(), false).await;
+    let address = server.web().expect("the web app listens").address;
+    let code = code_of(&issued);
+
+    let redeemed = request(
+        address,
+        "POST",
+        "/session",
+        &[
+            ("Host", "quadratique.example.org:8443"),
+            ("Origin", "https://quadratique.example.org:8443"),
+        ],
+        Some(json!({ "code": code })),
+    )
+    .await;
+
+    assert_eq!(issued.url, "https://quadratique.example.org:8443/");
+    assert_eq!(redeemed.status, 200, "{}", redeemed.body);
 }

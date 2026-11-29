@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use acid_cat_core::Application;
 use acid_cat_core::http::{HttpOptions, HttpSurface};
@@ -95,42 +95,45 @@ struct AppFile {
     media_type: &'static str,
 }
 
-/// Where the web app answers: its own numeric address once it listens, and the named origin behind the owner's proxy
-/// when one was set at the start.
+/// Where the web app answers: its own numeric address once it listens, and the origin behind the owner's proxy when one
+/// is saved. Both may change while the server runs: a pairing applies a port or an origin saved since.
 #[derive(Clone, Default)]
 pub struct Origin {
-    address: Arc<OnceLock<SocketAddr>>,
-    named: Option<NamedOrigin>,
+    address: Arc<RwLock<Option<SocketAddr>>>,
+    named: Arc<RwLock<Option<NamedOrigin>>>,
 }
 
 impl Origin {
-    pub fn named(named: Option<NamedOrigin>) -> Origin {
-        Origin {
-            address: Arc::default(),
-            named,
-        }
-    }
-
     pub fn set(&self, address: SocketAddr) {
-        let _ = self.address.set(address);
+        *self.address.write().unwrap_or_else(PoisonError::into_inner) = Some(address);
     }
 
     pub fn address(&self) -> Option<SocketAddr> {
-        self.address.get().copied()
+        *self.address.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The origin a page served under `host` has, when `host` is one this server answers to. Only the numeric address
-    /// (`localhost` may resolve to `[::1]`, where another account can listen on the same port) and the named origin,
-    /// which only the owner's proxy forwards; nothing before the web app listens.
+    pub fn set_named(&self, named: Option<NamedOrigin>) {
+        *self.named.write().unwrap_or_else(PoisonError::into_inner) = named;
+    }
+
+    pub fn named(&self) -> Option<NamedOrigin> {
+        self.named
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The origin a page served under `host` has, when `host` is one this server answers to: the numeric address
+    /// (not `localhost`, which may resolve to `[::1]`, where another account can listen on the same port), and the saved
+    /// origin; nothing before the web app listens.
     fn page_origin(&self, host: &str) -> Option<String> {
         let address = self.address()?.to_string();
         if host == address {
             return Some(format!("http://{address}"));
         }
-        self.named
-            .as_ref()
+        self.named()
             .filter(|named| named.authority() == host)
-            .map(NamedOrigin::to_string)
+            .map(|named| named.to_string())
     }
 }
 

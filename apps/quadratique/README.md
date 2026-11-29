@@ -57,27 +57,65 @@ and `install.sh` says so when it finds one. The next command says that a server 
 (of release 0.2 or 0.3: of an earlier release) holds the data folder, and to run
 `quadratique server stop`; after it, the next command starts the new build.
 
-Open the web app:
+### Three steps on a new machine
 
-```sh
-quadratique ui --open
-quadratique server status
-```
+1. Start the server and open the web app:
 
-The web app is at `http://127.0.0.1:<port>/`. Its TCP listener opens at the start of the server
-when the data folder holds a web token (`web-token`): that is so after a first `quadratique ui`, and
-also in a data folder that a server of release 0.3 ran, because those servers wrote one at every
-start. Otherwise the first `quadratique ui` opens it, so a server that only agents and commands use
-listens on no TCP port. Without the token, the listener gives only the app's page and its files,
-never data. To stop listening at start, run `quadratique server strict on`: in strict mode the token
-is made at the first pairing after each start and kept nowhere, so the listener opens only at
-`quadratique ui`. The server keeps its port across
-restarts and upgrades, so open tabs and bookmarks keep working. It keeps the port in `server.port` in its data
-folder and asks for it again at each start. When another program holds that port, the server
-starts on a port the system chooses and keeps that one; `quadratique ui` prints the current
-address, and `quadratique server status` gives it as `web` while the web app listens.
-`quadratique serve --port <port>` gives the web app the port you give (`0`: one the system chooses)
-and keeps nothing.
+   ```sh
+   quadratique ui --open --port 4000 --origin http://quadratique.localhost
+   ```
+
+   Both flags are optional. `--port` is the web app's port on `127.0.0.1`; `--origin` is the address
+   a reverse proxy gives it (step 3). Without them, the web app is at
+   `http://127.0.0.1:<port>/` on a port the system chooses the first time.
+2. Keep the server running across reboots:
+
+   ```sh
+   quadratique service install
+   ```
+
+3. Point your reverse proxy at the port, once. With Caddy:
+
+   ```caddy
+   http://quadratique.localhost {
+       reverse_proxy 127.0.0.1:4000
+   }
+   ```
+
+Skip step 3 if you use `http://127.0.0.1:<port>/`. `quadratique server status` gives the address
+the browser opens (`web`) and, with an origin, the address the proxy sends to (`address`).
+
+### The port and the origin
+
+`ui --port` and `ui --origin` save what they are given in the data folder (`server.port` and
+`origin`). Every later start reads them: a server that a command starts, the service's server, and
+`ui` without flags. `quadratique serve` takes the same two flags and saves them the same way. Give
+them again to change them: a server that runs moves its web app to the new port and answers at the
+new origin from that `ui` on, with no restart. `--port 0` forgets the saved port, and the next start
+takes one the system chooses and saves that one; `--origin ""` forgets the origin.
+
+The web app answers only under its own addresses: a request must name `127.0.0.1:<port>` or the
+saved origin's host as `Host`, and a page must come from one of those two origins. Every other
+request gets `403`, which keeps out a site of the internet whose name was made to point at your
+machine. `ui` links to the saved origin, so the browser keeps its token there; a browser that was
+let in at another address is let in once more at the new one. The origin is `http` or `https`, a
+host, and a port when the proxy does not listen on the scheme's own (80 or 443), with no path. A
+name under `.localhost` needs no DNS and no hosts entry: browsers send it to your machine. Caddy
+passes `Host` and `Origin` on unchanged, as the server needs: do not set `header_up Host`. Give
+Caddy `default_bind 127.0.0.1 [::1]` in its global options if nothing on your network should reach
+the proxy. Whoever can reach the proxy reaches the page, as at the port; the data still needs the
+token.
+
+The server's TCP listener opens at the start of the server when the data folder holds a web token
+(`web-token`): that is so after a first `quadratique ui`, and also in a data folder that a server of
+release 0.3 ran, because those servers wrote one at every start. Otherwise the first `quadratique ui`
+opens it, so a server that only agents and commands use listens on no TCP port. Without the token,
+the listener gives only the app's page and its files, never data. When another program holds the
+saved port, the server starts on a port the system chooses, for that start only, and says so in its
+log (`server.log` in the data folder); the next start asks for the saved port again.
+`server status` and `ui` say `"addressKept": true` only when the next start would ask for the
+address the server listens on now: it listens on its saved port, and `server.port` still names that
+port. With no server running, `addressKept` says what the next start does.
 
 The kept address has a risk on a machine with other accounts. While your server is down, one of
 them can listen on that port and serve its own page there. If you open a tab or a bookmark of
@@ -85,120 +123,41 @@ Quadratique then, that page can read what your browser saved for the address, th
 With the token, that account can read and change your issues whenever your server runs, until you
 sign out with `quadratique server sign-out`. Its page can also leave a service worker in your
 browser that keeps control of Quadratique's tabs at that address, even after your server is back.
-If you think this happened: run `quadratique server sign-out`, clear the site data of
-`http://127.0.0.1:<port>` in the browser, and turn strict mode on. A machine with only your account
-has no such risk. On a machine whose other accounts you do not trust, run `quadratique server strict on`:
-from the next start of the server, each start takes an address it never served and a new token, and
-you run `quadratique ui --open` after each restart. `quadratique server strict off` goes back to the
-default from the next start, which takes a new address and a new token, so each browser is let in
-once more with `quadratique ui --open`; after that both are kept. Neither command starts a server.
-`server status` and `ui` say `"addressKept": true` only when the next start would ask for the
-address the server listens on now: the server kept that port at its start (not with `serve --port`,
-and not when `server.port` could not be written; the log says why), strict is off now, and
-`server.port` still names that port. With no server running, `addressKept` says what the next start
-does.
+The same holds for the port a reverse proxy listens on, when it is above 1023: ports 80 and 443 only
+root may take. If you think this happened: run `quadratique server sign-out`, and clear the site
+data of the address in the browser. A machine with only your account has no such risk.
 
 ### Keep the server up after a reboot
 
-Quadratique does not install a service: any command starts the server when it is not running, and
-it keeps running until you stop it or the machine stops. To have it running before the first
-command after a reboot, so that an open tab or a bookmark of the web app works at once, let your
-system start `quadratique serve --take-over`. It runs the server in the foreground, as the main
-process of the job, and first stops a server that a command started before it.
+`quadratique service install` keeps the server running: any command also starts it when it is not
+running, but a tab or a bookmark of the web app works only while it runs. On Linux it writes a
+systemd user unit, `~/.config/systemd/user/quadratique.service` (under `$XDG_CONFIG_HOME` when that
+is set), that runs this binary's `serve --take-over`, enables it, and starts or restarts it now. The
+server it runs reads the saved port and origin, so the unit names neither. When `QUADRATIQUE_HOME`
+or `XDG_DATA_HOME` is set, the unit sets it too, so that its server uses the same data folder. The
+unit starts at login; to have it start at boot, before you log in, run `loginctl enable-linger`
+once. The answer says which applies. On macOS it writes a LaunchAgent,
+`~/Library/LaunchAgents/quadratique.serve.plist`, which starts at login.
 
-**Linux, at login:** a systemd user unit, `~/.config/systemd/user/quadratique.service`:
+Run it again at any time: it rewrites the unit for this binary and restarts it. If your package
+manager installs each version at a new path (mise does), run it again after an upgrade.
+`quadratique service uninstall` stops the server and removes the unit.
 
-```ini
-[Unit]
-Description=Quadratique server
-
-[Service]
-ExecStart=%h/.local/bin/quadratique serve --take-over
-Restart=on-failure
-RestartPreventExitStatus=5
-
-[Install]
-WantedBy=default.target
-```
-
-Use the path of your binary in `ExecStart` (`%h` is your home folder). A user manager does not read
-your shell's profile: if your shell sets `QUADRATIQUE_HOME` or `XDG_DATA_HOME`, add each as an
-`Environment=` line in `[Service]`, for example `Environment=XDG_DATA_HOME=%h/data`. Then:
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now quadratique.service
-```
-
-`Restart=on-failure` starts the server again after a crash. Status 5 is a data folder or a store that
-the server refuses: starting it again cannot fix that, so `RestartPreventExitStatus=5` stops there,
-and `systemctl --user status quadratique.service` shows why. To have it start at boot rather than at
-login, run `loginctl enable-linger` once.
-
-**macOS:** a LaunchAgent, `~/Library/LaunchAgents/quadratique.serve.plist`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>quadratique.serve</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/you/.local/bin/quadratique</string>
-    <string>serve</string>
-    <string>--take-over</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <dict>
-    <key>SuccessfulExit</key>
-    <false/>
-  </dict>
-</dict>
-</plist>
-```
-
-Use the absolute path of your binary. launchd does not read your shell's profile either: for
-`QUADRATIQUE_HOME` or `XDG_DATA_HOME`, add an `EnvironmentVariables` dictionary with them. Load it
-with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/quadratique.serve.plist`, and unload
-it with `launchctl bootout gui/$(id -u)/quadratique.serve`. `RunAtLoad` starts it at login, and
-`KeepAlive` with `SuccessfulExit` false starts it again only after a failure; a server that refuses
-its data folder (status 5) is started again every 10 seconds until you fix the cause or unload it.
-
-With both, a clean `quadratique server stop` leaves the server stopped until the next command or the
-next login: the job counts an exit with status 0 as done. So "Backups" holds as it is. `quadratique
-upgrade` stops a server that runs the binary it replaces; the next command then starts the new build,
-or restart the job: `systemctl --user restart quadratique.service`, or
-`launchctl kickstart -k gui/$(id -u)/quadratique.serve`.
+The unit starts the server again after a crash, but not after it refuses its data folder (status
+5): starting again cannot fix that, and `systemctl --user status quadratique.service` shows why. A
+clean `quadratique server stop` leaves it stopped until the next command or the next login. So
+"Backups" holds as it is. `quadratique upgrade` stops a server that runs the binary it replaces; the
+next command then starts the new build, or restart the unit: `systemctl --user restart
+quadratique.service`, or `launchctl kickstart -k gui/$(id -u)/quadratique.serve`.
 
 ### A unit that an earlier install wrote
 
-Releases 0.1 to 0.3 wrote a systemd user unit, `~/.config/systemd/user/quadratique.service`, that
-runs `"<binary>" serve --take-over`. It keeps working with the new binary, so nothing breaks, and
-you may keep it: it is the unit of "Keep the server up after a reboot".
-
-1. See whether it runs the server: `systemctl --user status quadratique.service` names its main
-   process, the server's `pid` in `quadratique server status`. `systemctl --user cat
-   quadratique.service` shows the binary in `ExecStart` and, when it was set,
-   `Environment=XDG_DATA_HOME=…`; the store is in `<data home>/quadratique`.
-2. To stop it and keep it: `systemctl --user stop quadratique.service`. It starts again at your next
-   login.
-3. To remove it, stop and disable it: `systemctl --user disable --now quadratique.service`, then
-   remove its file and tell systemd: `rm ~/.config/systemd/user/quadratique.service`, then
-   `systemctl --user daemon-reload`.
-
-The store stays where it was, and the next command starts a server on it. If you installed with mise
-and also ran an earlier `install.sh`, the unit runs the copy in `~/.local/bin`: the same steps
-remove it, and after them the mise copy is the only one (remove `~/.local/bin/quadratique` too if it
-is still there and not the one you want on your PATH).
-
-From this release on, when the unit's server stops cleanly (`quadratique server stop`, or an
-upgrade), the unit stays inactive but enabled: its `Restart=on-failure` does not restart a server
-that exits with status 0. It starts again at your next login, and any command starts a server
-meanwhile. That is harmless.
+Releases 0.1 to 0.3 wrote a systemd user unit at the same path, `~/.config/systemd/user/quadratique.service`,
+that runs `"<binary>" serve --take-over`. It keeps working with the new binary.
+`quadratique service install` replaces it with a unit for the binary you run, and
+`quadratique service uninstall` removes it. The store stays where it was. To see which binary and
+data folder it runs: `systemctl --user cat quadratique.service` (`ExecStart`, and
+`Environment=XDG_DATA_HOME=…` when it was set; the store is in `<data home>/quadratique`).
 
 If you skipped releases and a server of release 0.1 still runs, or your kernel has no pidfds, the
 command line cannot stop that server itself: "A server of release 0.1" says how to stop it by hand.
@@ -230,9 +189,7 @@ The server keeps the token in `web-token` in the data folder, mode `0600`. To si
 out, run `quadratique server sign-out`: it makes a new token, and every live channel opened with
 the earlier one delivers nothing more once the command answers and closes, so each open page
 shows the sentence at once, and every other browser at its next request, until you run
-`quadratique ui --open` there again. In strict mode (`quadratique server strict on`) the token is
-made at the first pairing after each start of the server and kept in memory only, so every restart
-signs every browser out. A strict setting that you change applies from the next start of the server.
+`quadratique ui --open` there again.
 
 Every request of the web app and its live channel needs the token: a request without it, or with
 an earlier one, gets `401`, and the page shows the sentence.
@@ -253,63 +210,6 @@ Use the same port on both ends: the web app answers only under its own address,
 its local end reaches the web app as you would; the page still needs the token. Do not forward the
 socket (`ssh -L ./q.sock:<data folder>/server.sock`) unless you mean it: whoever can connect to the
 forwarded socket can call every command as you, with no token.
-
-### Serve the web app behind a reverse proxy
-
-A reverse proxy on your machine can give the web app a name, such as `http://quadratique.localhost`,
-instead of a port. Browsers send every name under `localhost` to this machine without asking DNS, so
-the name needs no hosts entry.
-
-1. Find the port of the web app: `quadratique server status` gives it in `web`. Pin it, so that the
-   proxy always finds the server there: in the unit of "Keep the server up after a reboot", run
-   `quadratique serve --take-over --port <port>` with that port. `--port` keeps nothing, so a server
-   that a command starts while the unit is stopped listens on the kept port; using the same port
-   for both keeps them on one address.
-2. Point the proxy at that port. With Caddy:
-
-   ```caddy
-   {
-       default_bind 127.0.0.1 [::1]
-   }
-
-   http://quadratique.localhost {
-       reverse_proxy 127.0.0.1:<port>
-   }
-   ```
-
-   `default_bind` keeps the proxy on the loopback addresses, so nothing on your network reaches it.
-   Caddy passes the `Host` and `Origin` of each request on unchanged, which is what the server
-   needs: do not set `header_up Host`.
-3. Tell Quadratique the name, then restart the server and let the browser in at the new name:
-
-   ```sh
-   quadratique server origin set http://quadratique.localhost
-   quadratique server stop          # or restart your unit
-   quadratique ui --open
-   ```
-
-From the next start, the web app answers at that origin as well as at `http://127.0.0.1:<port>`.
-`quadratique ui` links to the origin, so the browser saves its token there. A browser that was
-let in at `127.0.0.1` keeps its token at that address: a browser keeps tokens apart for each origin,
-so it is let in once more at the new name. `quadratique server status` gives the origin in `web` and
-the address that the proxy sends to in `address`. `quadratique server origin clear` forgets the
-origin from the next start. Neither command starts a server.
-
-The origin is `http` or `https`, a host that is `localhost` or ends in `.localhost`, and a port if
-the proxy does not listen on the scheme's own (80 or 443). It has no path, no query, no fragment and
-no user name. Other names are refused: a name that DNS resolves could be made to point at this
-machine by another site, and the server would then answer that site's pages. For `https`, give the
-origin with `https://`; Caddy makes a certificate for a `.localhost` name from its own local
-authority.
-
-Strict mode and an origin are never on together. Strict mode gives the web app a new address at each
-start, which no proxy follows, so `server origin set` is refused while strict is on, and
-`server strict on` is refused while an origin is set. Each says which one to turn off first.
-
-Everyone who can connect to the proxy reaches the page, as they could at the port; the data still
-needs the token. If the proxy listens on a port above 1023, another account can listen on that port
-while the proxy is down, as the "kept address" paragraph above says of the server's own port. Ports
-80 and 443 are safe from that, because only root may listen on them.
 
 ## Install from a release
 
@@ -948,8 +848,8 @@ root: it replaces the binary. Stop the server that runs the earlier build, and t
 
 ## Uninstall
 
-1. If you set up a unit or a LaunchAgent (see "Keep the server up after a reboot"), or an earlier
-   install wrote one (see "A unit that an earlier install wrote"), disable and remove it.
+1. Remove the service, if you installed it or an earlier install wrote one:
+   `quadratique service uninstall`.
 2. Stop the server: `quadratique server stop`.
 3. Remove the binary: `rm ~/.local/bin/quadratique` (or `$XDG_BIN_HOME/quadratique`).
 

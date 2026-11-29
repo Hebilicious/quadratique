@@ -6,6 +6,7 @@ mod init;
 mod mcp;
 mod process;
 mod route;
+mod service;
 mod shipped;
 mod upgrade;
 
