@@ -13,10 +13,10 @@ every change to the skill:
 
 1. **You implement ABC-12, and the work needs a second pull request. What do you do?**
    Create another issue: an issue is one branch and one pull request. When the new work builds on
-   ABC-12's branch, link it with `stacked-on` to ABC-12. Put `Refs: ABC-12` only on the pull
+   ABC-12's branch, create it with `--stackedOn ABC-12`. Put `Refs: ABC-12` only on the pull
    request that completes ABC-12.
-2. **What does `--origin ABC-12` on `quadratique create` do? Does it change when the new issue
-   can start or merge?**
+2. **What does `--discoveredFrom ABC-12` on `quadratique create` do? Does it change when the new
+   issue can start or merge?**
    It records that the new issue was found during ABC-12. It changes nothing else.
 3. **What is the difference between `blocks` and `stacked-on`?**
    With `A blocks B`, B is ready only when A is done or canceled. With `B stacked-on A`, B's branch
@@ -37,3 +37,8 @@ every change to the skill:
    What happens?**
    ABC-12 goes to `merged` and its claim ends, though the work is not complete. That is why only
    the pull request that completes an issue carries its `Refs:` line.
+9. **Which of `--parent`, `--stackedOn` and `--discoveredFrom` do you give a new issue, and can
+   you combine them?**
+   `--stackedOn A` when it builds on A's branch, `--parent P` when it is a part of P, and
+   `--discoveredFrom A` only for found work that no `--parent` or `--stackedOn` ties to A.
+   `--parent` and `--stackedOn` combine, except on the same issue (`Cycle`).

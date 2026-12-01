@@ -1966,6 +1966,10 @@
             "minLength": 1,
             "type": "string"
           },
+          "discoveredFrom": {
+            "$ref": "#/$defs/IssueId",
+            "description": "The issue during whose work this one was found. Adds the relation `discovered-from`, a record that changes nothing else."
+          },
           "due": {
             "$ref": "#/$defs/Date"
           },
@@ -1993,10 +1997,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "origin": {
-            "$ref": "#/$defs/IssueId",
-            "description": "The issue whose work found this one. Adds the relation `discovered-from`."
-          },
           "parent": {
             "$ref": "#/$defs/IssueId"
           },
@@ -2007,6 +2007,10 @@
           "project": {
             "$ref": "#/$defs/ProjectKey",
             "description": "The project. Default: the project bound to the repository of the caller's working directory; with none, the call fails with `NoProject`: give `project`, or bind the repository with `project.create` or `project.update`."
+          },
+          "stackedOn": {
+            "$ref": "#/$defs/IssueId",
+            "description": "The issue whose branch this one's branch starts from. Adds the relation `stacked-on`, as `issue.link` does: a loop of waits fails with `Cycle`, and a `status` at the `merge` status or later fails with `BaseNotMerged` while that issue is not merged."
           },
           "status": {
             "$ref": "#/$defs/Status",
@@ -2043,6 +2047,12 @@
         "type": "object"
       },
       "failures": {
+        "BaseNotMerged": {
+          "$ref": "#/$defs/BaseNotMerged"
+        },
+        "Cycle": {
+          "$ref": "#/$defs/Cycle"
+        },
         "KeyConflict": {
           "properties": {
             "_tag": {

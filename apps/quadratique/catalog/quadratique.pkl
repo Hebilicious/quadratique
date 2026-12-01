@@ -936,9 +936,13 @@ capabilities {
         }
         labels = array(module.ref("Label"), 20, null)
         parent = module.ref("IssueId")
-        origin {
+        discoveredFrom {
           ["$ref"] = "#/$defs/IssueId"
-          description = "The issue whose work found this one. Adds the relation `discovered-from`."
+          description = "The issue during whose work this one was found. Adds the relation `discovered-from`, a record that changes nothing else."
+        }
+        stackedOn {
+          ["$ref"] = "#/$defs/IssueId"
+          description = "The issue whose branch this one's branch starts from. Adds the relation `stacked-on`, as `issue.link` does: a loop of waits fails with `Cycle`, and a `status` at the `merge` status or later fails with `BaseNotMerged` while that issue is not merged."
         }
         assignee = module.ref("Assignee")
         milestone = string(64, null)
@@ -959,7 +963,7 @@ capabilities {
       required { "issue"; "created" }
     }
     failures {
-      ...failures(new Listing { "NotFound"; "NoProject"; "UnknownStatus" })
+      ...failures(new Listing { "NotFound"; "NoProject"; "UnknownStatus"; "Cycle"; "BaseNotMerged" })
       ["KeyConflict"] = failure("KeyConflict", new Dynamic {
         issue = module.ref("IssueId")
       }, new Listing { "issue" })

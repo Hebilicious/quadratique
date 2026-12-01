@@ -8,7 +8,7 @@ use super::lifecycle::release_held;
 use super::model::{IssueSummary, Relation};
 use super::{Context, Refused, finish, model};
 use crate::domain::{RelationChange, STACKED_ON, Stage, may_stack};
-use crate::store::{Direction, View};
+use crate::store::{Direction, Tx, View};
 
 #[derive(Deserialize)]
 pub(super) struct LinkInput {
@@ -43,21 +43,8 @@ async fn link_issues(context: &Context, input: LinkInput) -> Result<Relations, R
                 if input.kind == STACKED_ON {
                     release_held(tx, vec![input.issue.clone()])?;
                 }
-            } else if !link_exists(tx, &input.issue, &input.kind, &input.target)? {
-                if let Some(change) = RelationChange::link(&input.issue, &input.kind, &input.target)
-                {
-                    let board = Board::load(tx)?;
-                    board.check(&change)?;
-                    if input.kind == STACKED_ON {
-                        may_stack(
-                            &input.issue,
-                            stage_of(tx, &input.issue)?,
-                            &input.target,
-                            stage_of(tx, &input.target)?,
-                        )?;
-                    }
-                }
-                tx.add_relation(&input.issue, &input.kind, &input.target)?;
+            } else {
+                add_link(tx, &input.issue, &input.kind, &input.target)?;
             }
             let relations: Vec<Relation> = tx
                 .relations(&input.issue)?
@@ -68,6 +55,32 @@ async fn link_issues(context: &Context, input: LinkInput) -> Result<Relations, R
         })
         .await?;
     Ok(Relations { issue, relations })
+}
+
+/// Adds the link `issue kind target` unless it is there, after the checks of its kind: a loop
+/// of waits fails with `Cycle`, and a `stacked-on` link with `BaseNotMerged` as `may_stack` says.
+pub(super) fn add_link(
+    tx: &mut Tx<'_>,
+    issue: &str,
+    kind: &str,
+    target: &str,
+) -> Result<(), Refused> {
+    if link_exists(tx, issue, kind, target)? {
+        return Ok(());
+    }
+    if let Some(change) = RelationChange::link(issue, kind, target) {
+        Board::load(tx)?.check(&change)?;
+        if kind == STACKED_ON {
+            may_stack(
+                &issue.to_owned(),
+                stage_of(tx, issue)?,
+                &target.to_owned(),
+                stage_of(tx, target)?,
+            )?;
+        }
+    }
+    tx.add_relation(issue, kind, target)?;
+    Ok(())
 }
 
 fn stage_of(view: &View<'_>, id: &str) -> Result<Stage, Refused> {
