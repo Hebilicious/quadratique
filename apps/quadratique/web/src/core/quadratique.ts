@@ -12,7 +12,6 @@ import {
   HistoryPageSchema,
   ProjectListSchema,
   SavedViewsSchema,
-  ViewsImportedSchema,
   type Assignee,
   type HistoryPage,
   type Issue,
@@ -98,7 +97,7 @@ export interface Quadratique {
     cursor: string | undefined,
     signal: AbortSignal,
   ) => Promise<AsyncIterable<Change>>;
-  readonly views: Omit<SavedViewPorts, "legacy" | "newSource">;
+  readonly views: SavedViewPorts;
   readonly dispose: () => Promise<void>;
 }
 
@@ -131,7 +130,6 @@ const decodeSummary = Schema.decodeUnknownSync(IssueSummaryAnswerSchema);
 const decodeRelations = Schema.decodeUnknownSync(IssueRelationsSchema);
 const decodeHistory = Schema.decodeUnknownSync(HistoryPageSchema);
 const decodeViews = Schema.decodeUnknownSync(SavedViewsSchema);
-const decodeImported = Schema.decodeUnknownSync(ViewsImportedSchema);
 
 export async function openQuadratique(options: {
   readonly origin: string;
@@ -266,8 +264,6 @@ export async function openQuadratique(options: {
     save: async (view) => snapshot(await viewCall("view.save", view)),
     rename: async (id, name) => snapshot(await viewCall("view.rename", { view: id, name })),
     remove: async (id) => snapshot(await viewCall("view.delete", { view: id })),
-    import: async (source, imported) =>
-      decodeImported(await viewCall("views.import", { source, views: imported })),
     changes: viewChanges,
   };
 

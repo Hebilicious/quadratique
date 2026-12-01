@@ -40,7 +40,6 @@ fn a_command_in_a_fresh_home_starts_the_server_the_next_reuses_it_and_stop_ends_
     assert_eq!(stopped["stopped"], true);
     assert_eq!(stopped["pid"], pid);
     assert!(home.served().is_none());
-    assert!(!home.runtime_path().exists(), "a server wrote server.json");
     await_exit(pid);
     assert!(home.servers().is_empty());
 
@@ -181,36 +180,6 @@ fn a_relative_home_names_one_directory_for_the_command_and_its_server() {
     assert_eq!(stopped["stopped"], true);
 }
 
-#[test]
-fn a_stale_runtime_file_that_points_at_another_homes_server_is_not_used() {
-    let ours = Home::new();
-    let theirs = Home::new();
-    let elsewhere = outside();
-    theirs
-        .quadratique(elsewhere.path())
-        .args(["project", "create", "--key", "OTH", "--name", "Theirs"])
-        .run()
-        .ok();
-    let theirs_pid = theirs.served_pid().expect("their server answers");
-    let stale = json!({
-        "pid": theirs_pid,
-        "address": "127.0.0.1:9",
-        "url": "http://127.0.0.1:9/cli",
-        "database": ours.path().canonicalize().unwrap().join("workspace.db"),
-    });
-    std::fs::write(ours.runtime_path(), stale.to_string()).expect("the stale runtime file");
-
-    let projects = ours
-        .quadratique(elsewhere.path())
-        .args(["project", "list"])
-        .run()
-        .ok();
-
-    assert_eq!(projects, json!({ "items": [] }));
-    let started = ours.served_pid().expect("our own server answers");
-    assert_ne!(started, theirs_pid);
-}
-
 /// The port given to `serve` is the web app's: it listens there once `quadratique ui` asks.
 #[test]
 fn serve_with_a_port_gives_that_loopback_port_to_the_web_app() {
@@ -280,7 +249,7 @@ fn commands_with_and_without_a_runtime_directory_find_the_same_server_of_the_def
     assert_eq!(home.servers().len(), 1);
 }
 
-/// No server writes a runtime file: the answer comes over the socket, and names no TCP address of the command line.
+/// The answer comes over the socket, and names no TCP address of the command line.
 #[test]
 fn server_status_reaches_the_server_over_its_socket_and_reports_its_generation_and_control_version()
 {
@@ -410,7 +379,6 @@ fn sigterm_and_sigint_still_stop_a_server_started_with_serve() {
 
         assert_eq!(ended.code, 0, "{signal:?}: {ended:?}");
         assert!(!home.path().join("server.sock").exists(), "{signal:?}");
-        assert!(!home.runtime_path().exists(), "{signal:?}");
         let status = home
             .quadratique(elsewhere.path())
             .args(["server", "status"])

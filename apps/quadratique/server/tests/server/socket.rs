@@ -160,8 +160,7 @@ async fn the_socket_answers_the_identity_with_the_generation_and_the_control_ver
     assert_eq!(identity.pid, std::process::id());
     assert_eq!(identity.control, Some(CONTROL));
     assert_eq!(identity.started, Some(Started::Serve));
-    assert_eq!(identity.url, None);
-    assert_eq!(identity.controls, Some(vec![1, 2]));
+    assert_eq!(identity.controls, Some(vec![CONTROL]));
     assert_eq!(
         identity.web, None,
         "a server that no browser used names a web app"
@@ -769,51 +768,4 @@ async fn an_event_stream_on_the_socket_outlives_the_limit_of_a_request() {
     let occurrence = occurrence_naming(&mut live, &issue).await;
     assert_eq!(occurrence["operation"], "issue.create", "{occurrence}");
     within("the shutdown", board.server.shutdown()).await;
-}
-
-/// The command lines of releases 0.2 and 0.3 look at the generation, the database and then the control version of an
-/// identity (`background.rs` `on_socket_within` at v0.2.0 and v0.3.0): a version other than 1 is a newer server, which
-/// they tell the person to upgrade the command line for, and which they still stop, and their `quadratique upgrade`
-/// still waits for, while it lists version 1 among its `controls` (record 0004, §6).
-#[tokio::test(flavor = "multi_thread")]
-async fn the_identity_is_a_newer_server_to_the_command_lines_of_releases_0_2_and_0_3_that_they_can_stop()
- {
-    let home = crate::support::private_home();
-    let paths = Paths::in_home(home.path()).expect("an absolute home");
-    let running = server::start(&paths, server::loopback())
-        .await
-        .expect("the server starts");
-
-    let identity = server::identity_over_socket(&prepared_at(home.path()))
-        .await
-        .expect("the identity on the socket");
-    let stop = server::stop_over_socket(
-        &prepared_at(home.path()),
-        identity.generation.as_deref().unwrap_or_default(),
-        server::PROBE_LIMIT,
-    )
-    .await;
-    within("the server's own stop", running.stop_requested()).await;
-    running.shutdown().await;
-
-    let generation = identity.generation.clone().unwrap_or_default();
-    assert!(
-        generation.len() == 32 && generation.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "{identity:?}"
-    );
-    assert_eq!(
-        identity.database,
-        home.path().canonicalize().unwrap().join("workspace.db")
-    );
-    assert_ne!(identity.control, Some(1), "{identity:?}");
-    assert!(
-        identity
-            .controls
-            .as_deref()
-            .is_some_and(|controls| controls.contains(&1)),
-        "{identity:?}"
-    );
-    assert_eq!(identity.pid, std::process::id());
-    assert!(identity.executable.is_some(), "{identity:?}");
-    assert!(matches!(stop, Ok(server::StopAnswer::Accepted)), "{stop:?}");
 }

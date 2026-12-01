@@ -57,8 +57,8 @@ async fn projects() -> Result<Vec<PathBuf>, String> {
 }
 
 /// The projects' repositories as the home's server lists them, when one answers on the home's socket. Starts nothing.
-/// Where the state table shows no server to ask (a free home, one starting, a server from before the socket, or one
-/// that cannot be used), the store file tells.
+/// Where the state table shows no server to ask (a free home, one starting, or one that cannot be used), the store
+/// file tells.
 #[cfg(unix)]
 async fn from_the_server(home: &Home) -> Result<Option<Vec<PathBuf>>, String> {
     use background::Observed;

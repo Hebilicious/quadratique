@@ -3,9 +3,8 @@
 //! each state. Fake servers on the socket's name, and a lock the test holds, make each state; a [`Watch`] on the home
 //! tells the test when a command has looked at the home, so no test sleeps to wait for a state.
 //!
-//! Two rows have their tests elsewhere: two starters at once (`server_life.rs`,
-//! `commands_that_start_together_in_a_fresh_home_share_one_server`), and a server of a build before the socket
-//! (`other_build.rs`).
+//! One row has its test elsewhere: two starters at once (`server_life.rs`,
+//! `commands_that_start_together_in_a_fresh_home_share_one_server`).
 
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -80,16 +79,15 @@ fn identity(home: &Home, interface: &str, control: u32, controls: &[u32]) -> Val
         "control": control,
         "controls": controls,
         "started": "serve",
-        "url": "http://127.0.0.1:9/cli",
     })
 }
 
 fn this_build(home: &Home) -> Value {
-    identity(home, &quadratique_server::app::interface(), 2, &[1, 2])
+    identity(home, &quadratique_server::app::interface(), 2, &[2])
 }
 
 fn another_build(home: &Home) -> Value {
-    identity(home, "fnv1a64:0000000000000000", 2, &[1, 2])
+    identity(home, "fnv1a64:0000000000000000", 2, &[2])
 }
 
 /// A socket of this account with mode 0600 at the home's socket name.
@@ -322,9 +320,8 @@ fn row_a_stale_socket_and_a_free_lock_is_not_running_and_the_next_server_replace
     stop_real(&home, pid);
 }
 
-/// The row "socket refuses or is missing, lock held, no runtime file of a build before the socket": a server that
-/// has not bound its socket yet, or one that is stopping. A runtime file that a socket server wrote (it has `control`)
-/// is no sign of a build before the socket.
+/// The row "socket refuses or is missing, lock held": a server that has not bound its socket yet, or one that is
+/// stopping.
 #[test]
 fn row_a_held_lock_without_a_socket_is_starting_and_each_command_waits_for_ready_or_for_the_lock_to_be_freed()
  {
@@ -337,19 +334,6 @@ fn row_a_held_lock_without_a_socket_is_starting_and_each_command_waits_for_ready
         (&json!(false), &json!(true)),
         "{starting}"
     );
-    let runtime_of_a_socket_server = json!({
-        "pid": FAKE_PID,
-        "address": "127.0.0.1:9",
-        "url": "http://127.0.0.1:9/cli",
-        "database": database_of(&home),
-        "control": 1,
-    });
-    std::fs::write(home.runtime_path(), runtime_of_a_socket_server.to_string())
-        .expect("a runtime file");
-    let still_starting = status(&home);
-    assert_eq!(still_starting["starting"], true, "{still_starting}");
-    assert!(still_starting.get("legacy").is_none(), "{still_starting}");
-    std::fs::remove_file(home.runtime_path()).expect("the runtime file goes");
 
     // ensure, then ready: it uses the server that answers, and starts nothing.
     let mut watch = Watch::of(&home);
@@ -572,62 +556,6 @@ fn row_a_server_of_another_build_is_refused_by_commands_and_stopped_by_its_gener
         "{serving}"
     );
     stop_real(&home, pid);
-}
-
-/// A server of an earlier release (0.2, 0.3) speaks control version 1 and serves the command line's routes on TCP only,
-/// with the same catalog: this build names it older in every row, says to stop it, and stops it through control 1.
-#[test]
-fn row_a_server_of_an_earlier_release_is_named_older_and_stopped_through_its_control_version() {
-    let home = Home::new();
-    let held = hold_the_home(&home);
-    let interface = quadratique_server::app::interface();
-    let earlier = identity(&home, &interface, 1, &[1]);
-    let fake = Fake::start(
-        fake_socket(&home),
-        http("200 OK", &earlier.to_string()),
-        Some(held),
-    );
-
-    let seen = status(&home);
-    assert_eq!(
-        (&seen["running"], &seen["older"], &seen["sameInterface"]),
-        (&json!(true), &json!(true), &json!(false)),
-        "{seen}"
-    );
-    assert!(
-        seen["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("quadratique server stop")),
-        "{seen}"
-    );
-    for args in [&["project", "list"][..], &["ui"], &["mcp"]] {
-        let refused = run(&home, args);
-        assert_eq!(refused.code, UNAVAILABLE, "{args:?}: {refused:?}");
-        assert!(
-            message(&refused).contains("earlier release")
-                && message(&refused).contains("Run `quadratique server stop`"),
-            "{args:?}: {refused:?}"
-        );
-    }
-    nothing_started(&home);
-    assert!(
-        fake.requests()
-            .iter()
-            .all(|request| request.starts_with("GET /server ")),
-        "{:?}",
-        fake.requests()
-    );
-
-    let stopped = run(&home, &["server", "stop"]).ok();
-    assert_eq!(
-        (&stopped["stopped"], &stopped["generation"]),
-        (&json!(true), &json!(GENERATION)),
-        "{stopped}"
-    );
-    assert_eq!(
-        fake.requests().last().map(String::as_str),
-        Some("POST /server/stop HTTP/1.1")
-    );
 }
 
 /// A control version this build does not know: commands say to upgrade; a stop happens only when the server still

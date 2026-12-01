@@ -199,12 +199,6 @@ export const SavedViewsSchema = Schema.Struct({
   items: Schema.Array(SavedViewSchema),
 });
 
-export const ViewsImportedSchema = Schema.Struct({
-  revision: Schema.Int,
-  items: Schema.Array(SavedViewSchema),
-  full: Schema.Array(Schema.String),
-});
-
 export const IssueChangedSchema = Schema.Struct({
   commit: Schema.String,
   at: Schema.String,

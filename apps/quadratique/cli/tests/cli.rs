@@ -21,8 +21,6 @@ mod init;
 mod init_update;
 #[path = "cli/mcp.rs"]
 mod mcp;
-#[path = "cli/other_build.rs"]
-mod other_build;
 #[path = "cli/server_life.rs"]
 mod server_life;
 #[path = "cli/socket_only.rs"]

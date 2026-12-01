@@ -83,10 +83,6 @@ impl Home {
         self.directory.path()
     }
 
-    pub fn runtime_path(&self) -> PathBuf {
-        self.path().join("server.json")
-    }
-
     /// The identity that the home's server answers on its socket, or nothing when no server listens there.
     pub fn served(&self) -> Option<Value> {
         use std::io::Read;

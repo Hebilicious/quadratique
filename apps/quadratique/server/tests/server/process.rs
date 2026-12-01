@@ -7,7 +7,7 @@ use std::time::Duration;
 use quadratique_server::git::watcher;
 #[cfg(target_os = "linux")]
 use quadratique_server::serve;
-use quadratique_server::server::{self, Paths, RuntimeFile, Waits};
+use quadratique_server::server::{self, Paths, Waits};
 use quadratique_server::web::WebApp;
 
 use crate::support::{HANG_GUARD, web_address, within};
@@ -27,7 +27,7 @@ async fn start_waiting(paths: &Paths, waits: Waits) -> Result<server::Server, se
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_server_writes_no_runtime_file_and_its_web_app_listens_only_on_loopback() {
+async fn the_web_app_listens_only_on_loopback() {
     let home = crate::support::private_home();
     let paths = Paths::in_home(home.path()).expect("an absolute home");
     let running = server::start(&paths, server::loopback())
@@ -35,11 +35,9 @@ async fn the_server_writes_no_runtime_file_and_its_web_app_listens_only_on_loopb
         .expect("the server starts");
 
     let address = web_address(&running).await;
-    let written = paths.runtime.exists();
     running.shutdown().await;
 
     assert!(address.ip().is_loopback(), "{address}");
-    assert!(!written, "the server wrote server.json");
     for elsewhere in ["0.0.0.0:0", "[::1]:0"] {
         let refused = server::start(&paths, elsewhere.parse().unwrap()).await;
         assert!(
@@ -103,54 +101,6 @@ async fn a_server_waits_for_a_holder_of_the_lock_that_is_not_a_server_and_then_s
         .await
         .expect("the server starts once the holder lets go");
     started.shutdown().await;
-}
-
-#[tokio::test]
-async fn no_identity_probe_outlasts_the_wait_of_a_starting_server() {
-    let home = crate::support::private_home();
-    let paths = Paths::in_home(home.path()).expect("an absolute home");
-    let holder = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(paths.lock())
-        .expect("the lock file opens");
-    holder.lock().expect("the holder takes the lock");
-    let silent = tokio::net::TcpListener::bind(server::loopback())
-        .await
-        .expect("a listener that never answers");
-    let stale = RuntimeFile {
-        pid: std::process::id(),
-        address: silent.local_addr().expect("the listener's address"),
-        url: String::new(),
-        database: home.path().join("workspace.db"),
-        control: None,
-    };
-    std::fs::write(&paths.runtime, serde_json::to_vec(&stale).unwrap()).unwrap();
-    let accepting = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = silent.accept().await {
-            held.push(stream);
-        }
-    });
-
-    let waits = Waits {
-        start: Duration::from_millis(200),
-        probe: LONGER_THAN_THE_TEST,
-        ..Waits::default()
-    };
-    let refused = within(
-        "the start against a stale address that accepts and never answers",
-        start_waiting(&paths, waits),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err(server::ServerError::Owned(_))),
-        "the start did not end in Owned: {:?}",
-        refused.err()
-    );
-    accepting.abort();
-    drop(holder);
 }
 
 /// Once the server's listener is closed, any socket of the machine may bind its port, so a connection to the port

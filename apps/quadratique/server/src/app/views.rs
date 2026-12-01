@@ -17,8 +17,6 @@ use super::{Context, Refused, finish, model};
 use crate::domain::Actor;
 use crate::store::{AsOf, Commit, Kind, SavedViewRecord, Tx, View};
 
-const IMPORTED: &str = "imported";
-const MOST_NAME_CHARACTERS: usize = 100;
 /// The catalog's maximum of saved views: every write and every `view.changed` carries all of them.
 const MOST_VIEWS: usize = 100;
 
@@ -177,94 +175,6 @@ pub(super) fn delete() -> CapabilityDefinition<Context, DeleteInput, SavedViews,
     })
 }
 
-#[derive(Deserialize)]
-pub(super) struct ImportInput {
-    source: String,
-    views: Vec<OldView>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct OldView {
-    old: String,
-    name: String,
-    project: Option<String>,
-    filter: String,
-}
-
-#[derive(Serialize)]
-pub(super) struct Imported {
-    revision: i64,
-    items: Vec<SavedView>,
-    full: Vec<String>,
-}
-
-pub(super) fn import() -> CapabilityDefinition<Context, ImportInput, Imported, Value> {
-    capability::<ImportInput, Imported>("views.import").run(|input, call| async move {
-        let imported = call
-            .context()
-            .write("views.import", None, move |tx| {
-                let full = import_views(tx, input)?;
-                let SavedViews { revision, items } = saved_views(tx)?;
-                Ok(Imported {
-                    revision,
-                    items,
-                    full,
-                })
-            })
-            .await
-            .map(|written| written.value);
-        finish(imported)
-    })
-}
-
-/// Imports each old view that has no receipt of an earlier import, and answers the old ids that
-/// did not fit under the maximum.
-fn import_views(tx: &mut Tx<'_>, input: ImportInput) -> Result<Vec<String>, Refused> {
-    let mut views = tx.saved_views()?.views;
-    let mut full = Vec::new();
-    for old in input.views {
-        if tx.saved_view_import(&input.source, &old.old)?.is_some() {
-            continue;
-        }
-        if views.len() >= MOST_VIEWS {
-            full.push(old.old);
-            continue;
-        }
-        let name = old.name.trim();
-        let taken = |candidate: &str| views.iter().any(|view| same_name(&view.name, candidate));
-        let Some(name) = import_names(name, views.len()).find(|candidate| !taken(candidate)) else {
-            return Err(Refused::defect(
-                "every name an imported view may take is taken",
-            ));
-        };
-        let id = tx.new_saved_view_id()?;
-        tx.record_saved_view_import(&input.source, &old.old, &id)?;
-        views.push(SavedViewRecord {
-            id,
-            name,
-            project: old.project,
-            filter: old.filter,
-        });
-    }
-    tx.replace_saved_views(&views)?;
-    Ok(full)
-}
-
-/// The names an imported view may take, in order: `name`, `<name> (imported)`, `<name> (imported
-/// 2)` and so on, cut on a character boundary to fit the longest name. With `saved` views, one of
-/// the first `saved + 1` is free.
-fn import_names(name: &str, saved: usize) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(name.to_owned()).chain((1..=saved).map(move |number| {
-        let suffix = match number {
-            1 => format!(" ({IMPORTED})"),
-            _ => format!(" ({IMPORTED} {number})"),
-        };
-        let room = MOST_NAME_CHARACTERS - suffix.chars().count();
-        let base: String = name.chars().take(room).collect();
-        format!("{}{suffix}", base.trim_end())
-    }))
-}
-
 async fn written<F>(context: &Context, operation: &str, work: F) -> Result<SavedViews, Refused>
 where
     F: for<'c> FnOnce(&mut Tx<'c>) -> Result<(), Refused> + Send + 'static,
@@ -280,7 +190,7 @@ where
 
 /// The operations whose commits change the saved views.
 fn changes_views(operation: &str) -> bool {
-    operation.starts_with("view.") || operation == "views.import"
+    operation.starts_with("view.")
 }
 
 #[derive(Deserialize)]
@@ -356,14 +266,10 @@ async fn occurrence(
 
 #[cfg(test)]
 mod tests {
-    use super::{import_names, same_name};
+    use super::same_name;
 
     #[test]
-    fn an_imported_view_whose_name_is_taken_comes_in_as_imported_then_numbered() {
-        let names: Vec<String> = import_names("Web", 2).collect();
-        assert_eq!(names, ["Web", "Web (imported)", "Web (imported 2)"]);
+    fn names_are_the_same_once_trimmed_and_lowercased() {
         assert!(same_name(" Web ", "wEB"));
-        let long = "n".repeat(100);
-        assert!(import_names(&long, 12).all(|name| name.chars().count() <= 100));
     }
 }

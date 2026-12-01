@@ -13,7 +13,6 @@ use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 use crate::app::{Context, application, caller_of, interface};
 use crate::credentials::{CREDENTIALS_FILE, Credentials, CredentialsError};
@@ -37,14 +36,10 @@ pub const BASE: &str = "/cli";
 pub const IDENTITY: &str = "/server";
 pub const STOP: &str = "/server/stop";
 /// The version of the control protocol, which the socket serves: `GET /server` and `POST /server/stop`
-/// (apps/quadratique/README.md, "The control protocol"). A build keeps answering every version it ever served, and
-/// lists them in `controls`. Version 2: the command line's routes are on the socket and nowhere else. Version 1, which
-/// releases 0.2 and 0.3 speak, served them on TCP; its two requests are the same, so a command line of those releases
-/// takes this server as newer and still stops it.
+/// (apps/quadratique/README.md, "The control protocol"). The server lists the versions it answers in `controls`.
+/// Version 2: the command line's routes are on the socket and nowhere else.
 pub const CONTROL: u32 = 2;
-/// The control version of releases 0.2 and 0.3.
-pub const EARLIER_CONTROL: u32 = 1;
-pub const CONTROLS: &[u32] = &[EARLIER_CONTROL, CONTROL];
+pub const CONTROLS: &[u32] = &[CONTROL];
 /// The authority that a request on the Unix socket names: the socket, not a host, decides where it goes.
 pub const SOCKET_AUTHORITY: &str = "quadratique.invalid";
 
@@ -54,9 +49,6 @@ pub fn base_over_socket() -> String {
     format!("http://{SOCKET_AUTHORITY}{BASE}")
 }
 pub(crate) const DATABASE_FILE: &str = "workspace.db";
-/// Written by the servers of releases 0.1 to 0.3, which served the command line on TCP: a hint, for the command line,
-/// that one of them may hold the home. No server writes it any more.
-pub(crate) const RUNTIME_FILE: &str = "server.json";
 pub const LOCK_FILE: &str = "server.lock";
 const DIRECTORY: &str = "quadratique";
 /// How long a server may take to start: a command waits this long for the server it started, and a server waits
@@ -123,7 +115,6 @@ pub enum ServerError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     pub database: PathBuf,
-    pub runtime: PathBuf,
     pub home: Option<PathBuf>,
 }
 
@@ -140,7 +131,6 @@ impl Paths {
         let home = std::path::absolute(home)?;
         Ok(Paths {
             database: home.join(DATABASE_FILE),
-            runtime: home.join(RUNTIME_FILE),
             home: Some(home),
         })
     }
@@ -174,23 +164,9 @@ impl Paths {
         .join(DIRECTORY);
         Ok(Paths {
             database: data.join(DATABASE_FILE),
-            runtime: data.join(RUNTIME_FILE),
             home: None,
         })
     }
-}
-
-/// The runtime file of a server of releases 0.1 to 0.3.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuntimeFile {
-    pub pid: u32,
-    pub address: SocketAddr,
-    pub url: String,
-    pub database: PathBuf,
-    /// The control version of a server that also listens on the socket. A runtime file without it was written by a
-    /// build before the socket, which only TCP reaches.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub control: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,9 +193,6 @@ pub struct Identity {
     pub executable: Option<Executable>,
     #[serde(default)]
     pub started: Option<Started>,
-    /// The command line's routes on TCP, in the identity of a server of releases 0.2 and 0.3; none from this build on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
     /// The address of the web app, `http://127.0.0.1:<port>/`, once its listener is open: at the start of a server whose
     /// home was paired before, otherwise at the first `quadratique ui`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -764,7 +737,6 @@ async fn start_checked(
         controls: Some(CONTROLS.to_vec()),
         executable: Executable::of_this_process(),
         started: Some(started),
-        url: None,
         web: None,
         address_kept: None,
     };
@@ -878,33 +850,25 @@ async fn own(home: &Prepared, waits: Waits) -> Result<File, ServerError> {
     }
 }
 
-/// Whether a server of this database holds the home: it answers on the socket, or, for a server of releases 0.1 to 0.3,
-/// at the TCP address of its runtime file.
+/// Whether a server of this database holds the home: it answers on the socket.
+#[cfg(unix)]
 async fn answers_for(home: &Prepared, database: &Path, limit: Duration) -> bool {
-    #[cfg(unix)]
-    if identity_over_socket_within(home, limit)
+    identity_over_socket_within(home, limit)
         .await
         .is_ok_and(|identity| identity.database == database)
-    {
-        return true;
-    }
-    let Some(runtime) = std::fs::read(home.runtime())
-        .ok()
-        .and_then(|text| serde_json::from_slice::<RuntimeFile>(&text).ok())
-    else {
-        return false;
-    };
-    identity_within(runtime.address, limit)
-        .await
-        .is_ok_and(|identity| identity.pid == runtime.pid && identity.database == database)
 }
 
-/// Why a server gave no identity. A probe over the socket keeps these apart, as the record's state table needs them;
-/// the TCP path takes all but a refusal as nobody.
+/// No server serves on Windows yet (QUA-61), so none answers.
+#[cfg(not(unix))]
+async fn answers_for(_home: &Prepared, _database: &Path, _limit: Duration) -> bool {
+    false
+}
+
+/// Why a server gave no identity. A probe over the socket keeps these apart, as the record's state table needs them.
 #[derive(Debug)]
 pub enum Unanswered {
     /// Confirmed absence or refusal: no entry at the socket's name, `ENOENT` or `ECONNREFUSED` at `connect`, or a
-    /// connection that the server closed. Over TCP, any failed `connect` but a denied one.
+    /// connection that the server closed.
     NotListening(std::io::Error),
     /// `EPERM` or `EACCES`: a sandbox, or another account's folder.
     NotPermitted(std::io::Error),
@@ -939,14 +903,6 @@ impl Unanswered {
         }
     }
 
-    pub fn of_connect(error: std::io::Error) -> Unanswered {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            Unanswered::NotPermitted(error)
-        } else {
-            Unanswered::NotListening(error)
-        }
-    }
-
     #[cfg(unix)]
     fn of_socket_connect(error: std::io::Error) -> Unanswered {
         match error.kind() {
@@ -961,24 +917,6 @@ impl Unanswered {
 
 /// The longest identity answer, head and body, that a probe reads.
 pub const IDENTITY_LIMIT: usize = 64 * 1024;
-
-/// The answer of the server at `address` to `GET /server` within the probe limit, or why it gave none.
-pub async fn identity(address: SocketAddr) -> Result<Identity, Unanswered> {
-    identity_within(address, PROBE_LIMIT).await
-}
-
-async fn identity_within(address: SocketAddr, limit: Duration) -> Result<Identity, Unanswered> {
-    tokio::time::timeout(limit, ask_identity(address))
-        .await
-        .unwrap_or(Err(Unanswered::Stalled))
-}
-
-async fn ask_identity(address: SocketAddr) -> Result<Identity, Unanswered> {
-    let stream = TcpStream::connect(address)
-        .await
-        .map_err(Unanswered::of_connect)?;
-    ask_identity_on(stream, &address.to_string()).await
-}
 
 /// The answer of the server of `home` to `GET /server` on its socket within the probe limit, or why it gave none.
 /// The socket is trusted only as a socket of this account with mode 0600. `EINTR` and `EAGAIN` at `connect` are
@@ -1179,7 +1117,7 @@ async fn ask_identity_on(
     }
 }
 
-/// The one reader of a control answer, for both transports: it reads at most `IDENTITY_LIMIT` bytes and one more,
+/// The one reader of a control answer: it reads at most `IDENTITY_LIMIT` bytes and one more,
 /// and refuses a longer answer before it parses anything. Returns the status code and the body.
 async fn exchange(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,

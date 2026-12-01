@@ -1315,45 +1315,6 @@ capabilities {
     output = module.ref("SavedViews")
   }
 
-  ["views.import"] {
-    description = "Add views that a browser kept before the server kept them, in their order, after the saved views, in one database commit. The browser names itself with `source`, and each old view by its own id `old`. The server keeps a receipt per imported old view: an old view with a receipt is skipped, so a repeated or resumed import adds each old view once, and two old views never become one. A view whose name is taken comes in as `<name> (imported)`, or `<name> (imported 2)` and so on. Old views that would make more than 100 views are not imported and are listed under `full`. Send at most 100 views per call; a browser with more sends several calls. Answers every saved view."
-    audience { "web" }
-    input {
-      type = "object"
-      title = "ViewsImportInput"
-      additionalProperties = false
-      properties {
-        source {
-          type = "string"
-          pattern = "^[A-Za-z0-9_-]{8,64}$"
-          description = "An id of the browser's old views that the page made once and keeps with them."
-        }
-        views = array(new Dynamic {
-          type = "object"
-          additionalProperties = false
-          properties {
-            old = string(64, "The old view's id in the browser.")
-            name = module.ref("SavedViewName")
-            project = module.ref("ProjectKey")
-            filter = module.ref("SavedViewFilter")
-          }
-          required { "old"; "name"; "filter" }
-        }, 100, null)
-      }
-      required { "source"; "views" }
-    }
-    output {
-      type = "object"
-      title = "ViewsImported"
-      properties {
-        revision = module.ref("SavedViewRevision")
-        items = array(module.ref("SavedView"), 100, null)
-        full = array(string(64, null), 100, "The `old` ids of the views not imported because 100 views exist.")
-      }
-      required { "revision"; "items"; "full" }
-    }
-  }
-
   ["token.create"] {
     description = "Create an agent token. The server writes its value, `qdt_` and 32 random bytes in base64url, to a new file at `file` with mode 0600, and keeps only its SHA-256, with the label and the date, in `credentials.json` beside the database. The value is in no answer, output or log. `NotAbsolute` when `file` is a relative path; `InDataFolder` when its folder, with symbolic links resolved, is the server's data folder; `FileExists` when something is at `file`, which stays untouched; `LabelTaken` when a token has the label. No backend accepts a token yet."
     audience { "cli" }

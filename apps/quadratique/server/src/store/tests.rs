@@ -212,10 +212,13 @@ fn newer_migrations() -> Vec<super::migrate::Migration> {
     migrations
 }
 
-/// The migrations of the binary before saved views.
-fn previous_migrations() -> &'static [super::migrate::Migration] {
-    &super::migrate::MIGRATIONS[..super::migrate::MIGRATIONS.len() - 1]
+/// The migrations of a binary that knew only the first `count` of them.
+fn first_migrations(count: usize) -> &'static [super::migrate::Migration] {
+    &super::migrate::MIGRATIONS[..count]
 }
+
+/// The schema version of the saved views migration.
+const SAVED_VIEWS: usize = 2;
 
 async fn issue(store: &Store, title: &str) {
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
@@ -377,8 +380,8 @@ async fn a_store_newer_than_the_binary_is_refused_and_left_as_it_was() {
         matches!(
             &refused,
             Some(StoreError::NewerStore {
-                found: 3,
-                known: 2,
+                found: 4,
+                known: 3,
                 ..
             })
         ),
@@ -676,7 +679,8 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
  {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open_with(&path, previous_migrations()).expect("a store before saved views");
+    let store = Store::open_with(&path, first_migrations(SAVED_VIEWS - 1))
+        .expect("a store before saved views");
     create(&store, "DEM").await.expect("the project");
     issue(&store, "Before saved views").await;
     issue(&store, "Claimed before saved views").await;
@@ -703,10 +707,10 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
         .await
         .expect("the history before");
     let commits_before = commits_and_changes(&store).await;
-    assert_eq!(version_and_head(&store).await.0, super::SCHEMA_VERSION - 1);
+    assert_eq!(version_and_head(&store).await.0, SAVED_VIEWS as i64 - 1);
     drop(store);
 
-    let store = Store::open(&path).expect("the store migrates");
+    let store = Store::open_with(&path, first_migrations(SAVED_VIEWS)).expect("the store migrates");
 
     let commits_after = commits_and_changes(&store).await;
     assert_eq!(
@@ -718,11 +722,10 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
     assert_eq!(
         newest_messages(&store, 1).await,
         [format!(
-            "store.migrate schema version {}: saved views",
-            super::SCHEMA_VERSION
+            "store.migrate schema version {SAVED_VIEWS}: saved views"
         )]
     );
-    assert_eq!(version_and_head(&store).await.0, super::SCHEMA_VERSION);
+    assert_eq!(version_and_head(&store).await.0, SAVED_VIEWS as i64);
     let (views, notes, claim, history) = store
         .read(AsOf::Now, |view| {
             Ok::<_, StoreError>((
@@ -781,17 +784,83 @@ async fn a_store_with_saved_views_is_refused_by_the_build_before_them_and_left_a
     let before = commits_and_changes(&store).await;
     drop(store);
 
-    let refused = Store::open_with(&path, previous_migrations()).err();
+    let refused = Store::open_with(&path, first_migrations(SAVED_VIEWS - 1)).err();
 
     assert!(
         matches!(
             &refused,
             Some(StoreError::NewerStore { found, known, .. })
-                if *found == super::SCHEMA_VERSION && *known == super::SCHEMA_VERSION - 1
+                if *found == super::SCHEMA_VERSION && *known == SAVED_VIEWS as i64 - 1
         ),
         "{refused:?}"
     );
     assert_eq!(commits_and_changes_in(&path), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_with_saved_views_loses_the_table_of_browser_imports_in_one_store_commit_and_keeps_its_views()
+ {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let store =
+        Store::open_with(&path, first_migrations(SAVED_VIEWS)).expect("a store with saved views");
+    create(&store, "DEM").await.expect("the project");
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    store
+        .write(Call::new(author, "view.save"), |tx| {
+            let id = tx.new_saved_view_id()?;
+            tx.replace_saved_views(&[super::SavedViewRecord {
+                id,
+                name: "Ready".into(),
+                project: Some("DEM".into()),
+                filter: "ready=true".into(),
+            }])
+        })
+        .await
+        .expect("a saved view");
+    raw(
+        &store,
+        "INSERT INTO saved_view_imports (source, old, view) VALUES ('browser', 'old', 'v1')",
+    )
+    .await;
+    let views_before = store
+        .read(AsOf::Now, |view| view.saved_views())
+        .await
+        .expect("the saved views before");
+    let commits_before = commits_and_changes(&store).await;
+    drop(store);
+
+    let store = Store::open(&path).expect("the store migrates");
+
+    let commits_after = commits_and_changes(&store).await;
+    assert_eq!(
+        commits_after.len(),
+        commits_before.len() + 1,
+        "{commits_before:?} then {commits_after:?}"
+    );
+    assert_eq!(&commits_after[1..], &commits_before[..]);
+    assert_eq!(
+        newest_messages(&store, 1).await,
+        [format!(
+            "store.migrate schema version {}: no imports of a browser's saved views",
+            SAVED_VIEWS + 1
+        )]
+    );
+    assert_eq!(version_and_head(&store).await.0, super::SCHEMA_VERSION);
+    let (views, imports) = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>((
+                view.saved_views()?,
+                view.rows(
+                    "SELECT count(*) FROM sqlite_master WHERE name = 'saved_view_imports'",
+                    &[],
+                )?,
+            ))
+        })
+        .await
+        .expect("the store after the migration");
+    assert_eq!(views, views_before);
+    assert_eq!(super::engine::Cells(&imports[0]).int(0), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

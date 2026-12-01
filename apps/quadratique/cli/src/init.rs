@@ -14,7 +14,7 @@ use crate::caller;
 use crate::commands::{self, print_json, report};
 use crate::shipped;
 
-pub const USAGE: &str = "init [--key <KEY>] [--name <name>] [--default-branch <branch>] [--dry-run] | init --print <SKILL.md|planning.md|AGENTS.md>: set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/ (SKILL.md and planning.md), adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from --key, else from the folder's name; default branch from --default-branch, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The skill files and the AGENTS.md line of Quadratic, the earlier name, move to Quadratique's. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it. --dry-run writes nothing, starts no server, and answers what init would do. --print writes this build's text of one file (AGENTS.md: its line) to standard output as it is, to merge into a kept file; it needs no repository and no server. Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it prints the commit to run.";
+pub const USAGE: &str = "init [--key <KEY>] [--name <name>] [--default-branch <branch>] [--dry-run] | init --print <SKILL.md|planning.md|AGENTS.md>: set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/ (SKILL.md and planning.md), adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from --key, else from the folder's name; default branch from --default-branch, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it. --dry-run writes nothing, starts no server, and answers what init would do. --print writes this build's text of one file (AGENTS.md: its line) to standard output as it is, to merge into a kept file; it needs no repository and no server. Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it prints the commit to run.";
 
 struct SkillFile {
     path: &'static str,
@@ -34,7 +34,6 @@ const SKILL_FILES: [SkillFile; 2] = [
         shipped: shipped::PLANNING_MD,
     },
 ];
-const SKILL_FOLDER: &str = ".agents/skills/quadratique";
 const AGENTS_PATH: &str = "AGENTS.md";
 pub const AGENTS_LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
 const COMMIT_MESSAGE: &str = "Use Quadratique for issues";
@@ -386,14 +385,6 @@ fn uncommitted(root: &Path, path: &str) -> bool {
         .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
 }
 
-/// Whether git's index still holds `path` with one of the texts in `digests`.
-fn indexed_as(root: &Path, path: &str, digests: &[&str]) -> bool {
-    git(root)
-        .args(["cat-file", "blob", &format!(":{path}")])
-        .output()
-        .is_ok_and(|output| output.status.success() && shipped::is_listed(&output.stdout, digests))
-}
-
 pub use quadratique_server::home::shell_word;
 
 fn skill_content(file: &SkillFile) -> impl Fn(Vec<u8>) -> Content {
@@ -411,7 +402,6 @@ fn skill_content(file: &SkillFile) -> impl Fn(Vec<u8>) -> Content {
 fn agents_content(bytes: Vec<u8>) -> Content {
     match agents_line::find(&bytes, AGENTS_LINE) {
         agents_line::Found::Current => Content::Same(bytes),
-        agents_line::Found::Earlier => Content::Earlier(bytes),
         agents_line::Found::Absent => Content::Different(bytes),
     }
 }
@@ -427,113 +417,10 @@ enum ProjectStep {
     NotLookedUp(String),
 }
 
-/// What a path of Quadratic's skill folder, from before the rename, is.
-enum Retired {
-    /// A regular file that holds a text Quadratic wrote there.
-    Remove {
-        shown: &'static str,
-        target: PathBuf,
-        bytes: Vec<u8>,
-    },
-    Keep {
-        shown: &'static str,
-        what: Kept,
-    },
-    /// Nothing there now, though git's index may still hold Quadratic's text.
-    Absent {
-        shown: &'static str,
-    },
-}
-
-enum Kept {
-    Changed,
-    Link,
-    Directory,
-    NotAFile,
-}
-
-impl Retired {
-    /// Classifies the path without following any link: only a regular file, reached through no
-    /// link, is read.
-    fn plan(root: &Path, shown: &'static str, digests: &[&str]) -> std::io::Result<Retired> {
-        let lexical = root.join(shown);
-        let keep = |what| Ok(Retired::Keep { shown, what });
-        let folder = lexical.parent().unwrap_or(root);
-        match folder.canonicalize() {
-            Ok(real) if real != folder => return keep(Kept::Link),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return match std::fs::symlink_metadata(folder) {
-                    Ok(_) => keep(Kept::Link),
-                    Err(_) => Ok(Retired::Absent { shown }),
-                };
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
-                return keep(Kept::NotAFile);
-            }
-            Err(error) => return Err(error),
-        }
-        let meta = match std::fs::symlink_metadata(&lexical) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Retired::Absent { shown });
-            }
-            Err(error) => return Err(error),
-        };
-        let kind = meta.file_type();
-        if kind.is_symlink() {
-            return keep(Kept::Link);
-        }
-        if kind.is_dir() {
-            return keep(Kept::Directory);
-        }
-        if !kind.is_file() {
-            return keep(Kept::NotAFile);
-        }
-        let bytes = std::fs::read(&lexical)?;
-        if shipped::is_listed(&bytes, digests) {
-            Ok(Retired::Remove {
-                shown,
-                target: lexical,
-                bytes,
-            })
-        } else {
-            keep(Kept::Changed)
-        }
-    }
-
-    fn kept_word(what: &Kept) -> &'static str {
-        match what {
-            Kept::Changed => KEPT,
-            Kept::Link => "a link: kept",
-            Kept::Directory => "a directory: kept",
-            Kept::NotAFile => "not a regular file: kept",
-        }
-    }
-
-    fn kept_warning(shown: &str, what: &Kept) -> String {
-        let name = file_name(shown);
-        match what {
-            Kept::Changed => format!(
-                "{shown} was kept: a person changed it. Quadratique reads {SKILL_FOLDER}/{name}, not this folder: merge what you need of {shown} into {SKILL_FOLDER}/{name} (this build's text: quadratique init --print {name}), then remove {shown}."
-            ),
-            Kept::Link | Kept::Directory | Kept::NotAFile => format!(
-                "{shown} was kept: init removes only a regular file that holds Quadratic's text, and this is {}. Quadratique reads {SKILL_FOLDER}/; remove {shown} by hand when nothing needs it.",
-                match what {
-                    Kept::Link => "a link, or reached through one",
-                    Kept::Directory => "a directory",
-                    _ => "not a regular file",
-                }
-            ),
-        }
-    }
-}
-
 struct Plan {
     root: PathBuf,
     client: Option<caller::Client>,
     skills: Vec<(File, &'static str)>,
-    retired: Vec<Retired>,
     agents: File,
     project: ProjectStep,
     dry_run: bool,
@@ -578,27 +465,22 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, i32> {
 async fn running_server(home: &background::Home) -> Result<background::Endpoint, String> {
     use background::Observed;
 
-    match background::observe(home).await.map_err(|error| error.to_string())? {
+    match background::observe(home)
+        .await
+        .map_err(|error| error.to_string())?
+    {
         Observed::Serving { identity }
             if identity.interface.as_deref()
                 == Some(quadratique_server::app::interface().as_str()) =>
         {
             Ok(home.endpoint())
         }
-        Observed::Older(_) => Err(
-            "a server of an earlier release holds this home, and a dry run uses none: run `quadratique server stop`"
-                .to_owned(),
-        ),
         Observed::Serving { .. } | Observed::Newer(_) => {
             Err("the server that runs is of another build, and a dry run replaces none".to_owned())
         }
         Observed::Free | Observed::Starting { .. } => {
             Err("no Quadratique server runs, and a dry run starts none".to_owned())
         }
-        Observed::Legacy => Err(
-            "a server from before the socket (release 0.1) holds this home, and a dry run uses none: run `quadratique server status`"
-                .to_owned(),
-        ),
         refused => Err(background::refused_to_stop(home, refused)),
     }
 }
@@ -652,20 +534,8 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
             File::plan(&root, file.path, &skill_content(file)).map(|planned| (planned, file.text))
         })
         .collect::<Result<Vec<_>, _>>()
-        .and_then(|skills| {
-            let retired = shipped::QUADRATIC_SKILL_FILES
-                .iter()
-                .map(|&(path, digests)| {
-                    Retired::plan(&root, path, digests).map_err(|error| format!("{path}: {error}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok((
-                skills,
-                retired,
-                File::plan(&root, AGENTS_PATH, &agents_content)?,
-            ))
-        });
-    let (skills, retired, agents) = match planned {
+        .and_then(|skills| Ok((skills, File::plan(&root, AGENTS_PATH, &agents_content)?)));
+    let (skills, agents) = match planned {
         Ok(planned) => planned,
         Err(refusal) => {
             return Err(report(
@@ -678,10 +548,6 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
     let targets: Vec<(&str, &Path)> = skills
         .iter()
         .map(|(file, _)| (file.shown, file.target.as_path()))
-        .chain(retired.iter().filter_map(|retired| match retired {
-            Retired::Remove { shown, target, .. } => Some((*shown, target.as_path())),
-            Retired::Keep { .. } | Retired::Absent { .. } => None,
-        }))
         .chain([(agents.shown, agents.target.as_path())])
         .collect();
     for (index, (shown, target)) in targets.iter().enumerate() {
@@ -703,7 +569,6 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
                 root,
                 client: None,
                 skills,
-                retired,
                 agents,
                 project: ProjectStep::NotLookedUp(reason),
                 dry_run: request.dry_run,
@@ -783,7 +648,6 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
         root,
         client: Some(client),
         skills,
-        retired,
         agents,
         project,
         dry_run: request.dry_run,
@@ -820,10 +684,6 @@ async fn apply(plan: Plan, io: &mut CliIo) -> i32 {
         Ok(words) => words,
         Err((step, error)) => return progress.failed(io, &step, error),
     };
-    let retired_words = match remove_retired(&plan, &mut progress) {
-        Ok(words) => words,
-        Err((step, error)) => return progress.failed(io, &step, error),
-    };
     let project = match create_project(&plan, &mut progress).await {
         Ok(project) => project,
         Err((step, error)) => return progress.failed(io, &step, error),
@@ -835,7 +695,6 @@ async fn apply(plan: Plan, io: &mut CliIo) -> i32 {
 
     let mut files: Map<String, Value> = skill_words
         .into_iter()
-        .chain(retired_words)
         .map(|(path, word)| (path.to_owned(), json!(word)))
         .collect();
     files.insert(AGENTS_PATH.into(), json!(agents_word));
@@ -955,79 +814,6 @@ fn write_skill(
     Ok(said(plan, &skill.target, done, would, shown, progress))
 }
 
-/// Removes `target` when it still holds `bytes`, and then its folder when that is empty.
-fn remove_if_unchanged(target: &Path, bytes: &[u8]) -> std::io::Result<Done> {
-    if read(target)?.as_deref() != Some(bytes) {
-        return Ok(Done::ChangedMeanwhile);
-    }
-    std::fs::remove_file(target)?;
-    if let Some(folder) = target.parent() {
-        let _ = std::fs::remove_dir(folder);
-    }
-    Ok(Done::Done)
-}
-
-const REMOVED: &str = "removed: Quadratic's text, now in .agents/skills/quadratique/";
-
-fn remove_retired(
-    plan: &Plan,
-    progress: &mut Progress,
-) -> Result<Vec<(&'static str, String)>, StepFailure> {
-    let mut words = Vec::new();
-    for (retired, (_, digests)) in plan.retired.iter().zip(shipped::QUADRATIC_SKILL_FILES) {
-        match retired {
-            Retired::Keep { shown, what } => {
-                progress.warnings.push(Retired::kept_warning(shown, what));
-                words.push((*shown, Retired::kept_word(what).to_owned()));
-            }
-            Retired::Absent { shown } => {
-                if !plan.dry_run && indexed_as(&plan.root, shown, digests) {
-                    progress.committed.push((*shown).to_owned());
-                    words.push((*shown, "removed earlier: the commit records it".to_owned()));
-                }
-            }
-            Retired::Remove {
-                shown,
-                target,
-                bytes,
-            } => {
-                if plan.dry_run {
-                    let folder = target.parent().unwrap_or(&plan.root);
-                    let word = match (!writable(folder))
-                        .then(|| format!("{} is not writable", folder.display()))
-                    {
-                        Some(reason) => {
-                            progress.warnings.push(blocked_warning(shown, &reason));
-                            format!("would fail: {reason}")
-                        }
-                        None => {
-                            "would remove: Quadratic's text, now in .agents/skills/quadratique/"
-                                .to_owned()
-                        }
-                    };
-                    words.push((*shown, word));
-                    continue;
-                }
-                let failed =
-                    |error: std::io::Error| (format!("Removing {shown}"), error.to_string());
-                if let Done::ChangedMeanwhile =
-                    remove_if_unchanged(target, bytes).map_err(failed)?
-                {
-                    progress.warnings.push(changed_meanwhile(shown));
-                    words.push((*shown, KEPT.to_owned()));
-                    continue;
-                }
-                progress.done.push(format!("removed {shown}"));
-                if uncommitted(&plan.root, shown) {
-                    progress.committed.push((*shown).to_owned());
-                }
-                words.push((*shown, REMOVED.to_owned()));
-            }
-        }
-    }
-    Ok(words)
-}
-
 async fn create_project(plan: &Plan, progress: &mut Progress) -> Result<Value, StepFailure> {
     let failed = |message: String| ("Creating the project".to_owned(), message);
     match (&plan.project, &plan.client) {
@@ -1089,12 +875,8 @@ fn add_agents_line(plan: &Plan, progress: &mut Progress) -> Result<String, StepF
             }
             return Ok("unchanged".to_owned());
         }
-        Content::Earlier(bytes) => (
-            agents_line::updated(bytes, AGENTS_LINE),
-            "updated: it held Quadratic's line",
-            "would update: it holds Quadratic's line",
-        ),
-        Content::Different(bytes) => (
+        // No build wrote an earlier line, so `agents_content` never gives `Earlier`.
+        Content::Different(bytes) | Content::Earlier(bytes) => (
             agents_line::updated(bytes, AGENTS_LINE),
             "changed",
             "would change",
@@ -1130,9 +912,9 @@ fn add_agents_line(plan: &Plan, progress: &mut Progress) -> Result<String, StepF
 /// it could not read.
 #[derive(Default)]
 pub struct Setup {
-    /// It holds a skill file of Quadratique, or of Quadratic before the rename.
+    /// It holds a skill file of Quadratique.
     pub present: bool,
-    /// `init` would write or remove a file: one holds an earlier build's text, or one of the
+    /// `init` would write a file: one holds an earlier build's text, or one of the
     /// skill files is missing beside another.
     pub older: bool,
     pub warnings: Vec<String>,
@@ -1160,34 +942,18 @@ pub fn setup_of(root: &Path) -> Result<Setup, String> {
             Err(problem) => setup.errors.push(problem),
         }
     }
-    for (path, digests) in shipped::QUADRATIC_SKILL_FILES {
-        match Retired::plan(&root, path, digests) {
-            Ok(Retired::Remove { .. }) => {
-                setup.present = true;
-                setup.older = true;
-            }
-            Ok(Retired::Keep { shown, what }) => {
-                setup.present = true;
-                setup.warnings.push(Retired::kept_warning(shown, &what));
-            }
-            Ok(Retired::Absent { .. }) => {}
-            Err(error) => setup.errors.push(format!("{path}: {error}")),
-        }
-    }
     if setup.present && missing {
         setup.older = true;
     }
-    match File::plan(&root, AGENTS_PATH, &agents_content).map(|planned| planned.content) {
-        Ok(Content::Earlier(_)) => setup.older = true,
-        Ok(_) => {}
-        Err(problem) => setup.errors.push(problem),
+    if let Err(problem) = File::plan(&root, AGENTS_PATH, &agents_content) {
+        setup.errors.push(problem);
     }
     Ok(setup)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, Done, File, key_of, remove_if_unchanged};
+    use super::{Content, Done, File, key_of};
 
     fn file(target: std::path::PathBuf, content: Content) -> File {
         File {
@@ -1231,24 +997,6 @@ mod tests {
             std::fs::read_to_string(&target).unwrap(),
             "a person's file\n"
         );
-    }
-
-    #[test]
-    fn a_file_that_changed_after_init_read_it_is_not_removed() {
-        let folder = tempfile::tempdir().unwrap();
-        let target = folder.path().join("SKILL.md");
-        std::fs::write(&target, "a person's file\n").unwrap();
-
-        assert!(matches!(
-            remove_if_unchanged(&target, b"Quadratic's text\n").unwrap(),
-            Done::ChangedMeanwhile
-        ));
-        assert!(target.exists());
-        assert!(matches!(
-            remove_if_unchanged(&target, b"a person's file\n").unwrap(),
-            Done::Done
-        ));
-        assert!(!folder.path().exists());
     }
 
     #[test]

@@ -176,17 +176,16 @@ async fn a_save_from_an_older_list_never_changes_a_view_it_did_not_mean() {
 async fn a_hundred_views_is_the_most() {
     let board = start().await;
     let page = page(&board).await;
-    let views: Vec<Value> = (0..100)
-        .map(|number| json!({ "old": format!("o{number}"), "name": format!("View {number}"), "filter": "" }))
-        .collect();
-    let imported = ok(
-        &page,
-        "views.import",
-        json!({ "source": "browser-one", "views": views }),
-    )
-    .await;
-    assert_eq!(imported["items"].as_array().map(Vec::len), Some(100));
-    assert_eq!(imported["full"], json!([]));
+    let mut saved = Value::Null;
+    for number in 0..100 {
+        saved = ok(
+            &page,
+            "view.save",
+            json!({ "name": format!("View {number}"), "filter": "" }),
+        )
+        .await;
+    }
+    assert_eq!(saved["items"].as_array().map(Vec::len), Some(100));
 
     let refused = call(
         &page,
@@ -195,54 +194,6 @@ async fn a_hundred_views_is_the_most() {
     )
     .await;
     assert_eq!(refused, Err(json!({ "_tag": "TooManyViews", "most": 100 })));
-    let full = ok(
-        &page,
-        "views.import",
-        json!({ "source": "browser-two", "views": [{ "old": "x", "name": "Late", "filter": "" }] }),
-    )
-    .await;
-    assert_eq!(full["full"], json!(["x"]));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_import_keeps_a_receipt_per_old_view_so_two_old_views_never_become_one() {
-    let board = start().await;
-    let page = page(&board).await;
-    ok(
-        &page,
-        "view.save",
-        json!({ "name": "Mine", "filter": "ready=false" }),
-    )
-    .await;
-    let browser = json!({ "source": "browser-one", "views": [
-        { "old": "v1", "name": "Mine", "filter": "ready=true" },
-        { "old": "v2", "name": "Mine (imported)", "filter": "ready=true" },
-    ] });
-
-    let imported = ok(&page, "views.import", browser.clone()).await;
-    let again = ok(&page, "views.import", browser).await;
-    let other_browser = ok(
-        &page,
-        "views.import",
-        json!({ "source": "browser-two", "views": [{ "old": "v1", "name": "Mine", "filter": "ready=true" }] }),
-    )
-    .await;
-
-    assert_eq!(
-        names(&imported),
-        ["Mine", "Mine (imported)", "Mine (imported) (imported)"]
-    );
-    assert_eq!(imported["full"], json!([]));
-    assert_eq!(
-        again["items"], imported["items"],
-        "a repeated import adds nothing"
-    );
-    assert_eq!(again["revision"], imported["revision"]);
-    assert_eq!(
-        names(&other_browser).last().copied(),
-        Some("Mine (imported 2)"),
-        "another browser's old view is another view"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
