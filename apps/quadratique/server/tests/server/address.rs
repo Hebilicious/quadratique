@@ -122,16 +122,16 @@ async fn by_default_the_server_restarts_on_its_address() {
 #[tokio::test(flavor = "multi_thread")]
 async fn when_the_kept_port_is_taken_the_server_listens_on_another_publishes_it_and_keeps_it() {
     let home = Home::new();
-    let first = home.start().await;
-    let address = web_address(&first).await;
-    first.shutdown().await;
-    let squatter = std::net::TcpListener::bind(address).expect("the kept port, now free");
+    // A listener the test opens before the server starts, so no other test can take the port in between.
+    let squatter = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+    let address = squatter.local_addr().expect("its address");
+    home.write_kept(&format!("{}\n", address.port()));
 
-    let restarted = home.start().await;
+    let started = home.start().await;
 
-    let moved = web_address(&restarted).await;
+    let moved = web_address(&started).await;
     let published = home.published().await;
-    restarted.shutdown().await;
+    started.shutdown().await;
     drop(squatter);
     assert_ne!(moved, address);
     assert_eq!(published, Some(moved));
