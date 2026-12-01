@@ -749,7 +749,7 @@ async fn a_landing_after_the_remote_main_was_forced_back_and_moved_on_is_seen() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_squash_with_refs_before_finish_leaves_the_claimed_issue_in_progress_with_its_landing() {
+async fn a_squash_with_refs_before_finish_moves_the_claimed_issue_to_merged_and_ends_the_claim() {
     let space = Workspace::new("ABC").await;
     let issue = space.issue("Parse the headers").await;
     let (agent, worktree) = space.agent_on("agent-a").await;
@@ -763,14 +763,13 @@ async fn a_squash_with_refs_before_finish_leaves_the_claimed_issue_in_progress_w
     space.board.look().await;
 
     let (status, claim) = space.status(&issue).await;
-    assert_eq!(status, "in-progress");
-    assert_eq!(claim["branch"], "agent-a");
+    assert_eq!(status, "merged");
+    assert_eq!(claim, Value::Null);
     assert_eq!(space.merges(&issue).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finish_after_its_squash_with_refs_landed_puts_the_issue_in_review_where_later_looks_leave_it()
- {
+async fn a_finish_after_its_squash_with_refs_landed_leaves_the_issue_in_merged() {
     let space = Workspace::new("ABC").await;
     let issue = space.issue("Parse the headers").await;
     let (agent, worktree) = space.agent_on("agent-a").await;
@@ -782,12 +781,18 @@ async fn a_finish_after_its_squash_with_refs_landed_puts_the_issue_in_review_whe
     space.squash_with_refs("agent-a", &issue).await;
     space.board.look().await;
 
-    space.finish(&agent, &issue).await;
-    space.board.look().await;
+    let finished = space
+        .board
+        .ok(
+            &agent,
+            "issue.finish",
+            json!({ "issue": issue, "evidence": "the tests pass" }),
+        )
+        .await;
 
-    let (status, claim) = space.status(&issue).await;
-    assert_eq!(status, "in-review");
-    assert_eq!(claim["branch"], "agent-a");
+    assert_eq!(finished["issue"]["status"], "merged", "{finished}");
+    space.board.look().await;
+    assert_eq!(space.status(&issue).await.0, "merged");
 }
 
 impl Workspace {

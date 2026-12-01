@@ -392,7 +392,7 @@ impl Rules<'_> {
                     since_claim,
                 },
             ) => *since_claim && claim.branch == *branch,
-            (Some(_), Landing::Trailer) => self.issue.status == self.project.workflow.moves.review,
+            (Some(_), Landing::Trailer) => true,
         };
         if !lands {
             return Ok(Outcome::Unchanged);

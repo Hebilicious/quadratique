@@ -627,7 +627,7 @@ The command answers `{ "moved": …, "left": … }`, each a count and the first 
 - **Missed:** an issue whose landing the server never saw. It sees a landing when it looks at the
   repository after `git fetch` or a merge; it does not see one from before its first look at the
   project, or a branch deleted before its next look. A squash merge without `Refs: DEM-12` names no
-  issue, and a squash merge before the agent's `finish` leaves the issue in review. After
+  issue. After
   a rewrite of the default branch, an issue whose old landing is no longer in its history is never
   moved. Move such an issue yourself.
 

@@ -72,8 +72,8 @@ still alive: a claim records no liveness.
 
    A move by the holder's session from another worktree changes nothing in the claim: it
    keeps its holder, its `branch` and its `worktree`. The merge watcher matches a landing to
-   the claim's `branch`, and the trailer `Refs:` lands an issue in review whatever the
-   branch, so a `close` from elsewhere does not change what counts as the issue's merge.
+   the claim's `branch`, and the trailer `Refs:` lands a claimed issue whatever its
+   status and branch, so a `close` from elsewhere does not change what counts as the issue's merge.
    `issue.claim` by the holder's session from another worktree is the holder's repeated call:
    it changes nothing.
 
