@@ -566,7 +566,7 @@ fn a_data_folder_this_process_cannot_enter_is_unreachable_for_every_command_and_
         (&["ui"], "Nothing was started."),
         (&["server", "stop"], "Nothing was stopped."),
         (&["server", "sign-out"], "Nothing was started."),
-        (&["server", "strict", "on"], "Nothing was started."),
+        (&["ui", "--port", "4100"], "Nothing was started."),
     ];
     let served = run(&["serve"]);
 

@@ -1,5 +1,5 @@
 //! Pairing through the real server: `ui`'s request on the socket, `POST /session` and the bearer on TCP, the token
-//! file across restarts, the sign-out and strict mode. docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4.
+//! file across restarts and the sign-out. docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4.
 
 use std::path::Path;
 
@@ -418,7 +418,7 @@ async fn the_bearer_survives_a_restart_and_a_sign_out_replaces_it() {
     assert_eq!(on_disk.trim(), bearer);
     assert_eq!(after_restart, 200);
     assert!(
-        matches!(signed_out, Ok(Asked::Answered(ref answer)) if answer.signed_out && answer.lasting),
+        matches!(signed_out, Ok(Asked::Answered(ref answer)) if answer.signed_out),
         "{signed_out:?}"
     );
     assert_eq!(after_sign_out, 401);
@@ -428,30 +428,6 @@ async fn the_bearer_survives_a_restart_and_a_sign_out_replaces_it() {
     let kept = admitted(&again, &renewed).await;
     again.shutdown().await;
     assert_eq!(kept, 200, "the new bearer did not survive a restart");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn in_strict_mode_the_bearer_changes_at_each_start_and_no_token_file_is_kept() {
-    let site = Restartable::new();
-    server::set_strict(&prepared(site.home.path()), true).expect("strict on");
-    let first = site.start().await;
-    let bearer = site.bearer(&first).await;
-    first.shutdown().await;
-
-    let restarted = site.start().await;
-    let renewed = site.bearer(&restarted).await;
-    let after_restart = admitted(&restarted, &bearer).await;
-    let renewed_admitted = admitted(&restarted, &renewed).await;
-    restarted.shutdown().await;
-
-    assert_eq!(after_restart, 401);
-    assert_eq!(renewed_admitted, 200);
-    assert!(
-        !prepared(site.home.path())
-            .folder()
-            .join("web-token")
-            .exists()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -634,27 +610,4 @@ async fn after_a_pairing_a_restart_listens_at_its_start_on_the_kept_address_and_
         })
     );
     assert_eq!(admitted, 200);
-}
-
-/// In strict mode a restart keeps no bearer, so it listens only once `ui` asks, on an address it never served.
-#[tokio::test(flavor = "multi_thread")]
-async fn in_strict_mode_a_restart_listens_only_once_ui_asks_on_an_address_it_never_served() {
-    let site = Restartable::new();
-    server::set_strict(&prepared(site.home.path()), true).expect("strict on");
-    let first = site.start().await;
-    let bearer = site.bearer(&first).await;
-    let address = listening(&first);
-    first.shutdown().await;
-
-    let restarted = site.start().await;
-    let at_start = restarted.web();
-    let renewed = site.bearer(&restarted).await;
-    let moved = listening(&restarted);
-    let stale = admitted(&restarted, &bearer).await;
-    restarted.shutdown().await;
-
-    assert_eq!(at_start, None);
-    assert_ne!(moved, address);
-    assert_ne!(renewed, bearer);
-    assert_eq!(stale, 401);
 }

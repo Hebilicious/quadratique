@@ -132,6 +132,7 @@ impl FoundThenGone {
             url: None,
             web: None,
             address_kept: None,
+            origin: None,
         };
         let body = serde_json::to_string(&identity).expect("the identity as JSON");
         let socket = home.path().join("server.sock");

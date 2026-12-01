@@ -149,30 +149,6 @@ test("after server sign-out an open board that only listens shows the one senten
   expect(await page.evaluate(() => localStorage.getItem("quadratique.token"))).toBeNull();
 });
 
-test("in strict mode a restart signs the browser out, and quadratique ui lets it in again", async ({
-  page,
-  workspace,
-}) => {
-  seed(workspace);
-  workspace.quadratique("human", workspace.repository, "server", "strict", "on");
-  await workspace.stop();
-  await workspace.start();
-  const port = Number(workspace.address.split(":").at(-1));
-  await page.goto(workspace.url("/projects/DEM"));
-  await expect(live(page)).toHaveText("Live");
-
-  await test.step("the server restarts with a new token; the open page shows the sentence", async () => {
-    await workspace.stop();
-    await workspace.start(port);
-    await expect(notPaired(page)).toBeVisible();
-  });
-
-  await test.step("the link of quadratique ui lets it in again", async () => {
-    await page.goto(workspace.url("/projects/DEM"));
-    await expect(live(page)).toHaveText("Live");
-  });
-});
-
 test("a second link of quadratique ui, or a fake one, reaches an open tab without losing what the person typed", async ({
   page,
   workspace,

@@ -28,9 +28,11 @@ use crate::web::{self, WebApp};
 
 mod address;
 mod listener;
+mod origin;
 
-pub use address::{Listen, address_kept, kept_port, set_strict, strict};
+pub use address::{Listen, address_kept, kept_port, save_port};
 pub use listener::Listening;
+pub use origin::{NamedOrigin, named_origin, save_origin};
 
 pub const TARGET: &str = "cli";
 pub const BASE: &str = "/cli";
@@ -231,6 +233,10 @@ pub struct Identity {
         skip_serializing_if = "Option::is_none"
     )]
     pub address_kept: Option<bool>,
+    /// The named origin the web app also answers at, behind the owner's reverse proxy (`quadratique server origin set`),
+    /// as this start read it, once the web app listens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 impl Identity {
@@ -293,6 +299,7 @@ fn generation() -> std::io::Result<String> {
 struct Identify {
     identity: Identity,
     web: Arc<listener::WebListener>,
+    origin: Origin,
 }
 
 impl Identify {
@@ -301,6 +308,7 @@ impl Identify {
         if let Some(listening) = self.web.listening() {
             identity.web = Some(format!("http://{}/", listening.address));
             identity.address_kept = Some(listening.kept);
+            identity.origin = self.origin.named().as_ref().map(NamedOrigin::url);
         }
         Bytes::from(serde_json::to_vec(&identity).unwrap_or_default())
     }
@@ -331,6 +339,8 @@ struct Control {
     gate: serve::Gate,
     pairing: Arc<Pairing>,
     web: Arc<listener::WebListener>,
+    /// Where `ui`'s links lead: the saved origin when there is one, otherwise the web app's numeric address.
+    origin: Origin,
 }
 
 /// The body of `POST /server/pair`: whether `ui` opens the link through a bootstrap file.
@@ -344,8 +354,6 @@ pub struct PairRequest {
 pub struct SignedOut {
     #[serde(rename = "signedOut")]
     pub signed_out: bool,
-    /// Whether the new bearer lasts across restarts (false in strict mode).
-    pub lasting: bool,
 }
 
 #[cfg(unix)]
@@ -430,6 +438,7 @@ impl Control {
         }
         let pairing = Arc::clone(&self.pairing);
         let web = Arc::clone(&self.web);
+        let origin = self.origin.clone();
         Box::pin(async move {
             let Some(asked) = read_bounded(request.into_body(), pairing::BODY_LIMIT)
                 .await
@@ -437,7 +446,7 @@ impl Control {
             else {
                 return json_answer(StatusCode::BAD_REQUEST, Bytes::new());
             };
-            let web = match web.open().await {
+            let web = match web.follow().await {
                 Ok(web) => web,
                 Err(error) => {
                     return json_answer(
@@ -448,7 +457,10 @@ impl Control {
                     );
                 }
             };
-            match pairing.issue(web, asked.open) {
+            let url = origin
+                .named()
+                .map_or_else(|| format!("http://{web}/"), |named| named.url());
+            match pairing.issue(url, asked.open) {
                 Ok(issued) => json_answer(StatusCode::OK, to_json(&issued)),
                 Err(error @ pairing::IssueError::TooMany) => json_answer(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -474,13 +486,7 @@ impl Control {
             json_answer(StatusCode::METHOD_NOT_ALLOWED, Bytes::new())
         } else {
             match self.pairing.rotate() {
-                Ok(()) => json_answer(
-                    StatusCode::OK,
-                    to_json(&SignedOut {
-                        signed_out: true,
-                        lasting: self.pairing.lasting(),
-                    }),
-                ),
+                Ok(()) => json_answer(StatusCode::OK, to_json(&SignedOut { signed_out: true })),
                 Err(error) => json_answer(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     to_json(&Refusal {
@@ -605,8 +611,7 @@ pub async fn start(paths: &Paths, address: SocketAddr) -> Result<Server, ServerE
     .await
 }
 
-/// As `start`, where the home's setting says: on the kept port by default (when it is free), on a fresh one in strict
-/// mode.
+/// As `start`, where the home says: on the saved port when it is free.
 pub async fn start_in_home(paths: &Paths) -> Result<Server, ServerError> {
     start_listening(
         paths,
@@ -746,8 +751,6 @@ async fn start_checked(
 ) -> Result<Server, ServerError> {
     web::refuse_overlap(&web_app, home.folder()).map_err(ServerError::WebApp)?;
     let owner: HomeLock = Arc::new(own(home, waits).await?);
-    // Read once, under the home's lock: everything this start does follows this one value.
-    let strict = address::strict(home);
     #[cfg(unix)]
     let (socket_listener, socket_file) = home::bind_socket(home).await?;
     let credentials = Credentials::open(home.credentials())?.holding(Arc::clone(&owner));
@@ -767,11 +770,13 @@ async fn start_checked(
         url: None,
         web: None,
         address_kept: None,
+        origin: None,
     };
-    let pairing = Pairing::open(home, strict)?;
+    let pairing = Pairing::open(home)?;
     let watcher = Watcher::start(store.clone(), look_every, GIT_LIMIT, watcher::READ_WAIT);
     let looks = watcher.looks();
     let origin = Origin::default();
+    origin.set_named(origin::named_origin(home));
     let mut web_routes = web::guarded(
         &origin,
         web::routes(&app, &store, web_app, &pairing),
@@ -789,11 +794,10 @@ async fn start_checked(
     let web = listener::WebListener::new(listener::Opening {
         home: home.clone(),
         listen,
-        strict,
         routes: web_routes,
         request_limit: waits.request,
         gate: gate.clone(),
-        origin,
+        origin: origin.clone(),
     });
     // A browser may hold the token of an earlier pairing: its bookmarks and open tabs must find the web app.
     if pairing.paired()
@@ -822,6 +826,7 @@ async fn start_checked(
     let identify: Arc<dyn Handler> = Arc::new(Identify {
         identity,
         web: Arc::clone(&web),
+        origin: origin.clone(),
     });
     #[cfg(unix)]
     let socket = {
@@ -832,6 +837,7 @@ async fn start_checked(
             gate: gate.clone(),
             pairing: Arc::clone(&pairing),
             web: Arc::clone(&web),
+            origin,
         });
         serve::serve_socket(
             socket_listener,

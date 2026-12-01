@@ -46,7 +46,7 @@ const NEXT: &str = "the next quadratique command starts this build";
 pub enum Before {
     Nobody,
     /// A server on the socket that answers this build's control version.
-    Socket(Identity),
+    Socket(Box<Identity>),
     /// A server from before the socket (release 0.1): the record's legacy row.
     Legacy,
     /// A row in which the upgrade may stop nothing, and why.
@@ -70,15 +70,15 @@ pub async fn look(home: &Home) -> Result<Seen, String> {
     Ok(match observed {
         Observed::Serving { identity, .. } => Seen {
             schema: reported(&identity),
-            before: Before::Socket(identity),
+            before: Before::Socket(Box::new(identity)),
         },
         Observed::Older(identity) => Seen {
             schema: reported(&identity),
-            before: Before::Socket(identity),
+            before: Before::Socket(Box::new(identity)),
         },
         Observed::Newer(identity) if background::lists_this_control(&identity) => Seen {
             schema: reported(&identity),
-            before: Before::Socket(identity),
+            before: Before::Socket(Box::new(identity)),
         },
         Observed::Free => Seen {
             before: Before::Nobody,
