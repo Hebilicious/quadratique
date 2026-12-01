@@ -1,0 +1,39 @@
+# The skill quiz
+
+A fresh agent must understand Quadratique from `quadratique/SKILL.md` alone. Run this quiz after
+every change to the skill:
+
+1. Give an agent with no tools and no other context the text of `quadratique/SKILL.md`, and the
+   questions below without the expected answers. Tell it to say, for each answer, whether the
+   text states it or whether it guesses.
+2. Compare its answers with the expected answers. The change passes when every answer matches
+   and none is a guess.
+
+## Questions and expected answers
+
+1. **You implement ABC-12, and the work needs a second pull request. What do you do?**
+   Create another issue: an issue is one branch and one pull request. When the new work builds on
+   ABC-12's branch, link it with `stacked-on` to ABC-12. Put `Refs: ABC-12` only on the pull
+   request that completes ABC-12.
+2. **What does `--origin ABC-12` on `quadratique create` do? Does it change when the new issue
+   can start or merge?**
+   It records that the new issue was found during ABC-12. It changes nothing else.
+3. **What is the difference between `blocks` and `stacked-on`?**
+   With `A blocks B`, B is ready only when A is done or canceled. With `B stacked-on A`, B's branch
+   starts from A's branch, B is ready when A is in review, and B goes to `merged` only after A.
+4. **ABC-13 is stacked on ABC-12, which is in review. Can you start ABC-13? From which branch?
+   Can it reach `merged` before ABC-12?**
+   Yes, from ABC-12's branch or a branch that contains it. No: it goes to `merged` only after
+   ABC-12.
+5. **How do you group several issues under one larger issue, and what does that do?**
+   `quadratique create ... --parent P`. P is not ready while one of its parts is open, and an
+   issue that blocks P also blocks each part.
+6. **Can an issue be a part of P and also stacked on P?**
+   No. The link makes a loop, and the server refuses it with `Cycle`.
+7. **You merged your pull request, with `Refs: ABC-12`, before `quadratique finish`. What happens
+   to ABC-12?**
+   Quadratique moves it to `merged` and ends the claim.
+8. **A pull request with `Refs: ABC-12` merges while ABC-12 is in progress and has more work.
+   What happens?**
+   ABC-12 goes to `merged` and its claim ends, though the work is not complete. That is why only
+   the pull request that completes an issue carries its `Refs:` line.

@@ -7,6 +7,27 @@ description: Work with Quadratique, the issue tracker of this repository. Use be
 
 Quadratique holds every task of this repository as an issue: what to do, who holds it, on which branch, and how it ended. Run `quadratique` from the worktree where the work happens: it reads the project, the branch and the worktree from there. Answers are JSON: one issue under `issue`, a list under `items`. This skill names the commands of the usual path; `quadratique instructions` lists them all, for a command that is not here.
 
+## Issues, links and statuses
+
+An issue is one branch and one pull request. Work that needs another pull request is another issue: link it with `stacked-on` when it builds on this issue's branch.
+
+Links between issues:
+
+- `quadratique create ... --parent P`: the new issue is a part of P. P is not ready while one of its parts is open; its own pull request, when it needs one, comes after its parts. An issue that blocks P also blocks each part.
+- `quadratique issue link --issue A --kind blocks --target B`: B is ready only when A is done or canceled.
+- `quadratique issue link --issue B --kind stacked-on --target A`: B's branch starts from A's branch. B is ready when A is in review, for a caller whose branch contains A's branch. B goes to `merged` only after A. B is not ready while A is before review or canceled.
+- `quadratique create ... --origin A`: records that the new issue was found during A. It changes nothing else.
+- A link that makes a loop is refused with `Cycle`. For example, an issue cannot be stacked on its own parent: the parent waits for the part, and the part's branch starts from the parent's.
+
+Statuses, in the default workflow (a project can rename them):
+
+1. `todo`: ready to start. `claim` moves it to `in-progress`, and the claim is yours.
+2. `in-progress`: `finish` moves it to `in-review`, and the claim stays yours.
+3. `in-review`: when a commit with `Refs: ABC-12`, or the claim's branch with commits made after the claim, lands on the default branch, Quadratique moves the issue to `merged` and ends the claim. A `Refs:` commit does this in every status, also before `finish`. Thus put `Refs:` only on the pull request that completes the issue.
+4. `merged`: you move it to `done` when the default branch's checks pass.
+
+An issue nobody will do goes to `canceled`. `release` by the holder ends the claim and moves the issue back to `todo`; another agent's `release` of an issue in review frees the claim and leaves the status.
+
 ## Before a session changes anything
 
 The session's work has an issue before any file changes.
@@ -19,13 +40,13 @@ The session's work has an issue before any file changes.
 
 One issue per change that can be reviewed and merged on its own, written for an implementer who never saw the conversation: `quadratique create --title "<the outcome>" --description "<what, why, the plan's path>" --acceptance "<checkable criteria, one per line, with the command that proves each>" --priority <1 urgent to 4 low>`.
 
-Order them with `quadratique issue link --issue A --kind blocks --target B` when B starts only after A is done. A decision only the human can make is its own issue (`--assignee '{"kind":"human"}'`) that blocks what depends on it. Done when every part of the plan has an issue, `quadratique ready` lists exactly what can start now, and the human has the ids.
+Group the parts of a large outcome under one issue with `--parent`. Order them with `blocks` when B starts only after A is done, or `stacked-on` when B builds on A's branch. A decision only the human can make is its own issue (`--assignee '{"kind":"human"}'`) that blocks what depends on it. Done when every part of the plan has an issue, `quadratique ready` lists exactly what can start now, and the human has the ids.
 
 ## Implementing an issue
 
 1. Create the branch and worktree as `AGENTS.md` says. From inside it: `quadratique claim --issue ABC-12`, which prints the whole issue with its `revision`. On `Held`, take another.
 2. Work to the acceptance criteria. Notes for the next person: `quadratique issue update --issue ABC-12 --revision <revision> --notes "..."`; on `Stale`, `quadratique show --issue ABC-12` and write again. Other work you find: check `quadratique issue list --text "words"`, then `quadratique create --title "..." --description "..." --acceptance "..." --origin ABC-12`: it is an issue of its own, with its own branch. When you cannot know the outcome yet, the acceptance says what must be known or decided for the issue to be done.
-3. Commit with `Refs: ABC-12` as the last line. A pull request's body carries the same line: a squash merge may keep only that body.
+3. Commit with `Refs: ABC-12` as the last line: this branch is the pull request that completes ABC-12. A pull request's body carries the same line: a squash merge may keep only that body.
 4. `quadratique finish --issue ABC-12 --evidence "..."`: per acceptance criterion the command and what it printed, and the commit. The issue is now in review and still yours. Repeat `--issue` to finish several at once: the answer lists them under `items`; a refusal is `NotFinished`, which changes none.
 5. Ask for the review as `AGENTS.md` says, with the issue, the branch and the evidence.
 6. While it waits, you may go on with the next issue on a branch from this one: `quadratique issue link --issue ABC-13 --kind stacked-on --target ABC-12`, then claim ABC-13 from that branch. If ABC-12 goes back to work, keep your claim on ABC-13 and merge ABC-12's new commits into your branch before you go on.
