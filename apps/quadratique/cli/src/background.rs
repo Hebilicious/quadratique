@@ -827,7 +827,9 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
                     None => Ok(home.endpoint()),
                 };
             }
-            Observed::Legacy => {
+            // After this command spawned its child under `start.lock`, the child holds the home before it makes its
+            // socket or rewrites a stale runtime file: that is the child starting, not a server from before the socket.
+            Observed::Legacy if child.is_none() => {
                 return Err(legacy::refusal(home, legacy::examine(home), Attempt::Start));
             }
             Observed::Free if start_lock.is_none() => {
@@ -843,24 +845,26 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
                     Err(TryLockError::Error(error)) => return Err(error.into()),
                 }
             }
-            observed @ (Observed::Free | Observed::Starting { .. }) => match child.as_mut() {
-                Some(running) => {
-                    if let Some(status) = running.try_wait()? {
-                        return Err(LifeError::Exited {
-                            status,
-                            log: home.log(),
-                            tail: log_tail(&home.log()),
-                        });
+            observed @ (Observed::Free | Observed::Starting { .. } | Observed::Legacy) => {
+                match child.as_mut() {
+                    Some(running) => {
+                        if let Some(status) = running.try_wait()? {
+                            return Err(LifeError::Exited {
+                                status,
+                                log: home.log(),
+                                tail: log_tail(&home.log()),
+                            });
+                        }
                     }
+                    None if matches!(observed, Observed::Free) && deadline.left().is_some() => {
+                        child = Some(
+                            OwnedChild::spawn(home)
+                                .map_err(|error| home.unusable(error, Attempt::Start))?,
+                        );
+                    }
+                    None => {}
                 }
-                None if matches!(observed, Observed::Free) && deadline.left().is_some() => {
-                    child = Some(
-                        OwnedChild::spawn(home)
-                            .map_err(|error| home.unusable(error, Attempt::Start))?,
-                    );
-                }
-                None => {}
-            },
+            }
             refused => return Err(refusal(home, refused, Attempt::Start)),
         }
         if !deadline.pause().await {
