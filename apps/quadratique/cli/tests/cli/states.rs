@@ -558,6 +558,41 @@ fn row_a_server_of_another_build_is_refused_by_commands_and_stopped_by_its_gener
     stop_real(&home, pid);
 }
 
+/// A server with this build's interface that does not answer this build's control version (control version 1 only,
+/// as releases 0.2 and 0.3 serve) is another build: commands refuse it and name `server stop`, which stops it.
+#[test]
+fn row_a_server_without_this_control_version_is_another_build_and_stopped_by_its_generation() {
+    let home = Home::new();
+    let held = hold_the_home(&home);
+    let earlier = identity(&home, &quadratique_server::app::interface(), 1, &[1]);
+    let fake = Fake::start(
+        fake_socket(&home),
+        http("200 OK", &earlier.to_string()),
+        Some(held),
+    );
+
+    assert_eq!(status(&home)["sameInterface"], false);
+    let ensured = run(&home, &["project", "list"]);
+    assert_eq!(ensured.code, UNAVAILABLE, "{ensured:?}");
+    assert!(
+        message(&ensured).contains("is of another build")
+            && message(&ensured).contains("Run `quadratique server stop`"),
+        "{ensured:?}"
+    );
+    nothing_started(&home);
+
+    let stopped = run(&home, &["server", "stop"]).ok();
+    assert_eq!(
+        (&stopped["stopped"], &stopped["generation"]),
+        (&json!(true), &json!(GENERATION)),
+        "{stopped}"
+    );
+    assert_eq!(
+        fake.requests().last().map(String::as_str),
+        Some("POST /server/stop HTTP/1.1")
+    );
+}
+
 /// A control version this build does not know: commands say to upgrade; a stop happens only when the server still
 /// lists this build's version; a take-over never replaces a newer server with an older one.
 #[test]

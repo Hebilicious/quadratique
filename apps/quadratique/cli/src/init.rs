@@ -469,10 +469,7 @@ async fn running_server(home: &background::Home) -> Result<background::Endpoint,
         .await
         .map_err(|error| error.to_string())?
     {
-        Observed::Serving { identity }
-            if identity.interface.as_deref()
-                == Some(quadratique_server::app::interface().as_str()) =>
-        {
+        Observed::Serving { identity } if background::of_this_build(&identity) => {
             Ok(home.endpoint())
         }
         Observed::Serving { .. } | Observed::Newer(_) => {

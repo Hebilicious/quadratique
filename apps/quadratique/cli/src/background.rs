@@ -111,6 +111,8 @@ pub enum Hang {
 pub enum TheirInterface {
     Named(String),
     FromABuildBeforeInterfaces,
+    /// The same interface, from a server that does not answer this build's control version.
+    WithoutThisControl(String),
 }
 
 impl std::fmt::Display for TheirInterface {
@@ -120,6 +122,10 @@ impl std::fmt::Display for TheirInterface {
             TheirInterface::FromABuildBeforeInterfaces => {
                 formatter.write_str("none, from a build before interfaces")
             }
+            TheirInterface::WithoutThisControl(interface) => write!(
+                formatter,
+                "{interface}, from a server that does not answer control version {CONTROL}"
+            ),
         }
     }
 }
@@ -627,10 +633,22 @@ pub fn lists_this_control(identity: &Identity) -> bool {
         .is_some_and(|controls| controls.contains(&CONTROL))
 }
 
+/// A server of this build has this build's interface and answers this build's control version; any other is another
+/// build.
+#[cfg(unix)]
+pub fn of_this_build(identity: &Identity) -> bool {
+    identity.interface.as_deref() == Some(interface().as_str()) && lists_this_control(identity)
+}
+
 #[cfg(unix)]
 fn other_interface(identity: &Identity) -> Option<LifeError> {
+    if of_this_build(identity) {
+        return None;
+    }
     let theirs = match &identity.interface {
-        Some(theirs) if *theirs == interface() => return None,
+        Some(theirs) if *theirs == interface() => {
+            TheirInterface::WithoutThisControl(theirs.clone())
+        }
         Some(theirs) => TheirInterface::Named(theirs.clone()),
         None => TheirInterface::FromABuildBeforeInterfaces,
     };

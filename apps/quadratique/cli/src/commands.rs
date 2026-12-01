@@ -317,7 +317,7 @@ async fn status(_home: &Home) -> Result<Value, background::LifeError> {
 
 #[cfg(unix)]
 fn answered_over_socket(home: &Home, identity: &server::Identity) -> Value {
-    let same = identity.interface.as_deref() == Some(quadratique_server::app::interface().as_str());
+    let same = background::of_this_build(identity);
     let mut value = json!({
         "running": true,
         "sameInterface": same,
