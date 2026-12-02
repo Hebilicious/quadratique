@@ -14,7 +14,7 @@ use crate::caller;
 use crate::commands::{self, print_json, report};
 use crate::shipped;
 
-pub const USAGE: &str = "init [--key <KEY>] [--name <name>] [--default-branch <branch>] [--dry-run] | init --print <SKILL.md|planning.md|AGENTS.md>: set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/ (SKILL.md and planning.md), adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from --key, else from the folder's name; default branch from --default-branch, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it. --dry-run writes nothing, starts no server, and answers what init would do. --print writes this build's text of one file (AGENTS.md: its line) to standard output as it is, to merge into a kept file; it needs no repository and no server. Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it prints the commit to run.";
+pub const USAGE: &str = "init [--key <KEY>] [--name <name>] [--default-branch <branch>] [--dry-run] | init --print <SKILL.md|AGENTS.md>: set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from --key, else from the folder's name; default branch from --default-branch, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it. --dry-run writes nothing, starts no server, and answers what init would do. --print writes this build's text of one file (AGENTS.md: its line) to standard output as it is, to merge into a kept file; it needs no repository and no server. Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it prints the commit to run.";
 
 struct SkillFile {
     path: &'static str,
@@ -22,18 +22,11 @@ struct SkillFile {
     shipped: &'static [&'static str],
 }
 
-const SKILL_FILES: [SkillFile; 2] = [
-    SkillFile {
-        path: ".agents/skills/quadratique/SKILL.md",
-        text: include_str!("skill/SKILL.md"),
-        shipped: shipped::SKILL_MD,
-    },
-    SkillFile {
-        path: ".agents/skills/quadratique/planning.md",
-        text: include_str!("skill/planning.md"),
-        shipped: shipped::PLANNING_MD,
-    },
-];
+const SKILL_FILES: [SkillFile; 1] = [SkillFile {
+    path: ".agents/skills/quadratique/SKILL.md",
+    text: include_str!("skill/SKILL.md"),
+    shipped: shipped::SKILL_MD,
+}];
 const AGENTS_PATH: &str = "AGENTS.md";
 pub const AGENTS_LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
 const COMMIT_MESSAGE: &str = "Use Quadratique for issues";
@@ -48,10 +41,9 @@ struct Request {
 }
 
 /// The texts `init --print` gives, by the name an agent passes.
-fn printable() -> [(&'static str, String); 3] {
+fn printable() -> [(&'static str, String); 2] {
     [
         ("SKILL.md", SKILL_FILES[0].text.to_owned()),
-        ("planning.md", SKILL_FILES[1].text.to_owned()),
         (AGENTS_PATH, format!("{AGENTS_LINE}\n")),
     ]
 }

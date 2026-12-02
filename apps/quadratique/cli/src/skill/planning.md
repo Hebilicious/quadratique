@@ -1,1 +1,0 @@
-../../../skill/quadratique/planning.md

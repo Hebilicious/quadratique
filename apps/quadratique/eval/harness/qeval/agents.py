@@ -21,7 +21,7 @@ USER_INSTRUCTIONS = [str(Path.home() / ".claude" / "CLAUDE.md"), str(Path.home()
 DENIED = ["Task", "Workflow", "EnterWorktree", "ExitWorktree", "CronCreate", "RemoteTrigger",
           "ScheduleWakeup", "SendMessage", "PushNotification"]
 TRACKER_COMMAND = {t: rf"(^|[\s;&|(]){n}(\s|$)" for t, n in (("quadratique", "quadratique"), ("beads", "bd"), ("lific", "lific"))}
-INSTRUCTION_FILES = {"quadratique": [".agents/skills/quadratique/SKILL.md", ".agents/skills/quadratique/planning.md"], "beads": [".agents/skills/beads/SKILL.md", ".beads/README.md"],
+INSTRUCTION_FILES = {"quadratique": [".agents/skills/quadratique/SKILL.md"], "beads": [".agents/skills/beads/SKILL.md", ".beads/README.md"],
                      "lific": []}
 
 

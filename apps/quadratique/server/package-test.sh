@@ -64,8 +64,8 @@ printf '%s' ../../../catalog/quadratique.acidcat.json > "$fixture/server/src/app
 preflight_refuses "a link written as a plain file by a checkout without symbolic links" "no symbolic links"
 
 fixture
-rm "$fixture/cli/src/skill/planning.md"
-preflight_refuses "a missing skill file" "planning.md is missing"
+rm "$fixture/cli/src/skill/SKILL.md"
+preflight_refuses "a missing skill file" "SKILL.md is missing"
 
 fixture
 rm "$fixture/cli/LICENSE"

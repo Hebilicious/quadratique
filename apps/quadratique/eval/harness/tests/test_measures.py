@@ -15,7 +15,7 @@ def call(name, input, ok=True, t=0.0):
 
 class FilesWritten(unittest.TestCase):
     def test_the_files_of_one_skill_folder_count_as_one_file(self):
-        quadratique = ["A\t.agents/skills/quadratique/SKILL.md", "A\t.agents/skills/quadratique/planning.md", "M\tAGENTS.md"]
+        quadratique = ["A\t.agents/skills/quadratique/SKILL.md", "M\tAGENTS.md"]
         beads = ["A\t.agents/skills/beads/SKILL.md", "A\t.agents/skills/beads/agents/openai.yaml",
                  "A\t.claude/settings.json", "A\t.codex/config.toml", "A\t.claude/skills/beads/SKILL.md",
                  "A\t.codex/skills/beads/SKILL.md", "A\t.codex/skills/other/SKILL.md"]

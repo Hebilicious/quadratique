@@ -4,10 +4,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::shipped::{PLANNING_MD, SKILL_MD, digest};
+use crate::shipped::{SKILL_MD, digest};
 
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
-const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
 
 /// The digests of `file` in every fixture folder named `<build>-<commit>`.
 fn fixtures(build: &str, file: &str) -> BTreeSet<String> {
@@ -30,25 +29,12 @@ fn listed(digests: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-fn each_list_holds_exactly_the_texts_kept_as_fixtures_and_the_current_text() {
-    let current = |text: &str| BTreeSet::from([digest(text.as_bytes())]);
-    for (list, digests, expected) in [
-        (
-            "SKILL_MD",
-            SKILL_MD,
-            &fixtures("quadratique", "SKILL.md") | &current(SKILL),
-        ),
-        (
-            "PLANNING_MD",
-            PLANNING_MD,
-            &fixtures("quadratique", "planning.md") | &current(PLANNING),
-        ),
-    ] {
-        assert!(!expected.is_empty(), "{list}: no fixture found");
-        assert_eq!(
-            listed(digests),
-            expected,
-            "{list} must list the digest of each fixture text (and of the current text for this build's paths), and nothing else"
-        );
-    }
+fn skill_md_lists_exactly_the_texts_kept_as_fixtures_and_the_current_text() {
+    let expected =
+        &fixtures("quadratique", "SKILL.md") | &BTreeSet::from([digest(SKILL.as_bytes())]);
+    assert_eq!(
+        listed(SKILL_MD),
+        expected,
+        "SKILL_MD must list the digest of each fixture text and of the current text, and nothing else"
+    );
 }

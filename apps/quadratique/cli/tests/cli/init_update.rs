@@ -5,17 +5,15 @@ use serde_json::Value;
 use crate::support::{Home, Repository, git, git_stdout};
 
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
-const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
 const LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
 const SKILL_PATH: &str = ".agents/skills/quadratique/SKILL.md";
-const PLANNING_PATH: &str = ".agents/skills/quadratique/planning.md";
 const KEPT: &str = "different: yours is kept";
 
 /// The skill texts of earlier builds, taken from this repository's history: the folder's name is
 /// the name of the build and the commit that shipped the text.
-fn earlier_versions(name: &str) -> Vec<(String, String, String)> {
+fn earlier_versions(name: &str) -> Vec<(String, String)> {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skill");
-    let mut versions: Vec<(String, String, String)> = std::fs::read_dir(&fixtures)
+    let mut versions: Vec<(String, String)> = std::fs::read_dir(&fixtures)
         .expect("the fixtures of earlier skill texts")
         .map(|entry| entry.expect("a fixture").path())
         .filter(|path| {
@@ -28,7 +26,6 @@ fn earlier_versions(name: &str) -> Vec<(String, String, String)> {
             (
                 path.file_name().unwrap().to_string_lossy().into_owned(),
                 std::fs::read_to_string(path.join("SKILL.md")).unwrap(),
-                std::fs::read_to_string(path.join("planning.md")).unwrap(),
             )
         })
         .collect();
@@ -84,18 +81,17 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, String)> {
 fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_by_init() {
     let home = Home::new();
     let versions = earlier_versions("quadratique");
-    assert_eq!(versions.len(), 7, "{versions:?}");
+    assert_eq!(versions.len(), 8, "{versions:?}");
     let started = Repository::new();
     home.quadratique(&started.root)
         .args(["project", "list"])
         .run()
         .ok();
 
-    for (index, (version, skill, planning)) in versions.iter().enumerate() {
+    for (index, (version, skill)) in versions.iter().enumerate() {
         let repository = Repository::new();
         let root = &repository.root;
         write(root, SKILL_PATH, skill);
-        write(root, PLANNING_PATH, planning);
         write(root, "AGENTS.md", &format!("{LINE}\n"));
         commit_all(root);
         let key = format!("OLD{index}");
@@ -110,10 +106,6 @@ fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_b
         assert_eq!(checked["dryRun"], true, "{version}: {checked}");
         assert_eq!(
             checked["files"][SKILL_PATH], "would update: it holds an earlier Quadratique text",
-            "{version}: {checked}"
-        );
-        assert_eq!(
-            checked["files"][PLANNING_PATH], "unchanged",
             "{version}: {checked}"
         );
         assert_eq!(
@@ -147,7 +139,6 @@ fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_b
             "{version}: {answer}"
         );
         assert_eq!(read(root, SKILL_PATH), SKILL, "{version}");
-        assert_eq!(read(root, PLANNING_PATH), PLANNING, "{version}");
         run_commit(root, &answer);
         assert_eq!(
             git_stdout(root, &["show", "--name-only", "--format=", "HEAD"]),
@@ -172,10 +163,9 @@ fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_repor
     let home = Home::new();
     let repository = Repository::new();
     let root = &repository.root;
-    let (_, older_skill, older_planning) = earlier_versions("quadratique").remove(0);
+    let (_, older_skill) = earlier_versions("quadratique").remove(0);
     let changed = format!("{older_skill}\nOur own rule: ask before a merge.\n");
     write(root, SKILL_PATH, &changed);
-    write(root, PLANNING_PATH, &older_planning);
     write(root, "AGENTS.md", &format!("{LINE}\n"));
     commit_all(root);
 
@@ -251,14 +241,13 @@ fn a_dry_run_with_no_server_running_starts_none_and_writes_nothing_in_the_home_o
     let home = Home::new();
     let repository = Repository::new();
     let root = &repository.root;
-    let (_, older_skill, planning) = earlier_versions("quadratique").remove(0);
+    let (_, older_skill) = earlier_versions("quadratique").remove(0);
     write(root, SKILL_PATH, &older_skill);
-    write(root, PLANNING_PATH, &planning);
     write(root, "AGENTS.md", &format!("{LINE}\n"));
     commit_all(root);
     let touched = std::fs::File::options()
         .write(true)
-        .open(root.join(PLANNING_PATH))
+        .open(root.join(SKILL_PATH))
         .unwrap();
     touched
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
@@ -304,9 +293,8 @@ fn an_update_replaces_the_file_so_a_hard_link_outside_the_repository_keeps_its_b
     let home = Home::new();
     let repository = Repository::new();
     let root = &repository.root;
-    let (_, older_skill, planning) = earlier_versions("quadratique").remove(0);
+    let (_, older_skill) = earlier_versions("quadratique").remove(0);
     write(root, SKILL_PATH, &older_skill);
-    write(root, PLANNING_PATH, &planning);
     let elsewhere = crate::support::outside();
     let outside = elsewhere.path().join("SKILL.md");
     std::fs::hard_link(root.join(SKILL_PATH), &outside).unwrap();
@@ -329,36 +317,51 @@ fn an_update_replaces_the_file_so_a_hard_link_outside_the_repository_keeps_its_b
 fn a_dry_run_reports_a_read_only_skill_and_a_skill_that_is_not_utf8_is_kept_with_a_warning() {
     use std::os::unix::fs::PermissionsExt;
     let home = Home::new();
-    let repository = Repository::new();
-    let root = &repository.root;
-    let (_, older_skill, _) = earlier_versions("quadratique").remove(0);
-    write(root, SKILL_PATH, &older_skill);
-    std::fs::write(root.join(PLANNING_PATH), b"# planning \xff\n").unwrap();
+    let read_only = Repository::new();
+    let (_, older_skill) = earlier_versions("quadratique").remove(0);
+    write(&read_only.root, SKILL_PATH, &older_skill);
     std::fs::set_permissions(
-        root.join(SKILL_PATH),
+        read_only.root.join(SKILL_PATH),
         std::fs::Permissions::from_mode(0o444),
     )
     .unwrap();
+    let not_utf8 = Repository::new();
+    write(&not_utf8.root, SKILL_PATH, "");
+    std::fs::write(not_utf8.root.join(SKILL_PATH), b"# skill \xff\n").unwrap();
 
     let checked = home
-        .quadratique(root)
+        .quadratique(&read_only.root)
         .args(["init", "--key", "ROF", "--dry-run"])
         .run()
         .ok();
-    let failed = home.quadratique(root).args(["init", "--key", "ROF"]).run();
+    let failed = home
+        .quadratique(&read_only.root)
+        .args(["init", "--key", "ROF"])
+        .run();
+    let kept = home
+        .quadratique(&not_utf8.root)
+        .args(["init", "--key", "UTF", "--dry-run"])
+        .run()
+        .ok();
 
     let skill_word = checked["files"][SKILL_PATH].as_str().unwrap_or_default();
     assert!(
         skill_word.starts_with("would fail: ") && skill_word.ends_with("is not writable"),
         "{checked}"
     );
-    assert_eq!(checked["files"][PLANNING_PATH], KEPT, "{checked}");
-    let warnings = checked["warnings"].to_string();
     assert!(
-        warnings.contains(&format!("{SKILL_PATH} cannot be written"))
-            && warnings.contains(&format!("{PLANNING_PATH} was kept")),
+        checked["warnings"]
+            .to_string()
+            .contains(&format!("{SKILL_PATH} cannot be written")),
         "{checked}"
     );
     assert_ne!(failed.code, 0, "{failed:?}");
-    assert_eq!(read(root, SKILL_PATH), older_skill);
+    assert_eq!(read(&read_only.root, SKILL_PATH), older_skill);
+    assert_eq!(kept["files"][SKILL_PATH], KEPT, "{kept}");
+    assert!(
+        kept["warnings"]
+            .to_string()
+            .contains(&format!("{SKILL_PATH} was kept")),
+        "{kept}"
+    );
 }
