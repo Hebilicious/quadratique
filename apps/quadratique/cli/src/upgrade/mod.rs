@@ -22,6 +22,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use acid_cat_core::{CallFailure, Kind};
+use quadratique_server::catalog::ProgramUpgradeInput;
 use quadratique_server::store::{SCHEMA_VERSION, read_recorded, refuse_git_work_tree};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,20 +44,11 @@ const SCHEMA_RELEASES: &[(i64, &str)] = &[(1, "0.1.0"), (2, "0.2.0"), (3, "0.4.0
 /// The file at the binary's path: device, inode, size and modification time.
 type Identity = (u64, u64, u64, Option<std::time::SystemTime>);
 
-/// The input of `program.upgrade`.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Request {
-    #[serde(default)]
-    check: bool,
-    #[serde(default)]
-    allow_downgrade: bool,
-    #[serde(default)]
-    skills: bool,
-}
-
-pub async fn upgrade(request: Request) -> Result<Value, CallFailure> {
-    if request.skills && (request.check || request.allow_downgrade) {
+pub async fn upgrade(input: ProgramUpgradeInput) -> Result<Value, CallFailure> {
+    let check = input.check.unwrap_or_default();
+    let allow_downgrade = input.allow_downgrade.unwrap_or_default();
+    let skills = input.skills.unwrap_or_default();
+    if skills && (check || allow_downgrade) {
         return Err(refused(
             Kind::InvalidInput,
             "quadratique upgrade --skills takes neither --check nor --allow-downgrade.",
@@ -69,10 +61,10 @@ pub async fn upgrade(request: Request) -> Result<Value, CallFailure> {
             "quadratique upgrade does not run as root: run it as the user who installed Quadratique. Nothing was changed.",
         ));
     }
-    if request.skills {
+    if skills {
         return Ok(json!({ "skills": skills::report().await }));
     }
-    run(&request)
+    run(check, allow_downgrade)
         .await
         .map_err(|failure| refused(Kind::Unavailable, failure))
 }
@@ -91,7 +83,7 @@ fn identity(binary: &Path) -> Result<Identity, String> {
     Ok((file.0, file.1, meta.len(), meta.modified().ok()))
 }
 
-async fn run(request: &Request) -> Result<Value, String> {
+async fn run(check: bool, allow_downgrade: bool) -> Result<Value, String> {
     let unchanged = |what: String| format!("{what}. Nothing was changed.");
     let running = Version::parse(env!("CARGO_PKG_VERSION"))
         .ok_or("this build's version is not a release version")?;
@@ -111,7 +103,7 @@ async fn run(request: &Request) -> Result<Value, String> {
         .map_err(|error| unchanged(format!("The latest release could not be found: {error}")))?;
     let latest = release.version.clone();
 
-    if latest == running || (latest < running && !request.allow_downgrade) {
+    if latest == running || (latest < running && !allow_downgrade) {
         let mut answer = json!({ "upToDate": true, "installed": running.to_string() });
         if latest < running {
             answer["latest"] = json!(latest.to_string());
@@ -120,7 +112,7 @@ async fn run(request: &Request) -> Result<Value, String> {
             ));
         }
         if let (None, Some(home)) = (route.manager(), &home) {
-            finish_an_earlier_upgrade(home, &binary, request.check, &mut answer).await;
+            finish_an_earlier_upgrade(home, &binary, check, &mut answer).await;
         }
         answer["skills"] = skills::report().await;
         return Ok(answer);
@@ -130,7 +122,7 @@ async fn run(request: &Request) -> Result<Value, String> {
         "installed": running.to_string(),
         "latest": latest.to_string(),
     });
-    if request.check || route.manager().is_some() {
+    if check || route.manager().is_some() {
         if let Some(manager) = route.manager() {
             answer["managedBy"] = json!(manager);
             answer["binary"] = json!(binary);
@@ -501,7 +493,8 @@ async fn new_build_report(binary: &Path) -> Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        Request, SCHEMA_RELEASES, SCHEMA_VERSION, Version, known_schema, known_schema_in, upgrade,
+        ProgramUpgradeInput, SCHEMA_RELEASES, SCHEMA_VERSION, Version, known_schema,
+        known_schema_in, upgrade,
     };
 
     #[test]
@@ -537,10 +530,10 @@ mod tests {
     #[tokio::test]
     async fn skills_stands_alone() {
         for (check, allow_downgrade) in [(true, false), (false, true)] {
-            let refused = upgrade(Request {
-                check,
-                allow_downgrade,
-                skills: true,
+            let refused = upgrade(ProgramUpgradeInput {
+                check: Some(check),
+                allow_downgrade: Some(allow_downgrade),
+                skills: Some(true),
             })
             .await
             .expect_err("--skills with another flag");

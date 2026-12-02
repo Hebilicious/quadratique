@@ -27,10 +27,15 @@ const eventEntries = Object.entries(sharedCatalog.events ?? {}).filter(([, event
   onThePage(event.audience),
 );
 
+/** Each failure value has the member `_tag`, equal to its tag, which the catalog's schema leaves to AcidCat. */
+const tagged = (tag: string, schema: JsonObject): JsonObject => ({
+  allOf: [schema, { type: "object", properties: { _tag: { const: tag } }, required: ["_tag"] }],
+});
+
 const capabilityRoots = capabilityEntries.map(([, capability]) => [
   capability.input ?? NO_INPUT,
   capability.output ?? NO_OUTPUT,
-  ...Object.values(capability.failures ?? {}),
+  ...Object.entries(capability.failures ?? {}).map(([tag, schema]) => tagged(tag, schema)),
 ]);
 const eventRoots = eventEntries.map(([, event]) => [
   event.input ?? NO_INPUT,

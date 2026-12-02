@@ -334,9 +334,8 @@ fn claim_mine_lists_the_claims_of_the_callers_session_in_every_worktree() {
 }
 
 #[test]
-fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_error() {
-    const POINTER: &str =
-        "quadratique: `close` is now `finish`; `close` goes away in the release after 0.2.";
+/// `close`, `issue close` and `issues close` are aliases of the catalog's `finish` commands.
+fn the_word_close_finishes_as_finish_does() {
     let home = Home::new();
     let repository = Repository::new();
     let worktree = repository.worktree("parser");
@@ -344,7 +343,7 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
         .args(["project", "create", "--key", "CLO", "--name", "Close"])
         .run()
         .ok();
-    for issue in ["CLO-1", "CLO-2", "CLO-3", "CLO-4", "CLO-5"] {
+    for issue in ["CLO-1", "CLO-2", "CLO-3", "CLO-4"] {
         home.quadratique(&repository.root)
             .args(["create", "--title", issue, "--acceptance", "It is done."])
             .run()
@@ -369,7 +368,7 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
         "in-review",
         "{closed:?}"
     );
-    assert_eq!(closed.stderr.trim_end(), POINTER, "{closed:?}");
+    assert_eq!(closed.stderr, "", "{closed:?}");
 
     let one = agent(&[
         "issue",
@@ -381,7 +380,7 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
     ]);
     assert_eq!(one.code, 0, "{one:?}");
     assert_eq!(one.json()["issue"]["evidence"], "checked", "{one:?}");
-    assert_eq!(one.stderr.trim_end(), POINTER, "{one:?}");
+    assert_eq!(one.stderr, "", "{one:?}");
 
     let refused = agent(&[
         "close",
@@ -394,9 +393,9 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
     ]);
     assert_eq!(refused.code, 1, "{refused:?}");
     let failure = refused.json();
-    assert_eq!(failure["_tag"], "NotClosed", "{refused:?}");
+    assert_eq!(failure["_tag"], "NotFinished", "{refused:?}");
     assert_eq!(failure["failure"]["_tag"], "NotFound", "{refused:?}");
-    assert_eq!(refused.stderr.trim_end(), POINTER, "{refused:?}");
+    assert_eq!(refused.stderr, "", "{refused:?}");
 
     let several = agent(&[
         "issues",
@@ -407,16 +406,7 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
         "checked",
     ]);
     assert_eq!(several.code, 0, "{several:?}");
-    assert_eq!(several.stderr.trim_end(), POINTER, "{several:?}");
-
-    let called = agent(&[
-        "call",
-        "issue.close",
-        r#"{"issue":"CLO-5","evidence":"checked"}"#,
-    ]);
-    assert_eq!(called.code, 0, "{called:?}");
-    assert_eq!(called.json()["issue"]["evidence"], "checked", "{called:?}");
-    assert_eq!(called.stderr.trim_end(), POINTER, "{called:?}");
+    assert_eq!(several.stderr, "", "{several:?}");
 
     let misused = agent(&["close", "--issue", "CLO-3"]);
     assert_eq!(misused.code, 3, "{misused:?}");
@@ -439,5 +429,5 @@ fn the_old_name_close_answers_as_finish_does_and_points_to_finish_on_standard_er
         .iter()
         .filter(|change| change["operation"] == "issue.finish")
         .count();
-    assert_eq!(finishes, 5, "{history}");
+    assert_eq!(finishes, 4, "{history}");
 }

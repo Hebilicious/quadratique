@@ -16,7 +16,9 @@ targets {
         ["claim"] { capability = "issue.claim" }
         ["release"] { capability = "issue.release" }
         ["finish"] { capability = "issues.finish" }
-        ["close"] { capability = "issues.close" }
+        ["close"] { capability = "issues.finish" }
+        ["issue close"] { capability = "issue.finish" }
+        ["issues close"] { capability = "issues.finish" }
         ["serve"] { capability = "server.run" }
         ["ui"] { capability = "server.ui" }
         ["init"] { capability = "workspace.init" }
@@ -81,17 +83,19 @@ local function array(item: Dynamic, max: Int?, text: String?): Dynamic = new {
   description = text
 }
 
-local function failure(tag: String, fields: Dynamic, names: Listing<String>): Dynamic = new {
+/// A failure's schema describes its data: acid-cat gives each failure value the member `_tag`, equal to its tag in
+/// `failures`.
+local function failure(fields: Dynamic, names: Listing<String>): Dynamic = new {
   type = "object"
-  properties {
-    ["_tag"] { type = "string"; ["const"] = tag }
-    ...fields
-  }
-  required { "_tag"; ...names }
+  when (!fields.toMap().isEmpty) { properties { ...fields } }
+  when (!names.isEmpty) { required { ...names } }
 }
 
+/// The failures that carry no data. Each capability declares them in place: a shared type has nothing to share.
+local dataless = Set("BadCursor", "HumanOnly", "NoProject", "NoWorkingCopy")
+
 local function failures(tags: Listing<String>): Mapping<String, Dynamic> = new {
-  for (tag in tags) { [tag] = module.ref(tag) }
+  for (tag in tags) { [tag] = if (dataless.contains(tag)) new Dynamic { type = "object" } else module.ref(tag) }
 }
 
 local function tagged(tag: String, value: String, fields: Dynamic, names: Listing<String>): Dynamic = new {
@@ -604,7 +608,7 @@ types {
     }
     required { "revision"; "items" }
   }
-  ["TooManyViews"] = failure("TooManyViews", new Dynamic {
+  ["TooManyViews"] = failure(new Dynamic {
     most { type = "integer"; ["const"] = 100 }
   }, new Listing { "most" })
   ["IssueAnswer"] {
@@ -634,49 +638,45 @@ types {
     required { "issue"; "fields" }
   }
 
-  ["NotFound"] = failure("NotFound", new Dynamic {
+  ["NotFound"] = failure(new Dynamic {
     kind { type = "string"; enum { "issue"; "project"; "view" } }
     id = string(64, null)
   }, new Listing { "kind"; "id" })
-  ["NoProject"] = failure("NoProject", new Dynamic {}, new Listing {})
-  ["NoWorkingCopy"] = failure("NoWorkingCopy", new Dynamic {}, new Listing {})
-  ["Held"] = failure("Held", new Dynamic {
+  ["Held"] = failure(new Dynamic {
     issue = module.ref("IssueId")
     claim = module.ref("Claim")
   }, new Listing { "issue"; "claim" })
-  ["HumanOnly"] = failure("HumanOnly", new Dynamic {}, new Listing {})
-  ["NotClaimed"] = failure("NotClaimed", new Dynamic {
+  ["NotClaimed"] = failure(new Dynamic {
     issue = module.ref("IssueId")
   }, new Listing { "issue" })
-  ["Resolved"] = failure("Resolved", new Dynamic {
+  ["Resolved"] = failure(new Dynamic {
     issue = module.ref("IssueId")
     status {
       ["$ref"] = "#/$defs/Status"
       description = "The status of the canceled category that the issue is in."
     }
   }, new Listing { "issue"; "status" })
-  ["Cycle"] = failure("Cycle", new Dynamic {
+  ["Cycle"] = failure(new Dynamic {
     path = array(module.ref("IssueId"), null, null)
   }, new Listing { "path" })
-  ["BaseNotMerged"] = failure("BaseNotMerged", new Dynamic {
+  ["BaseNotMerged"] = failure(new Dynamic {
     issue = module.ref("IssueId")
     bases = array(module.ref("IssueId"), null, "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused.")
   }, new Listing { "issue"; "bases" })
-  ["MergedBeforeBase"] = failure("MergedBeforeBase", new Dynamic {
+  ["MergedBeforeBase"] = failure(new Dynamic {
     issues = array(module.ref("IssueId"), null, "The issues that would be at the `merge` status or later while an issue they are stacked on is not merged.")
   }, new Listing { "issues" })
-  ["UnknownStatus"] = failure("UnknownStatus", new Dynamic {
+  ["UnknownStatus"] = failure(new Dynamic {
     status = module.ref("Status")
     statuses = array(module.ref("Status"), 20, "The statuses of the project's workflow.")
   }, new Listing { "status"; "statuses" })
-  ["UnknownCommit"] = failure("UnknownCommit", new Dynamic {
+  ["UnknownCommit"] = failure(new Dynamic {
     commit { type = "string"; pattern = "^[0-9a-f]{7,64}$" }
   }, new Listing { "commit" })
-  ["RepositoryBound"] = failure("RepositoryBound", new Dynamic {
+  ["RepositoryBound"] = failure(new Dynamic {
     project = module.ref("ProjectKey")
   }, new Listing { "project" })
-  ["BadCursor"] = failure("BadCursor", new Dynamic {}, new Listing {})
-  ["NameTaken"] = failure("NameTaken", new Dynamic { view = module.ref("SavedViewId") }, new Listing { "view" })
+  ["NameTaken"] = failure(new Dynamic { view = module.ref("SavedViewId") }, new Listing { "view" })
 }
 
 local tokenLabel = token(32, "The name of the agent that the token stands for: lowercase letters, digits and single hyphens, as a role. Unique among the tokens, and never the name of one of the server's own actors (`quadratique`, `agent`, `browser`, `human`), else `LabelTaken`.")
@@ -691,9 +691,6 @@ local function commandLineAnswer(name: String): Dynamic = new {
 }
 
 local interactiveClients = new Listing { "cli"; "mcp"; "socket"; "web"; "webmcp" }
-
-/// The release that renamed `issue.close` to `issue.finish`; the old names go away in the release after it.
-local renamedIn = "0.2"
 
 local function finishInput(name: String): Dynamic = new {
   type = "object"
@@ -737,7 +734,7 @@ local function finishSeveralOutput(name: String): Dynamic = new {
 }
 
 local function finishSeveralFailures(tag: String): Mapping<String, Dynamic> = new {
-  [tag] = failure(tag, new Dynamic {
+  [tag] = failure(new Dynamic {
     issue = module.ref("IssueId")
     failure {
       type = "object"
@@ -796,7 +793,7 @@ capabilities {
     }
     output = module.ref("Project")
     failures {
-      ["KeyTaken"] = failure("KeyTaken", new Dynamic { project = module.ref("ProjectKey") }, new Listing { "project" })
+      ["KeyTaken"] = failure(new Dynamic { project = module.ref("ProjectKey") }, new Listing { "project" })
       ["RepositoryBound"] = module.ref("RepositoryBound")
     }
   }
@@ -829,10 +826,10 @@ capabilities {
     output = module.ref("Project")
     failures {
       ...failures(new Listing { "NotFound"; "NoWorkingCopy"; "RepositoryBound"; "HumanOnly"; "MergedBeforeBase" })
-      ["DuplicateStatus"] = failure("DuplicateStatus", new Dynamic {
+      ["DuplicateStatus"] = failure(new Dynamic {
         status = module.ref("Status")
       }, new Listing { "status" })
-      ["InvalidMove"] = failure("InvalidMove", new Dynamic {
+      ["InvalidMove"] = failure(new Dynamic {
         move = module.ref("Move")
         status = module.ref("Status")
         problem {
@@ -841,11 +838,11 @@ capabilities {
           description = "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status."
         }
       }, new Listing { "move"; "status"; "problem" })
-      ["StatusInUse"] = failure("StatusInUse", new Dynamic {
+      ["StatusInUse"] = failure(new Dynamic {
         statuses = array(module.ref("Status"), 20, "The statuses that issues are in and that the new workflow drops or puts in another category.")
         issues = array(module.ref("IssueId"), null, null)
       }, new Listing { "statuses"; "issues" })
-      ["ClaimsHeld"] = failure("ClaimsHeld", new Dynamic {
+      ["ClaimsHeld"] = failure(new Dynamic {
         issues = array(module.ref("IssueId"), null, "The issues of the project that hold a claim.")
       }, new Listing { "issues" })
     }
@@ -983,7 +980,7 @@ capabilities {
     }
     failures {
       ...failures(new Listing { "NotFound"; "NoProject"; "UnknownStatus"; "Cycle"; "BaseNotMerged" })
-      ["KeyConflict"] = failure("KeyConflict", new Dynamic {
+      ["KeyConflict"] = failure(new Dynamic {
         issue = module.ref("IssueId")
       }, new Listing { "issue" })
     }
@@ -1028,7 +1025,7 @@ capabilities {
     output = module.ref("IssueSummaryAnswer")
     failures {
       ...failures(new Listing { "NotFound"; "Held"; "HumanOnly"; "Cycle"; "UnknownStatus"; "BaseNotMerged" })
-      ["Stale"] = failure("Stale", new Dynamic {
+      ["Stale"] = failure(new Dynamic {
         revision { type = "integer"; minimum = 1 }
       }, new Listing { "revision" })
     }
@@ -1050,7 +1047,7 @@ capabilities {
     output = module.ref("IssueAnswer")
     failures {
       ...failures(new Listing { "NotFound"; "Held"; "NoWorkingCopy"; "BaseNotMerged" })
-      ["NotReady"] = failure("NotReady", new Dynamic {
+      ["NotReady"] = failure(new Dynamic {
         issue = module.ref("IssueId")
         status = module.ref("Status")
         category = module.ref("Category")
@@ -1098,22 +1095,6 @@ capabilities {
     failures = finishSeveralFailures("NotFinished")
   }
 
-  ["issue.close"] {
-    description = "The name of `issue.finish` before \(renamedIn): it does the same and answers the same. It goes away in the release after \(renamedIn)."
-    audience { "cli"; "socket" }
-    input = finishInput("IssueCloseInput")
-    output = module.ref("IssueAnswer")
-    failures = finishFailures
-  }
-
-  ["issues.close"] {
-    description = "The name of `issues.finish` before \(renamedIn): it does the same and answers the same, but its refusal is `NotClosed`. It goes away in the release after \(renamedIn)."
-    audience { "cli"; "socket" }
-    input = finishSeveralInput("IssuesCloseInput")
-    output = finishSeveralOutput("IssuesCloseAnswer")
-    failures = finishSeveralFailures("NotClosed")
-  }
-
   ["issue.link"] {
     description = "Add the relation `issue <kind> target`, or remove it with `remove`. Adding a relation that exists, or removing one that does not, changes nothing. `SelfLink` when the issue is the target. A `blocks` or a `stacked-on` fails with `Cycle` when issues would wait on each other through blockers, children, ancestors and the issues they are stacked on. A new `stacked-on` fails with `BaseNotMerged` when `issue` is at the workflow's `merge` status or a later status that is not canceled, and `target` is not merged (a canceled `target` is not merged). An issue waits on its unresolved children, on its blockers and on the blockers of its ancestors, so a parent cannot block its own child. Removing a relation is how an issue stops waiting on one that stays open." + committed
     audience = interactiveClients
@@ -1143,7 +1124,7 @@ capabilities {
     }
     failures {
       ...failures(new Listing { "NotFound"; "Cycle"; "BaseNotMerged" })
-      ["SelfLink"] = failure("SelfLink", new Dynamic {}, new Listing {})
+      ["SelfLink"] = failure(new Dynamic {}, new Listing {})
     }
   }
 
@@ -1183,9 +1164,9 @@ capabilities {
     }
     failures {
       ...failures(new Listing { "NotFound"; "NoProject" })
-      ["DuplicateKey"] = failure("DuplicateKey", new Dynamic { key = module.ref("FindingKey") }, new Listing { "key" })
-      ["NoCompletedStatus"] = failure("NoCompletedStatus", new Dynamic { project = module.ref("ProjectKey") }, new Listing { "project" })
-      ["TooManyBlocks"] = failure("TooManyBlocks", new Dynamic { limit { type = "integer"; minimum = 1 } }, new Listing { "limit" })
+      ["DuplicateKey"] = failure(new Dynamic { key = module.ref("FindingKey") }, new Listing { "key" })
+      ["NoCompletedStatus"] = failure(new Dynamic { project = module.ref("ProjectKey") }, new Listing { "project" })
+      ["TooManyBlocks"] = failure(new Dynamic { limit { type = "integer"; minimum = 1 } }, new Listing { "limit" })
     }
   }
 
@@ -1227,20 +1208,20 @@ capabilities {
     }
     failures {
       ...failures(new Listing { "NotFound"; "NoProject"; "UnknownStatus" })
-      ["NotAfterMerge"] = failure("NotAfterMerge", new Dynamic {
+      ["NotAfterMerge"] = failure(new Dynamic {
         status = module.ref("Status")
         statuses = array(module.ref("Status"), 20, "The statuses after the workflow's `merge` status that are not of the canceled category.")
       }, new Listing { "status"; "statuses" })
-      ["NotInRepository"] = failure("NotInRepository", new Dynamic {
+      ["NotInRepository"] = failure(new Dynamic {
         commit = module.ref("GitCommit")
       }, new Listing { "commit" })
-      ["NotOnDefaultBranch"] = failure("NotOnDefaultBranch", new Dynamic {
+      ["NotOnDefaultBranch"] = failure(new Dynamic {
         commit = module.ref("GitCommit")
       }, new Listing { "commit" })
-      ["ScanFailed"] = failure("ScanFailed", new Dynamic {
+      ["ScanFailed"] = failure(new Dynamic {
         problem = string(500, "What git or the store answered.")
       }, new Listing { "problem" })
-      ["RepositoryChanged"] = failure("RepositoryChanged", new Dynamic {
+      ["RepositoryChanged"] = failure(new Dynamic {
         project = module.ref("ProjectKey")
       }, new Listing { "project" })
     }
@@ -1298,7 +1279,7 @@ capabilities {
     failures {
       ["NotFound"] = module.ref("NotFound")
       ["NameTaken"] = module.ref("NameTaken")
-      ["Renamed"] = failure("Renamed", new Dynamic {
+      ["Renamed"] = failure(new Dynamic {
         view = module.ref("SavedViewId")
         name = module.ref("SavedViewName")
       }, new Listing { "view"; "name" })
@@ -1362,10 +1343,10 @@ capabilities {
       required { "label"; "file" }
     }
     failures {
-      ["LabelTaken"] = failure("LabelTaken", new Dynamic { label = tokenLabel }, new Listing { "label" })
-      ["FileExists"] = failure("FileExists", new Dynamic { file = string(4096, null) }, new Listing { "file" })
-      ["NotAbsolute"] = failure("NotAbsolute", new Dynamic { file = string(4096, null) }, new Listing { "file" })
-      ["InDataFolder"] = failure("InDataFolder", new Dynamic { file = string(4096, null) }, new Listing { "file" })
+      ["LabelTaken"] = failure(new Dynamic { label = tokenLabel }, new Listing { "label" })
+      ["FileExists"] = failure(new Dynamic { file = string(4096, null) }, new Listing { "file" })
+      ["NotAbsolute"] = failure(new Dynamic { file = string(4096, null) }, new Listing { "file" })
+      ["InDataFolder"] = failure(new Dynamic { file = string(4096, null) }, new Listing { "file" })
     }
   }
 

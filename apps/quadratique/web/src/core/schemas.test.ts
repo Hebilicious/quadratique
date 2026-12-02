@@ -178,8 +178,15 @@ describe("the schemas the page reads answers with agree with the shared catalog"
   test("each failure the page explains is a failure of the catalog, with the members the page reads", () => {
     const variants = list(pageSchema(FailureSchema)["anyOf"]).map(json);
     const problems = variants.flatMap((variant) => {
-      const tag = literals(json(json(variant["properties"])["_tag"]))?.[0];
-      return drift(variant, failureOf(String(tag)), String(tag));
+      // The catalog leaves `_tag` to AcidCat: its schema describes the failure's data.
+      const { _tag, ...members } = json(variant["properties"]);
+      const tag = String(literals(json(_tag))?.[0]);
+      const data = {
+        ...variant,
+        properties: members,
+        required: list(variant["required"]).filter((name) => name !== "_tag"),
+      };
+      return drift(data, failureOf(tag), tag);
     });
     expect(problems).toEqual([]);
   });

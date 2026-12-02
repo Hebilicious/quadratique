@@ -38,14 +38,6 @@ pub use caller::{
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
 
-/// The catalog's declarations, for the command line.
-pub mod declared {
-    pub use super::catalog::{
-        app, command, command_with_output, command_without_input, command_without_input_or_output,
-        declarations, runs_in_the_command_line,
-    };
-}
-
 type IssueReader<R> = fn(&View<'_>, &str, &Caller) -> Result<R, Refused>;
 
 pub struct Context {
@@ -173,7 +165,7 @@ impl Context {
 
 pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
     let default_workflow = catalog::default_workflow().map_err(|problem| vec![problem])?;
-    catalog::app()
+    crate::catalog::application()
         .capability(instructions::instructions())
         .capability(projects::list())
         .capability(projects::create(default_workflow))
@@ -187,9 +179,6 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(lifecycle::release())
         .capability(lifecycle::finish_one("issue.finish"))
         .capability(lifecycle::finish_several("issues.finish", "NotFinished"))
-        // The names before 0.2, until the release after it.
-        .capability(lifecycle::finish_one("issue.close"))
-        .capability(lifecycle::finish_several("issues.close", "NotClosed"))
         .capability(links::link())
         .capability(findings::import())
         .capability(advance::advance())
@@ -203,10 +192,8 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(views::delete())
         .event(changed::event())
         .event(views::event())
-        .forward_rest(
-            catalog::declarations(catalog::runs_in_the_command_line),
-            |_| command_line::provider(),
-        )
+        // The command line runs the rest itself.
+        .forward_rest(crate::catalog::declarations(), |_| command_line::provider())
         .build()
 }
 

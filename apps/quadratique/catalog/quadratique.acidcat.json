@@ -15,7 +15,7 @@
               "capability": "issue.claim"
             },
             "close": {
-              "capability": "issues.close"
+              "capability": "issues.finish"
             },
             "create": {
               "capability": "issue.create"
@@ -34,6 +34,12 @@
             },
             "instructions": {
               "capability": "workspace.instructions"
+            },
+            "issue close": {
+              "capability": "issue.finish"
+            },
+            "issues close": {
+              "capability": "issues.finish"
             },
             "mcp": {
               "capability": "mcp.serve"
@@ -199,24 +205,8 @@
         }
       ]
     },
-    "BadCursor": {
-      "properties": {
-        "_tag": {
-          "const": "BadCursor",
-          "type": "string"
-        }
-      },
-      "required": [
-        "_tag"
-      ],
-      "type": "object"
-    },
     "BaseNotMerged": {
       "properties": {
-        "_tag": {
-          "const": "BaseNotMerged",
-          "type": "string"
-        },
         "bases": {
           "description": "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused.",
           "items": {
@@ -229,7 +219,6 @@
         }
       },
       "required": [
-        "_tag",
         "issue",
         "bases"
       ],
@@ -363,10 +352,6 @@
     },
     "Cycle": {
       "properties": {
-        "_tag": {
-          "const": "Cycle",
-          "type": "string"
-        },
         "path": {
           "items": {
             "$ref": "#/$defs/IssueId"
@@ -375,7 +360,6 @@
         }
       },
       "required": [
-        "_tag",
         "path"
       ],
       "type": "object"
@@ -484,10 +468,6 @@
     },
     "Held": {
       "properties": {
-        "_tag": {
-          "const": "Held",
-          "type": "string"
-        },
         "claim": {
           "$ref": "#/$defs/Claim"
         },
@@ -496,21 +476,8 @@
         }
       },
       "required": [
-        "_tag",
         "issue",
         "claim"
-      ],
-      "type": "object"
-    },
-    "HumanOnly": {
-      "properties": {
-        "_tag": {
-          "const": "HumanOnly",
-          "type": "string"
-        }
-      },
-      "required": [
-        "_tag"
       ],
       "type": "object"
     },
@@ -866,10 +833,6 @@
     },
     "MergedBeforeBase": {
       "properties": {
-        "_tag": {
-          "const": "MergedBeforeBase",
-          "type": "string"
-        },
         "issues": {
           "description": "The issues that would be at the `merge` status or later while an issue they are stacked on is not merged.",
           "items": {
@@ -879,7 +842,6 @@
         }
       },
       "required": [
-        "_tag",
         "issues"
       ],
       "type": "object"
@@ -896,66 +858,28 @@
     },
     "NameTaken": {
       "properties": {
-        "_tag": {
-          "const": "NameTaken",
-          "type": "string"
-        },
         "view": {
           "$ref": "#/$defs/SavedViewId"
         }
       },
       "required": [
-        "_tag",
         "view"
-      ],
-      "type": "object"
-    },
-    "NoProject": {
-      "properties": {
-        "_tag": {
-          "const": "NoProject",
-          "type": "string"
-        }
-      },
-      "required": [
-        "_tag"
-      ],
-      "type": "object"
-    },
-    "NoWorkingCopy": {
-      "properties": {
-        "_tag": {
-          "const": "NoWorkingCopy",
-          "type": "string"
-        }
-      },
-      "required": [
-        "_tag"
       ],
       "type": "object"
     },
     "NotClaimed": {
       "properties": {
-        "_tag": {
-          "const": "NotClaimed",
-          "type": "string"
-        },
         "issue": {
           "$ref": "#/$defs/IssueId"
         }
       },
       "required": [
-        "_tag",
         "issue"
       ],
       "type": "object"
     },
     "NotFound": {
       "properties": {
-        "_tag": {
-          "const": "NotFound",
-          "type": "string"
-        },
         "id": {
           "maxLength": 64,
           "minLength": 1,
@@ -971,7 +895,6 @@
         }
       },
       "required": [
-        "_tag",
         "kind",
         "id"
       ],
@@ -1110,26 +1033,17 @@
     },
     "RepositoryBound": {
       "properties": {
-        "_tag": {
-          "const": "RepositoryBound",
-          "type": "string"
-        },
         "project": {
           "$ref": "#/$defs/ProjectKey"
         }
       },
       "required": [
-        "_tag",
         "project"
       ],
       "type": "object"
     },
     "Resolved": {
       "properties": {
-        "_tag": {
-          "const": "Resolved",
-          "type": "string"
-        },
         "issue": {
           "$ref": "#/$defs/IssueId"
         },
@@ -1139,7 +1053,6 @@
         }
       },
       "required": [
-        "_tag",
         "issue",
         "status"
       ],
@@ -1252,17 +1165,12 @@
     },
     "TooManyViews": {
       "properties": {
-        "_tag": {
-          "const": "TooManyViews",
-          "type": "string"
-        },
         "most": {
           "const": 100,
           "type": "integer"
         }
       },
       "required": [
-        "_tag",
         "most"
       ],
       "type": "object"
@@ -1275,27 +1183,18 @@
     },
     "UnknownCommit": {
       "properties": {
-        "_tag": {
-          "const": "UnknownCommit",
-          "type": "string"
-        },
         "commit": {
           "pattern": "^[0-9a-f]{7,64}$",
           "type": "string"
         }
       },
       "required": [
-        "_tag",
         "commit"
       ],
       "type": "object"
     },
     "UnknownStatus": {
       "properties": {
-        "_tag": {
-          "const": "UnknownStatus",
-          "type": "string"
-        },
         "status": {
           "$ref": "#/$defs/Status"
         },
@@ -1309,7 +1208,6 @@
         }
       },
       "required": [
-        "_tag",
         "status",
         "statuses"
       ],
@@ -1529,55 +1427,40 @@
       "failures": {
         "DuplicateKey": {
           "properties": {
-            "_tag": {
-              "const": "DuplicateKey",
-              "type": "string"
-            },
             "key": {
               "$ref": "#/$defs/FindingKey"
             }
           },
           "required": [
-            "_tag",
             "key"
           ],
           "type": "object"
         },
         "NoCompletedStatus": {
           "properties": {
-            "_tag": {
-              "const": "NoCompletedStatus",
-              "type": "string"
-            },
             "project": {
               "$ref": "#/$defs/ProjectKey"
             }
           },
           "required": [
-            "_tag",
             "project"
           ],
           "type": "object"
         },
         "NoProject": {
-          "$ref": "#/$defs/NoProject"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
         },
         "TooManyBlocks": {
           "properties": {
-            "_tag": {
-              "const": "TooManyBlocks",
-              "type": "string"
-            },
             "limit": {
               "minimum": 1,
               "type": "integer"
             }
           },
           "required": [
-            "_tag",
             "limit"
           ],
           "type": "object"
@@ -1645,7 +1528,7 @@
       },
       "failures": {
         "BadCursor": {
-          "$ref": "#/$defs/BadCursor"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -1711,14 +1594,10 @@
       },
       "failures": {
         "NoProject": {
-          "$ref": "#/$defs/NoProject"
+          "type": "object"
         },
         "NotAfterMerge": {
           "properties": {
-            "_tag": {
-              "const": "NotAfterMerge",
-              "type": "string"
-            },
             "status": {
               "$ref": "#/$defs/Status"
             },
@@ -1732,7 +1611,6 @@
             }
           },
           "required": [
-            "_tag",
             "status",
             "statuses"
           ],
@@ -1743,58 +1621,39 @@
         },
         "NotInRepository": {
           "properties": {
-            "_tag": {
-              "const": "NotInRepository",
-              "type": "string"
-            },
             "commit": {
               "$ref": "#/$defs/GitCommit"
             }
           },
           "required": [
-            "_tag",
             "commit"
           ],
           "type": "object"
         },
         "NotOnDefaultBranch": {
           "properties": {
-            "_tag": {
-              "const": "NotOnDefaultBranch",
-              "type": "string"
-            },
             "commit": {
               "$ref": "#/$defs/GitCommit"
             }
           },
           "required": [
-            "_tag",
             "commit"
           ],
           "type": "object"
         },
         "RepositoryChanged": {
           "properties": {
-            "_tag": {
-              "const": "RepositoryChanged",
-              "type": "string"
-            },
             "project": {
               "$ref": "#/$defs/ProjectKey"
             }
           },
           "required": [
-            "_tag",
             "project"
           ],
           "type": "object"
         },
         "ScanFailed": {
           "properties": {
-            "_tag": {
-              "const": "ScanFailed",
-              "type": "string"
-            },
             "problem": {
               "description": "What git or the store answered.",
               "maxLength": 500,
@@ -1803,7 +1662,6 @@
             }
           },
           "required": [
-            "_tag",
             "problem"
           ],
           "type": "object"
@@ -1851,17 +1709,13 @@
           "$ref": "#/$defs/Held"
         },
         "NoWorkingCopy": {
-          "$ref": "#/$defs/NoWorkingCopy"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
         },
         "NotReady": {
           "properties": {
-            "_tag": {
-              "const": "NotReady",
-              "type": "string"
-            },
             "blockers": {
               "items": {
                 "$ref": "#/$defs/IssueId"
@@ -1894,7 +1748,6 @@
             }
           },
           "required": [
-            "_tag",
             "issue",
             "status",
             "category",
@@ -1902,72 +1755,6 @@
             "blockers"
           ],
           "type": "object"
-        }
-      }
-    },
-    "issue.close": {
-      "description": "The name of `issue.finish` before 0.2: it does the same and answers the same. It goes away in the release after 0.2.",
-      "audience": [
-        "cli",
-        "socket"
-      ],
-      "input": {
-        "additionalProperties": false,
-        "properties": {
-          "confidence": {
-            "description": "`high` only when the words settle the issue's acceptance without interpretation; otherwise ask the human.",
-            "enum": [
-              "high",
-              "medium",
-              "low"
-            ],
-            "type": "string"
-          },
-          "evidence": {
-            "description": "What was checked, and how: commands, results, links.",
-            "maxLength": 20000,
-            "minLength": 1,
-            "type": "string"
-          },
-          "humanWords": {
-            "description": "What the human said to you in this session about this issue, quoted. Needs `confidence`.",
-            "maxLength": 400,
-            "minLength": 1,
-            "pattern": "[^\\s\\u200B-\\u200D\\u2060\\uFEFF]",
-            "type": "string"
-          },
-          "issue": {
-            "$ref": "#/$defs/IssueId"
-          }
-        },
-        "required": [
-          "issue",
-          "evidence"
-        ],
-        "title": "IssueCloseInput",
-        "type": "object"
-      },
-      "output": {
-        "$ref": "#/$defs/IssueAnswer"
-      },
-      "failures": {
-        "BaseNotMerged": {
-          "$ref": "#/$defs/BaseNotMerged"
-        },
-        "Held": {
-          "$ref": "#/$defs/Held"
-        },
-        "HumanOnly": {
-          "$ref": "#/$defs/HumanOnly"
-        },
-        "NotClaimed": {
-          "$ref": "#/$defs/NotClaimed"
-        },
-        "NotFound": {
-          "$ref": "#/$defs/NotFound"
-        },
-        "Resolved": {
-          "$ref": "#/$defs/Resolved"
         }
       }
     },
@@ -2087,22 +1874,17 @@
         },
         "KeyConflict": {
           "properties": {
-            "_tag": {
-              "const": "KeyConflict",
-              "type": "string"
-            },
             "issue": {
               "$ref": "#/$defs/IssueId"
             }
           },
           "required": [
-            "_tag",
             "issue"
           ],
           "type": "object"
         },
         "NoProject": {
-          "$ref": "#/$defs/NoProject"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2167,7 +1949,7 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "$ref": "#/$defs/HumanOnly"
+          "type": "object"
         },
         "NotClaimed": {
           "$ref": "#/$defs/NotClaimed"
@@ -2282,15 +2064,6 @@
           "$ref": "#/$defs/NotFound"
         },
         "SelfLink": {
-          "properties": {
-            "_tag": {
-              "const": "SelfLink",
-              "type": "string"
-            }
-          },
-          "required": [
-            "_tag"
-          ],
           "type": "object"
         }
       }
@@ -2411,7 +2184,7 @@
       },
       "failures": {
         "BadCursor": {
-          "$ref": "#/$defs/BadCursor"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2472,7 +2245,7 @@
       },
       "failures": {
         "NoProject": {
-          "$ref": "#/$defs/NoProject"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2534,7 +2307,7 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "$ref": "#/$defs/HumanOnly"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2674,111 +2447,25 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "$ref": "#/$defs/HumanOnly"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
         },
         "Stale": {
           "properties": {
-            "_tag": {
-              "const": "Stale",
-              "type": "string"
-            },
             "revision": {
               "minimum": 1,
               "type": "integer"
             }
           },
           "required": [
-            "_tag",
             "revision"
           ],
           "type": "object"
         },
         "UnknownStatus": {
           "$ref": "#/$defs/UnknownStatus"
-        }
-      }
-    },
-    "issues.close": {
-      "description": "The name of `issues.finish` before 0.2: it does the same and answers the same, but its refusal is `NotClosed`. It goes away in the release after 0.2.",
-      "audience": [
-        "cli",
-        "socket"
-      ],
-      "input": {
-        "additionalProperties": false,
-        "properties": {
-          "evidence": {
-            "description": "What was checked, and how: commands, results, links.",
-            "maxLength": 20000,
-            "minLength": 1,
-            "type": "string"
-          },
-          "issue": {
-            "description": "The issues to finish: give the flag once per issue.",
-            "items": {
-              "$ref": "#/$defs/IssueId"
-            },
-            "maxItems": 50,
-            "minItems": 1,
-            "type": "array"
-          }
-        },
-        "required": [
-          "issue",
-          "evidence"
-        ],
-        "title": "IssuesCloseInput",
-        "type": "object"
-      },
-      "output": {
-        "properties": {
-          "items": {
-            "description": "The issues as the call left them, in the order given.",
-            "items": {
-              "$ref": "#/$defs/IssueSummary"
-            },
-            "maxItems": 50,
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "IssuesCloseAnswer",
-        "type": "object"
-      },
-      "failures": {
-        "NotClosed": {
-          "properties": {
-            "_tag": {
-              "const": "NotClosed",
-              "type": "string"
-            },
-            "failure": {
-              "description": "The failure of `issue.finish` on that issue.",
-              "properties": {
-                "_tag": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "_tag"
-              ],
-              "type": "object"
-            },
-            "issue": {
-              "$ref": "#/$defs/IssueId"
-            }
-          },
-          "required": [
-            "_tag",
-            "issue",
-            "failure"
-          ],
-          "type": "object"
         }
       }
     },
@@ -2834,10 +2521,6 @@
       "failures": {
         "NotFinished": {
           "properties": {
-            "_tag": {
-              "const": "NotFinished",
-              "type": "string"
-            },
             "failure": {
               "description": "The failure of `issue.finish` on that issue.",
               "properties": {
@@ -2855,7 +2538,6 @@
             }
           },
           "required": [
-            "_tag",
             "issue",
             "failure"
           ],
@@ -2939,16 +2621,11 @@
       "failures": {
         "KeyTaken": {
           "properties": {
-            "_tag": {
-              "const": "KeyTaken",
-              "type": "string"
-            },
             "project": {
               "$ref": "#/$defs/ProjectKey"
             }
           },
           "required": [
-            "_tag",
             "project"
           ],
           "type": "object"
@@ -3037,10 +2714,6 @@
       "failures": {
         "ClaimsHeld": {
           "properties": {
-            "_tag": {
-              "const": "ClaimsHeld",
-              "type": "string"
-            },
             "issues": {
               "description": "The issues of the project that hold a claim.",
               "items": {
@@ -3050,36 +2723,26 @@
             }
           },
           "required": [
-            "_tag",
             "issues"
           ],
           "type": "object"
         },
         "DuplicateStatus": {
           "properties": {
-            "_tag": {
-              "const": "DuplicateStatus",
-              "type": "string"
-            },
             "status": {
               "$ref": "#/$defs/Status"
             }
           },
           "required": [
-            "_tag",
             "status"
           ],
           "type": "object"
         },
         "HumanOnly": {
-          "$ref": "#/$defs/HumanOnly"
+          "type": "object"
         },
         "InvalidMove": {
           "properties": {
-            "_tag": {
-              "const": "InvalidMove",
-              "type": "string"
-            },
             "move": {
               "$ref": "#/$defs/Move"
             },
@@ -3097,7 +2760,6 @@
             }
           },
           "required": [
-            "_tag",
             "move",
             "status",
             "problem"
@@ -3108,7 +2770,7 @@
           "$ref": "#/$defs/MergedBeforeBase"
         },
         "NoWorkingCopy": {
-          "$ref": "#/$defs/NoWorkingCopy"
+          "type": "object"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -3118,10 +2780,6 @@
         },
         "StatusInUse": {
           "properties": {
-            "_tag": {
-              "const": "StatusInUse",
-              "type": "string"
-            },
             "issues": {
               "items": {
                 "$ref": "#/$defs/IssueId"
@@ -3138,7 +2796,6 @@
             }
           },
           "required": [
-            "_tag",
             "statuses",
             "issues"
           ],
@@ -3294,10 +2951,6 @@
       "failures": {
         "FileExists": {
           "properties": {
-            "_tag": {
-              "const": "FileExists",
-              "type": "string"
-            },
             "file": {
               "maxLength": 4096,
               "minLength": 1,
@@ -3305,17 +2958,12 @@
             }
           },
           "required": [
-            "_tag",
             "file"
           ],
           "type": "object"
         },
         "InDataFolder": {
           "properties": {
-            "_tag": {
-              "const": "InDataFolder",
-              "type": "string"
-            },
             "file": {
               "maxLength": 4096,
               "minLength": 1,
@@ -3323,17 +2971,12 @@
             }
           },
           "required": [
-            "_tag",
             "file"
           ],
           "type": "object"
         },
         "LabelTaken": {
           "properties": {
-            "_tag": {
-              "const": "LabelTaken",
-              "type": "string"
-            },
             "label": {
               "description": "The name of the agent that the token stands for: lowercase letters, digits and single hyphens, as a role. Unique among the tokens, and never the name of one of the server's own actors (`quadratique`, `agent`, `browser`, `human`), else `LabelTaken`.",
               "maxLength": 32,
@@ -3342,17 +2985,12 @@
             }
           },
           "required": [
-            "_tag",
             "label"
           ],
           "type": "object"
         },
         "NotAbsolute": {
           "properties": {
-            "_tag": {
-              "const": "NotAbsolute",
-              "type": "string"
-            },
             "file": {
               "maxLength": 4096,
               "minLength": 1,
@@ -3360,7 +2998,6 @@
             }
           },
           "required": [
-            "_tag",
             "file"
           ],
           "type": "object"
@@ -3556,10 +3193,6 @@
         },
         "Renamed": {
           "properties": {
-            "_tag": {
-              "const": "Renamed",
-              "type": "string"
-            },
             "name": {
               "$ref": "#/$defs/SavedViewName"
             },
@@ -3568,7 +3201,6 @@
             }
           },
           "required": [
-            "_tag",
             "view",
             "name"
           ],
