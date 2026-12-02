@@ -1312,16 +1312,10 @@ impl From<UnknownStatus> for FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFo
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct FailureNotFinishedNotFinishedFailure {
-    #[serde(rename = "_tag")]
-    pub tag: String,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
 pub enum FailureNotFinished {
     NotFinished {
-        failure: FailureNotFinishedNotFinishedFailure,
+        failure: serde_json::Value,
         issue: IssueId,
     },
 }
@@ -2574,16 +2568,111 @@ pub fn issues_finish<C>() -> acid_cat_core::Capability<C, IssuesFinishInput, Iss
             ("NotFinished", serde_json::json!({
                 "properties": {
                     "failure": {
-                        "description": "The failure of `issue.finish` on that issue.",
-                        "properties": {
-                            "_tag": {
-                                "type": "string"
+                        "description": "The failure of `issue.finish` on that issue, with its `_tag`.",
+                        "oneOf": [
+                            {
+                                "allOf": [
+                                    {
+                                        "$ref": "#/$defs/NotFound"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "NotFound"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    {
+                                        "$ref": "#/$defs/Held"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "Held"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "HumanOnly"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    {
+                                        "$ref": "#/$defs/BaseNotMerged"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "BaseNotMerged"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    {
+                                        "$ref": "#/$defs/NotClaimed"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "NotClaimed"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "allOf": [
+                                    {
+                                        "$ref": "#/$defs/Resolved"
+                                    },
+                                    {
+                                        "properties": {
+                                            "_tag": {
+                                                "const": "Resolved"
+                                            }
+                                        },
+                                        "required": [
+                                            "_tag"
+                                        ]
+                                    }
+                                ]
                             }
-                        },
-                        "required": [
-                            "_tag"
-                        ],
-                        "type": "object"
+                        ]
                     },
                     "issue": {
                         "$ref": "#/$defs/IssueId"

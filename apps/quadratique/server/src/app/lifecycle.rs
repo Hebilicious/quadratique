@@ -8,7 +8,7 @@ use super::human_word::HumanWord;
 use super::issues::whole_issue;
 use super::model::{self, Issue, IssueAnswer, IssueSummary};
 use super::{Context, IssueReader, Refused, finish, retyped};
-use crate::catalog::{self, IssueClaimInput, IssuesFinishInput, IssuesFinishOutput};
+use crate::catalog::{self, IssueClaimInput};
 use crate::domain::{
     Actor, Caller, Change, Claim, ClaimAfter, Confidence, Event, Failure, Landing, Outcome,
     WorkingCopy, decide, decide_on_word, uses_human_word,
@@ -385,16 +385,10 @@ pub(super) struct FinishedSeveral {
     items: Vec<IssueSummary>,
 }
 
-/// Its failure keeps the failure of `issue.finish` whole, which the catalog declares as an object
-/// that has a `_tag` and any other member, so it stays on the catalog's JSON: the type that the
-/// catalog generates for it has only the `_tag`.
-pub(super) fn finish_several(
-    id: &'static str,
-    refusal: &'static str,
-) -> CapabilityDefinition<Context> {
-    super::catalog::capability::<IssuesFinishInput, IssuesFinishOutput>(id)
-        .run(move |input, call| async move {
-            finish(finish_issues(call.context(), input.issue, input.evidence, refusal).await)
+pub(super) fn finish_several() -> CapabilityDefinition<Context> {
+    catalog::issues_finish::<Context>()
+        .run(|input, call| async move {
+            finish(finish_issues(call.context(), input.issue, input.evidence).await)
         })
         .untyped()
 }
@@ -405,7 +399,6 @@ async fn finish_issues(
     context: &Context,
     ids: Vec<String>,
     evidence: String,
-    refusal: &'static str,
 ) -> Result<FinishedSeveral, Refused> {
     let caller = context.caller.clone();
     let written = context
@@ -414,7 +407,7 @@ async fn finish_issues(
             move |tx| {
                 for id in &ids {
                     finish_in(tx, id, &caller, &evidence)
-                        .map_err(|refused| not_finished(refusal, id, refused))?;
+                        .map_err(|refused| not_finished(id, refused))?;
                 }
                 ids.iter()
                     .map(|id| board::summary(tx, id, &caller))
@@ -448,10 +441,10 @@ fn finish_in(tx: &mut Tx<'_>, id: &str, caller: &Caller, evidence: &str) -> Resu
     Ok(())
 }
 
-fn not_finished(tag: &str, id: &str, refused: Refused) -> Refused {
+fn not_finished(id: &str, refused: Refused) -> Refused {
     match refused {
         Refused::Failure(failure) => Refused::Failure(json!({
-            "_tag": tag,
+            "_tag": "NotFinished",
             "issue": id,
             "failure": failure,
         })),

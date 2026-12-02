@@ -70,6 +70,11 @@ async fn issues_finish_changes_nothing_when_one_issue_cannot_be_finished_and_nam
     assert_eq!(refused["_tag"], "NotFinished", "{refused}");
     assert_eq!(refused["issue"], theirs.as_str());
     assert_eq!(refused["failure"]["_tag"], "Held");
+    assert_eq!(refused["failure"]["issue"], theirs.as_str(), "{refused}");
+    assert!(
+        refused["failure"]["claim"]["holder"]["name"].is_string(),
+        "the failure of issue.finish keeps the claim: {refused}"
+    );
     let untouched = board.get(&mine).await;
     assert_eq!(untouched["status"], "in-progress");
     assert!(untouched.get("evidence").is_none(), "{untouched}");
@@ -97,4 +102,27 @@ async fn issues_finish_names_an_issue_that_does_not_exist() {
     assert_eq!(refused["issue"], "DEM-99");
     assert_eq!(refused["failure"]["_tag"], "NotFound");
     assert_eq!(board.get(&mine).await["status"], "in-progress");
+}
+
+#[test]
+fn the_generated_not_finished_type_keeps_every_member_of_the_failure_it_wraps() {
+    let refused = json!({
+        "_tag": "NotFinished",
+        "issue": "DEM-2",
+        "failure": {
+            "_tag": "Held",
+            "issue": "DEM-2",
+            "claim": {
+                "holder": { "kind": "agent", "name": "claude-code@lexer" },
+                "branch": "lexer",
+                "worktree": "/work/lexer",
+                "since": "2026-12-02T10:00:00Z"
+            }
+        }
+    });
+
+    let typed: quadratique_server::catalog::FailureNotFinished =
+        serde_json::from_value(refused.clone()).expect("a NotFinished failure");
+
+    assert_eq!(serde_json::to_value(typed).expect("JSON"), refused);
 }

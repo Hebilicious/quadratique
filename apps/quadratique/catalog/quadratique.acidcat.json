@@ -2522,16 +2522,111 @@
         "NotFinished": {
           "properties": {
             "failure": {
-              "description": "The failure of `issue.finish` on that issue.",
-              "properties": {
-                "_tag": {
-                  "type": "string"
+              "description": "The failure of `issue.finish` on that issue, with its `_tag`.",
+              "oneOf": [
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/NotFound"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "NotFound"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/Held"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "Held"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "HumanOnly"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/BaseNotMerged"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "BaseNotMerged"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/NotClaimed"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "NotClaimed"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/Resolved"
+                    },
+                    {
+                      "properties": {
+                        "_tag": {
+                          "const": "Resolved"
+                        }
+                      },
+                      "required": [
+                        "_tag"
+                      ]
+                    }
+                  ]
                 }
-              },
-              "required": [
-                "_tag"
-              ],
-              "type": "object"
+              ]
             },
             "issue": {
               "$ref": "#/$defs/IssueId"

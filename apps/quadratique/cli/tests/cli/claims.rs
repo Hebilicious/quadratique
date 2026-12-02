@@ -282,6 +282,56 @@ fn finish_with_the_issue_flag_twice_finishes_both_issues_with_the_same_evidence(
 }
 
 #[test]
+/// `NotFinished` carries the failure of `issue.finish` whole: a `Held` keeps its claim, holder
+/// included, from the server to the command line.
+fn finish_refused_on_a_held_issue_gives_the_holder_of_the_claim() {
+    let home = Home::new();
+    let repository = Repository::new();
+    let mine = repository.worktree("parser");
+    let theirs = repository.worktree("lexer");
+    home.quadratique(&repository.root)
+        .args(["project", "create", "--key", "HEL", "--name", "Held"])
+        .run()
+        .ok();
+    for (issue, worktree) in [("HEL-1", &mine), ("HEL-2", &theirs)] {
+        home.quadratique(&repository.root)
+            .args(["create", "--title", issue, "--acceptance", "It is done."])
+            .run()
+            .ok();
+        home.quadratique(worktree)
+            .env("CLAUDECODE", "1")
+            .args(["claim", "--issue", issue])
+            .run()
+            .ok();
+    }
+
+    let refused = home
+        .quadratique(&mine)
+        .env("CLAUDECODE", "1")
+        .args([
+            "finish",
+            "--issue",
+            "HEL-1",
+            "--issue",
+            "HEL-2",
+            "--evidence",
+            "checked",
+        ])
+        .run();
+
+    assert_eq!(refused.code, 1, "{refused:?}");
+    let failure = refused.json();
+    assert_eq!(failure["_tag"], "NotFinished", "{refused:?}");
+    assert_eq!(failure["issue"], "HEL-2", "{refused:?}");
+    assert_eq!(failure["failure"]["_tag"], "Held", "{refused:?}");
+    assert_eq!(failure["failure"]["issue"], "HEL-2", "{refused:?}");
+    assert_eq!(
+        failure["failure"]["claim"]["holder"]["name"], "claude-code@lexer",
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn claim_mine_lists_the_claims_of_the_callers_session_in_every_worktree() {
     let home = Home::new();
     let repository = Repository::new();

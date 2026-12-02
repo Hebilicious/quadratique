@@ -181,7 +181,7 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(lifecycle::claim())
         .capability(lifecycle::release())
         .capability(lifecycle::finish_one())
-        .capability(lifecycle::finish_several("issues.finish", "NotFinished"))
+        .capability(lifecycle::finish_several())
         .capability(links::link())
         .capability(findings::import())
         .capability(advance::advance())
