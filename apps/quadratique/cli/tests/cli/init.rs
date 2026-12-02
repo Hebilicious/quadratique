@@ -1,11 +1,10 @@
 use crate::support::{Home, Repository, git};
 
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
-const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
 const LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
 
 #[test]
-fn init_writes_both_skill_files_and_the_line_and_creates_the_bound_project_and_a_second_run_changes_nothing()
+fn init_writes_the_skill_and_the_line_and_creates_the_bound_project_and_a_second_run_changes_nothing()
  {
     let home = Home::new();
     let repository = Repository::new();
@@ -25,10 +24,6 @@ fn init_writes_both_skill_files_and_the_line_and_creates_the_bound_project_and_a
         first["files"][".agents/skills/quadratique/SKILL.md"], "created",
         "{first}"
     );
-    assert_eq!(
-        first["files"][".agents/skills/quadratique/planning.md"], "created",
-        "{first}"
-    );
     assert_eq!(first["files"]["AGENTS.md"], "created", "{first}");
     assert_eq!(first["project"]["key"], "TAL", "{first}");
     assert_eq!(first["project"]["created"], true, "{first}");
@@ -41,15 +36,6 @@ fn init_writes_both_skill_files_and_the_line_and_creates_the_bound_project_and_a
     let skill = repository.root.join(".agents/skills/quadratique/SKILL.md");
     let agents = repository.root.join("AGENTS.md");
     assert_eq!(std::fs::read_to_string(&skill).unwrap(), SKILL);
-    assert_eq!(
-        std::fs::read_to_string(
-            repository
-                .root
-                .join(".agents/skills/quadratique/planning.md")
-        )
-        .unwrap(),
-        PLANNING
-    );
     assert_eq!(
         std::fs::read_to_string(&agents).unwrap(),
         format!("{LINE}\n")
@@ -74,10 +60,6 @@ fn init_writes_both_skill_files_and_the_line_and_creates_the_bound_project_and_a
 
     assert_eq!(
         second["files"][".agents/skills/quadratique/SKILL.md"], "unchanged",
-        "{second}"
-    );
-    assert_eq!(
-        second["files"][".agents/skills/quadratique/planning.md"], "unchanged",
         "{second}"
     );
     assert_eq!(second["files"]["AGENTS.md"], "unchanged", "{second}");
@@ -132,7 +114,7 @@ fn init_appends_the_line_to_an_agents_file_and_takes_the_key_from_the_folder_and
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&status.stdout),
-        " M AGENTS.md\n?? .agents/skills/quadratique/SKILL.md\n?? .agents/skills/quadratique/planning.md\n"
+        " M AGENTS.md\n?? .agents/skills/quadratique/SKILL.md\n"
     );
 }
 
@@ -155,7 +137,7 @@ fn stdout_of(directory: &std::path::Path, command: &str) -> String {
 }
 
 #[test]
-fn the_printed_commit_commits_only_the_three_files_and_leaves_other_staged_work_staged() {
+fn the_printed_commit_commits_only_the_two_files_and_leaves_other_staged_work_staged() {
     let home = Home::new();
     let repository = Repository::new();
     std::fs::write(repository.root.join("notes.txt"), "staged, not mine\n").unwrap();
@@ -170,7 +152,7 @@ fn the_printed_commit_commits_only_the_three_files_and_leaves_other_staged_work_
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         stdout_of(&repository.root, "git show --name-only --format= HEAD"),
-        ".agents/skills/quadratique/SKILL.md\n.agents/skills/quadratique/planning.md\nAGENTS.md\n"
+        ".agents/skills/quadratique/SKILL.md\nAGENTS.md\n"
     );
     assert_eq!(
         stdout_of(&repository.root, "git diff --cached --name-only"),
@@ -200,7 +182,7 @@ fn a_skill_file_the_person_changed_is_left_as_it_is_and_reported_different() {
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         stdout_of(&repository.root, "git show --name-only --format= HEAD"),
-        ".agents/skills/quadratique/planning.md\nAGENTS.md\n"
+        "AGENTS.md\n"
     );
 }
 
@@ -220,7 +202,7 @@ fn the_printed_commit_runs_from_a_subdirectory_and_reads_its_paths_literally() {
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         stdout_of(&repository.root, "git show --name-only --format= HEAD"),
-        ".agents/skills/quadratique/SKILL.md\n.agents/skills/quadratique/planning.md\ndocs/[ab].md\n"
+        ".agents/skills/quadratique/SKILL.md\ndocs/[ab].md\n"
     );
 }
 
@@ -403,7 +385,7 @@ fn when_the_last_write_fails_the_answer_says_what_was_done_and_a_second_run_fini
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(
         stdout_of(&repository.root, "git show --name-only --format= HEAD"),
-        ".agents/skills/quadratique/SKILL.md\n.agents/skills/quadratique/planning.md\nAGENTS.md\n"
+        ".agents/skills/quadratique/SKILL.md\nAGENTS.md\n"
     );
 }
 

@@ -28,7 +28,6 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "99.0.0";
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
 const SKILL_PATH: &str = ".agents/skills/quadratique/SKILL.md";
-const PLANNING_PATH: &str = ".agents/skills/quadratique/planning.md";
 const LOCK: &str = ".quadratique-upgrade.lock";
 /// Records that it ran, beside itself, and fails.
 const RECORDING_SYSTEMCTL: &str =
@@ -1296,7 +1295,7 @@ fn the_report_names_each_repository_s_state_and_its_errors_and_starts_no_server(
     write(&changed, SKILL_PATH, &format!("{SKILL}\nOur own rule.\n"));
     write(&locked, SKILL_PATH, &format!("{SKILL}\nOur own rule.\n"));
     std::fs::set_permissions(
-        locked.join(PLANNING_PATH),
+        locked.join("AGENTS.md"),
         std::fs::Permissions::from_mode(0o000),
     )
     .unwrap();
@@ -1309,7 +1308,7 @@ fn the_report_names_each_repository_s_state_and_its_errors_and_starts_no_server(
     let answer = installed.upgrade(&releases, &["--skills"]).ok();
 
     std::fs::set_permissions(
-        locked.join(PLANNING_PATH),
+        locked.join("AGENTS.md"),
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
@@ -1349,7 +1348,7 @@ fn the_report_names_each_repository_s_state_and_its_errors_and_starts_no_server(
         report["errors"][0]["errors"][0]
             .as_str()
             .unwrap()
-            .contains("planning.md"),
+            .contains("AGENTS.md"),
         "{report}"
     );
     assert_eq!(report["missing"], json!([gone.join(".git")]), "{report}");

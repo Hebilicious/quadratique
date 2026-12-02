@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 /// `.agents/skills/quadratique/SKILL.md`, oldest first: 3b8a755, 57e4140, f4e2319, acbb941,
 /// f0b3930 (QUA-30, pull request 20), 9104b31 (QUA-64 and QUA-66, `finish`), cc8051e (QUA-65),
-/// and the text of QUA-101.
+/// a2b41e9 (QUA-101), and the text of QUA-104.
 pub const SKILL_MD: &[&str] = &[
     "fab0cd822aae542fe583f3ded982e56a7f00a651b662539cff800df8416ae0aa",
     "436608de203dc8c8fb0704c8ac70ca3fad2fc7bf04a7b5055072bb9c70322f2b",
@@ -22,11 +22,8 @@ pub const SKILL_MD: &[&str] = &[
     "0ff8156c178f3e82508b380c93583bf73647b48d58b77c58ac422e6573f3e747",
     "4999d96a0a48372b5e0b9b25583ceadbaa7c93fefbe9b46ac4b951c40060436c",
     "e987d7a7c0e75390faec786a4db988803aa62c91715da1bd2568ac2fe27074a8",
+    "74f79e18ef3889b17cce5a3f01b885c6649b44677eddf0fa7494e966ca90b901",
 ];
-
-/// `.agents/skills/quadratique/planning.md`, oldest first: 3b8a755.
-pub const PLANNING_MD: &[&str] =
-    &["14caf7c768e7217cbd0302598f0cb18c943ad42fa06f8b337b53d2cf84c8cd12"];
 
 pub fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -42,16 +39,12 @@ pub fn is_listed(bytes: &[u8], digests: &[&str]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLANNING_MD, SKILL_MD, digest};
+    use super::{SKILL_MD, digest};
 
     const SKILL: &str = include_str!("skill/SKILL.md");
-    const PLANNING: &str = include_str!("skill/planning.md");
     #[test]
     fn the_text_this_build_writes_is_listed() {
-        for (name, text, digests) in [
-            ("SKILL_MD", SKILL, SKILL_MD),
-            ("PLANNING_MD", PLANNING, PLANNING_MD),
-        ] {
+        for (name, text, digests) in [("SKILL_MD", SKILL, SKILL_MD)] {
             let digest = digest(text.as_bytes());
             assert!(
                 digests.contains(&digest.as_str()),

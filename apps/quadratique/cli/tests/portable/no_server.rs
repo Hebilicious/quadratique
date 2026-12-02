@@ -5,7 +5,6 @@ use std::process::{Command, Output};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_quadratique");
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
-const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
 const LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
 
 fn quadratique(home: &Path, args: &[&str]) -> Output {
@@ -30,7 +29,6 @@ fn init_print_writes_the_build_text_of_each_file_as_it_is_and_refuses_an_unknown
 
     for (name, text) in [
         ("SKILL.md", SKILL.to_owned()),
-        ("planning.md", PLANNING.to_owned()),
         ("AGENTS.md", format!("{LINE}\n")),
     ] {
         let printed = quadratique(home.path(), &["init", "--print", name]);
@@ -43,7 +41,7 @@ fn init_print_writes_the_build_text_of_each_file_as_it_is_and_refuses_an_unknown
     assert!(!refused.status.success(), "{refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
     assert!(
-        stderr.contains("SKILL.md, planning.md, AGENTS.md") && stderr.contains("README.md"),
+        stderr.contains("SKILL.md, AGENTS.md") && stderr.contains("README.md"),
         "{stderr}"
     );
     assert_no_server(home.path());

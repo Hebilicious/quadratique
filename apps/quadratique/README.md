@@ -317,7 +317,7 @@ From inside a git repository:
 quadratique init --key ABC --name "My project"
 ```
 
-`init` writes the skill to `.agents/skills/quadratique/` (`SKILL.md` and `planning.md`), adds a
+`init` writes the skill to `.agents/skills/quadratique/SKILL.md`, adds a
 line to `AGENTS.md` that points agents to the skill, and creates the project bound to the
 repository. Without `--key`, the key comes from the folder's name. The project's default branch
 comes from `--default-branch`, else from the remote's `HEAD`, else from the branch checked out in
@@ -374,7 +374,7 @@ kept file and the command that prints this build's text of it, for example:
 
 `quadratique init --print SKILL.md` writes this build's `SKILL.md` to standard output as it is, not
 wrapped in JSON, so that you or an agent can compare it with the kept file and merge the two.
-`--print planning.md` gives the other skill file and `--print AGENTS.md` the line. `--print` needs
+`--print AGENTS.md` gives the line. `--print` needs
 no repository and no server and writes nothing, so it works in a sandbox that cannot reach the
 server. Any other name is refused with the list of names it knows.
 

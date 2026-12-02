@@ -29,7 +29,6 @@ same_content() {
 
 same_content "$root/server/src/app/quadratique.acidcat.json" "$root/catalog/quadratique.acidcat.json"
 same_content "$root/cli/src/skill/SKILL.md" "$root/skill/quadratique/SKILL.md"
-same_content "$root/cli/src/skill/planning.md" "$root/skill/quadratique/planning.md"
 same_content "$root/server/LICENSE" "$repository/LICENSE"
 same_content "$root/cli/LICENSE" "$repository/LICENSE"
 
