@@ -883,6 +883,7 @@ pub enum Unanswered {
 }
 
 impl Unanswered {
+    #[cfg(unix)]
     /// A connection that the server closed or reset is nobody listening; any other failure is not an answer.
     fn of_write(error: std::io::Error) -> Unanswered {
         match error.kind() {
@@ -1102,6 +1103,7 @@ async fn connect_socket(home: &Prepared) -> Result<tokio::net::UnixStream, Unans
     }
 }
 
+#[cfg(unix)]
 async fn ask_identity_on(
     stream: impl AsyncRead + AsyncWrite + Unpin,
     host: &str,
@@ -1117,6 +1119,7 @@ async fn ask_identity_on(
     }
 }
 
+#[cfg(unix)]
 /// The one reader of a control answer: it reads at most `IDENTITY_LIMIT` bytes and one more,
 /// and refuses a longer answer before it parses anything. Returns the status code and the body.
 async fn exchange(
@@ -1130,6 +1133,7 @@ async fn exchange(
     read_answer(stream).await
 }
 
+#[cfg(unix)]
 async fn read_answer(mut stream: impl AsyncRead + Unpin) -> Result<(String, String), Unanswered> {
     let mut answer = Vec::new();
     (&mut stream)
