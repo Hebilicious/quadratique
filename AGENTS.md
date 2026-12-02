@@ -6,8 +6,8 @@ We use Quadratique for issues: every task is an issue there. Use the `quadratiqu
 - Titles are semantic, `type: subject` (`feat`, `fix`, `docs`, `test`, `chore`, …; `!` for a breaking change). The pull request becomes the squash commit on `main`.
 - Open the pull request with `gh pr create --base main`. Its body ends with `Refs: <issue id>`.
 - When the work splits into layers that a reviewer can read one at a time, use `gh stack` (see `.agents/skills/gh-stack`): one issue, one branch and one pull request for each layer, in one worktree. Each layer's pull request is based on the layer below it.
-- Merge a stack with `gh stack merge <top pull request> --yes --squash`, never one layer with `gh pr merge`: GitHub does not merge one pull request of a stack by itself. With the merge queue on `main`, the command puts the whole stack in the queue.
-- Merge only after the human accepts it, through the merge queue: `gh pr merge <number> --squash --auto`. The queue tests the pull request on top of `main` and merges it when the Linux and macOS checks pass, so a branch needs no rebase just because `main` moved; rebase (with `--force-with-lease`) only to resolve a conflict.
+- Merge a stack with `gh stack merge <top pull request> --yes --squash`, never one layer with `gh pr merge`: GitHub does not merge one pull request of a stack by itself.
+- Merge only after the human accepts it: `gh pr merge <number> --squash --auto` merges it once the required Linux and macOS checks pass. Those checks are not strict, so a branch needs no rebase just because `main` moved; rebase (with `--force-with-lease`) only to resolve a conflict.
 - A merge ends with `main` and `origin/main` at the same commit. Then remove the worktree.
 
 ## No code for earlier releases
