@@ -1,9 +1,6 @@
-//! `issue.close` and `issues.close`, the names of `issue.finish` and `issues.finish` before 0.2, still answer until
-//! the release after it; history written before the rename names the finish `issue.close`.
+//! History written before 0.2 names the finish `issue.close`.
 
-use serde_json::{Value, json};
-
-use crate::support::start;
+use serde_json::Value;
 
 fn operations(history: &Value) -> Vec<&str> {
     history["items"]
@@ -12,98 +9,6 @@ fn operations(history: &Value) -> Vec<&str> {
         .iter()
         .map(|change| change["operation"].as_str().expect("an operation"))
         .collect()
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn issue_close_answers_as_issue_finish_does_and_its_history_names_the_finish() {
-    let board = start().await;
-    board.project("DEM").await;
-    let by_old_name = board.issue("By the old name").await;
-    let by_new_name = board.issue("By the new name").await;
-    let worker = board.agent("parser");
-    for issue in [&by_old_name, &by_new_name] {
-        board
-            .ok(&worker, "issue.claim", json!({ "issue": issue }))
-            .await;
-    }
-
-    let closed = board
-        .ok(
-            &worker,
-            "issue.close",
-            json!({ "issue": by_old_name, "evidence": "cargo test: 3 passed" }),
-        )
-        .await;
-    let finished = board
-        .ok(
-            &worker,
-            "issue.finish",
-            json!({ "issue": by_new_name, "evidence": "cargo test: 3 passed" }),
-        )
-        .await;
-
-    for answer in [&closed, &finished] {
-        assert_eq!(answer["issue"]["status"], "in-review", "{answer}");
-        assert_eq!(
-            answer["issue"]["evidence"], "cargo test: 3 passed",
-            "{answer}"
-        );
-        assert_eq!(
-            answer["issue"]["claim"]["holder"]["name"],
-            worker.name(),
-            "{answer}"
-        );
-    }
-    for issue in [&by_old_name, &by_new_name] {
-        let history = board
-            .ok(&board.human(), "history.query", json!({ "issue": issue }))
-            .await;
-        assert_eq!(
-            operations(&history),
-            ["issue.finish", "issue.claim", "issue.create"],
-            "{history}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn issues_close_finishes_several_and_refuses_with_its_old_tag_not_closed() {
-    let board = start().await;
-    board.project("DEM").await;
-    let mine = board.issue("Mine").await;
-    let theirs = board.issue("Theirs").await;
-    let worker = board.agent("parser");
-    board
-        .ok(&worker, "issue.claim", json!({ "issue": mine }))
-        .await;
-    board
-        .ok(
-            &board.agent("other"),
-            "issue.claim",
-            json!({ "issue": theirs }),
-        )
-        .await;
-
-    let refused = board
-        .failure(
-            &worker,
-            "issues.close",
-            json!({ "issue": [mine, theirs], "evidence": "checked" }),
-        )
-        .await;
-    assert_eq!(refused["_tag"], "NotClosed", "{refused}");
-    assert_eq!(refused["issue"], theirs.as_str(), "{refused}");
-    assert_eq!(refused["failure"]["_tag"], "Held", "{refused}");
-    assert_eq!(board.get(&mine).await["status"], "in-progress");
-
-    let closed = board
-        .ok(
-            &worker,
-            "issues.close",
-            json!({ "issue": [mine], "evidence": "checked" }),
-        )
-        .await;
-    assert_eq!(closed["items"][0]["status"], "in-review", "{closed}");
 }
 
 mod in_process {

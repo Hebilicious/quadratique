@@ -13,62 +13,33 @@ mod upgrade;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acid_cat_core::cli::{CliOptions, CliOutput, OutputForm, exit, run_cli_process};
-use acid_cat_core::{Application, CallFailure, Kind, Provider};
+use acid_cat_core::cli::{CliOptions, CliOutput, OutputForm, cli_main, exit};
+use acid_cat_core::{CallFailure, Kind};
 use quadratique_server::app::CATALOG_JSON;
-use quadratique_server::app::declared::{app, declarations, runs_in_the_command_line};
+use quadratique_server::catalog;
 use quadratique_server::domain::Binding;
 use quadratique_server::server;
 
-/// The target that the command line serves.
-const CLI_TARGET: &str = "cli";
-
-fn main() {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("quadratique: no async runtime: {error}");
+#[tokio::main]
+async fn main() {
+    let tools = route::McpTools::of(&serde_json::from_str(CATALOG_JSON).unwrap_or_default());
+    let server = forward::server(tools);
+    // The command line runs its own commands, and forwards every other capability and event to the server.
+    let app = commands::capabilities(catalog::application())
+        .forward_rest(catalog::declarations(), move |_| server.clone())
+        .build()
+        .unwrap_or_else(|problems| {
+            eprintln!(
+                "quadratique: the command line does not conform: {}",
+                problems.join("; ")
+            );
             std::process::exit(exit::INTERNAL);
-        }
-    };
-    let code = runtime.block_on(run(std::env::args().skip(1).collect()));
-    drop(runtime);
-    std::process::exit(code);
-}
-
-async fn run(args: Vec<String>) -> i32 {
-    let catalog = serde_json::from_str(CATALOG_JSON).unwrap_or_default();
-    let words = route::Words::of(&catalog, CLI_TARGET);
-    if let Some(message) = words.human_words_on_several(&args) {
-        eprintln!("{message}");
-        return exit::INVALID_INPUT;
-    }
-    let app = match application(forward::server(route::McpTools::of(&catalog))) {
-        Ok(app) => app,
-        Err(problems) => return fail(CallFailure::new(Kind::Internal, problems.join("; "))),
-    };
+        });
     let options = CliOptions::new("quadratique", env!("CARGO_PKG_VERSION"))
         .output(CliOutput::new().switch(["--json"], OutputForm::Json))
         // `serve` drains its open connections after an interrupt before it ends.
         .interrupt_grace(server::DRAIN + Duration::from_secs(1));
-    let renamed = words.renamed(&args);
-    let code = run_cli_process(app, Arc::new(()), options, args).await;
-    // After an answer or a refusal, which both go to standard output; any other failure keeps standard error as its
-    // one JSON line.
-    if renamed && matches!(code, exit::VALUE | exit::FAILURE) {
-        eprintln!("{}", route::RENAMED_POINTER);
-    }
-    code
-}
-
-/// The command line runs its own commands, and forwards every other capability and event to the server.
-fn application(server: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<String>> {
-    commands::capabilities(app())
-        .forward_rest(
-            declarations(|id| !runs_in_the_command_line(id)),
-            move |_| server.clone(),
-        )
-        .build()
+    cli_main(app, Arc::new(()), options).await
 }
 
 pub(crate) async fn remote(mcp_tool: route::McpTool) -> Result<caller::Client, CallFailure> {
@@ -84,12 +55,4 @@ pub(crate) async fn remote(mcp_tool: route::McpTool) -> Result<caller::Client, C
         .await
         .map_err(|error| CallFailure::new(Kind::Unavailable, error.for_a_command(&mcp_tool)))?;
     caller::client(&caller, &endpoint).map_err(|message| CallFailure::new(Kind::Internal, message))
-}
-
-fn fail(failure: CallFailure) -> i32 {
-    commands::report_to(
-        &mut |line| eprintln!("{line}"),
-        failure.kind,
-        failure.message,
-    )
 }

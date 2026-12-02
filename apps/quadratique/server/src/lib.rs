@@ -3,6 +3,11 @@
 use libz_sys as _;
 
 pub mod app;
+/// The declarations and types of the catalog, which `acid-cat generate --core rust` writes from it.
+#[rustfmt::skip]
+#[allow(clippy::large_enum_variant)]
+#[path = "catalog.generated.rs"]
+pub mod catalog;
 pub mod assets;
 pub mod credentials;
 pub mod domain;

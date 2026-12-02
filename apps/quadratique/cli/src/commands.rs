@@ -1,112 +1,77 @@
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use acid_cat_core::cli::exit;
-use acid_cat_core::{App, CallFailure, Kind, RunError};
-use quadratique_server::app::declared::{
-    command, command_with_output, command_without_input, command_without_input_or_output,
+use acid_cat_core::{App, CallFailure, Kind, RunResult, fail_call};
+use quadratique_server::catalog::{
+    ServerRunInput, WorkspaceInitTextInputFile, mcp_serve, program_upgrade, server_run,
+    server_sign_out, server_status, server_stop, server_strict_off, server_strict_on, server_ui,
+    workspace_init, workspace_init_text,
 };
 use quadratique_server::domain::Binding;
 use quadratique_server::server::{self, Paths, ServerError};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home, Stopped};
 use crate::{caller, mcp};
 
-/// The command line's own capabilities, which it runs in its process: the catalog describes each one.
+/// The command line's own capabilities, which it runs in its process: the catalog declares each one.
 pub fn capabilities(app: App<()>) -> App<()> {
-    app.capability(
-        command::<(), ServeInput>("server.run")
-            .finish_after_cancel()
-            .run(|input, call| {
-                let cancel = call.cancel_token().clone();
-                async move { ended(serve(input, cancel).await) }
-            }),
+    app.capability(server_run().finish_after_cancel().run(|input, call| {
+        let cancel = call.cancel_token().clone();
+        async move { serve(input, cancel).await.or_else(fail_call) }
+    }))
+    .capability(
+        server_status()
+            .run(|(), _| async { answered(server_command(ServerCommand::Status).await) }),
     )
     .capability(
-        command_without_input::<(), Value>("server.status")
-            .run(|(), _| async { ended(server_command(ServerCommand::Status).await) }),
+        server_stop().run(|(), _| async { answered(server_command(ServerCommand::Stop).await) }),
     )
     .capability(
-        command_without_input::<(), Value>("server.stop")
-            .run(|(), _| async { ended(server_command(ServerCommand::Stop).await) }),
+        server_strict_on()
+            .run(|(), _| async { answered(server_command(ServerCommand::Strict(true)).await) }),
     )
     .capability(
-        command_without_input::<(), Value>("server.strict.on")
-            .run(|(), _| async { ended(server_command(ServerCommand::Strict(true)).await) }),
+        server_strict_off()
+            .run(|(), _| async { answered(server_command(ServerCommand::Strict(false)).await) }),
     )
     .capability(
-        command_without_input::<(), Value>("server.strict.off")
-            .run(|(), _| async { ended(server_command(ServerCommand::Strict(false)).await) }),
+        server_sign_out()
+            .run(|(), _| async { answered(server_command(ServerCommand::SignOut).await) }),
     )
     .capability(
-        command_without_input::<(), Value>("server.sign-out")
-            .run(|(), _| async { ended(server_command(ServerCommand::SignOut).await) }),
+        server_ui()
+            .run(|input, _| async move { answered(ui(input.open.unwrap_or_default()).await) }),
     )
     .capability(
-        command_with_output::<(), UiInput, Value>("server.ui")
-            .run(|input, _| async move { ended(ui(input.open).await) }),
+        workspace_init().run(|input, _| async move { answered(crate::init::init(input).await) }),
     )
+    .capability(workspace_init_text().run(|input, _| async move {
+        let name = match input.file {
+            WorkspaceInitTextInputFile::SKILLMd => "SKILL.md",
+            WorkspaceInitTextInputFile::AGENTSMd => "AGENTS.md",
+        };
+        crate::init::text(name).or_else(fail_call)
+    }))
     .capability(
-        command_with_output::<(), crate::init::Request, Value>("workspace.init")
-            .run(|request, _| async move { ended(crate::init::init(request).await) }),
+        program_upgrade()
+            .run(|input, _| async move { answered(crate::upgrade::upgrade(input).await) }),
     )
-    .capability(
-        command_with_output::<(), InitTextInput, String>("workspace.init-text")
-            .run(|input, _| async move { ended(crate::init::text(&input.file)) }),
-    )
-    .capability(
-        command_with_output::<(), crate::upgrade::Request, Value>("program.upgrade")
-            .run(|request, _| async move { ended(crate::upgrade::upgrade(request).await) }),
-    )
-    .capability(
-        command_without_input_or_output::<()>("mcp.serve")
-            .run(|(), _| async { ended(mcp_command().await) }),
-    )
+    .capability(mcp_serve().run(|(), _| async { mcp_command().await.or_else(fail_call) }))
 }
 
-/// The input of `server.run`.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case")]
-struct ServeInput {
-    port: Option<u16>,
-    #[serde(default)]
-    take_over: bool,
-}
-
-/// The input of `server.ui`.
-#[derive(Deserialize)]
-struct UiInput {
-    #[serde(default)]
-    open: bool,
-}
-
-/// The input of `workspace.init-text`.
-#[derive(Deserialize)]
-struct InitTextInput {
-    file: String,
-}
-
-/// A command ends with its value, or with the call failure that refuses it.
-fn ended<T>(answer: Result<T, CallFailure>) -> Result<T, RunError<Value>> {
-    answer.map_err(RunError::CallFailure)
+/// A command's answer as its output, or the call failure that refuses it.
+fn answered<O: DeserializeOwned, F>(answer: Result<Value, CallFailure>) -> RunResult<O, F> {
+    match answer {
+        Ok(value) => Ok(serde_json::from_value(value)?),
+        Err(failure) => fail_call(failure),
+    }
 }
 
 pub fn refused(kind: Kind, message: impl Into<String>) -> CallFailure {
     CallFailure::new(kind, message)
-}
-
-pub fn report_to(stderr: &mut dyn FnMut(&str), kind: Kind, message: impl Into<String>) -> i32 {
-    stderr(&CallFailure::new(kind, message).to_json().to_string());
-    match kind {
-        Kind::UnknownCapability => exit::UNKNOWN_CAPABILITY,
-        Kind::InvalidInput => exit::INVALID_INPUT,
-        Kind::Unavailable => exit::UNAVAILABLE,
-        Kind::Internal => exit::INTERNAL,
-        Kind::Cancelled => exit::CANCELLED,
-    }
 }
 
 /// A home this process cannot reach is `unavailable` for every caller of the server, as a socket it cannot reach is;
@@ -138,15 +103,16 @@ pub fn existing_home() -> Result<Option<Home>, String> {
 }
 
 /// The server runs until SIGTERM, a stop request, or an interrupt, which cancels the call.
-async fn serve(input: ServeInput, cancel: CancellationToken) -> Result<(), CallFailure> {
-    let listen = match input.port {
+async fn serve(input: ServerRunInput, cancel: CancellationToken) -> Result<(), CallFailure> {
+    let listen = match input.port.map(u16::try_from) {
         None => server::Listen::Home,
-        Some(port) => server::Listen::On(std::net::SocketAddr::from((
+        Some(Ok(port)) => server::Listen::On(std::net::SocketAddr::from((
             std::net::Ipv4Addr::LOCALHOST,
             port,
         ))),
+        Some(Err(_)) => return Err(refused(Kind::InvalidInput, "port is from 0 to 65535")),
     };
-    let take_over = input.take_over;
+    let take_over = input.take_over.unwrap_or_default();
     // Nothing is created in the data folder for a server that cannot serve here.
     if cfg!(not(unix)) {
         return Err(refused(

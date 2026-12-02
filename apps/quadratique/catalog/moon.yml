@@ -25,12 +25,13 @@ tasks:
       pkl eval quadratique.pkl --output-path "$run/quadratique.acidcat.json"
       acid-cat format --write "$run/quadratique.acidcat.json"
       mv "$run/quadratique.acidcat.json" quadratique.acidcat.json
+      acid-cat generate quadratique.acidcat.json --core rust --out ../server/src/catalog.generated.rs
     inputs: ["@group(source)", "package.json", "/.prototools"]
-    outputs: ["quadratique.acidcat.json"]
+    outputs: ["quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs"]
     toolchains: ["system", "node"]
 
   check:
-    description: "Fail when quadratique.acidcat.json is not what quadratique.pkl renders, or when acid-cat check --strict refuses it."
+    description: "Fail when quadratique.acidcat.json is not what quadratique.pkl renders, when the server's generated declarations are not what it generates, or when acid-cat check --strict refuses it."
     script: |
       set -eu
       mkdir -p "$workspaceRoot/.tmp"
@@ -42,7 +43,8 @@ tasks:
         echo "quadratique.acidcat.json is stale: run moon run quadratique-catalog:write" >&2
         exit 1
       fi
+      acid-cat generate quadratique.acidcat.json --core rust --out ../server/src/catalog.generated.rs --check
       acid-cat check --strict quadratique.acidcat.json
-    inputs: ["@group(source)", "quadratique.acidcat.json", "package.json", "/.prototools"]
+    inputs: ["@group(source)", "quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs", "package.json", "/.prototools"]
     toolchains: ["system", "node"]
     tags: ["candidate"]

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use acid_cat_core::{CallFailure, Kind, Outcome};
 use quadratique_server::app::input_refusal;
+use quadratique_server::catalog::WorkspaceInitInput;
 use quadratique_server::domain::Binding;
 use quadratique_server::git::{default_branch, environment};
 use serde_json::{Map, Value, json};
@@ -29,17 +30,6 @@ pub const AGENTS_LINE: &str = "We use Quadratique for issues: every task is an i
 const COMMIT_MESSAGE: &str = "Use Quadratique for issues";
 const LINK_DEPTH: usize = 40;
 const KEPT: &str = "different: yours is kept";
-
-/// The input of `workspace.init`.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Request {
-    key: Option<String>,
-    name: Option<String>,
-    default_branch: Option<String>,
-    #[serde(default)]
-    dry_run: bool,
-}
 
 /// The texts `init print` gives, by the name an agent passes.
 fn printable() -> [(&'static str, String); 2] {
@@ -383,7 +373,7 @@ struct Plan {
     dry_run: bool,
 }
 
-pub async fn init(request: Request) -> Result<Value, CallFailure> {
+pub async fn init(request: WorkspaceInitInput) -> Result<Value, CallFailure> {
     apply(check(request).await?).await
 }
 
@@ -439,7 +429,8 @@ async fn running_server(_home: &background::Home) -> Result<background::Endpoint
     Err(background::LifeError::Unsupported.to_string())
 }
 
-async fn check(request: Request) -> Result<Plan, CallFailure> {
+async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
+    let dry_run = request.dry_run.unwrap_or_default();
     let caller = match caller::detect(Binding::Cli) {
         Ok(caller) => caller,
         Err(error) => return Err(refused(Kind::InvalidInput, error.to_string())),
@@ -496,7 +487,7 @@ async fn check(request: Request) -> Result<Plan, CallFailure> {
             ));
         }
     }
-    let client = match server(request.dry_run).await? {
+    let client = match server(dry_run).await? {
         Ok(client) => client,
         Err(reason) => {
             return Ok(Plan {
@@ -505,7 +496,7 @@ async fn check(request: Request) -> Result<Plan, CallFailure> {
                 skills,
                 agents,
                 project: ProjectStep::NotLookedUp(reason),
-                dry_run: request.dry_run,
+                dry_run,
             });
         }
     };
@@ -584,7 +575,7 @@ async fn check(request: Request) -> Result<Plan, CallFailure> {
         skills,
         agents,
         project,
-        dry_run: request.dry_run,
+        dry_run,
     })
 }
 

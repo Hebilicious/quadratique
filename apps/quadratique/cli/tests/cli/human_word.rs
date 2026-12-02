@@ -208,7 +208,7 @@ fn rule_4_the_old_name_issue_close_takes_the_humans_words_as_issue_finish_does()
 }
 
 #[test]
-fn rule_4_the_commands_over_several_issues_name_the_command_that_takes_the_words() {
+fn rule_4_the_commands_over_several_issues_take_no_humans_words() {
     let home = Home::new();
     let repository = Repository::new();
     home.quadratique(&repository.root)
@@ -237,10 +237,7 @@ fn rule_4_the_commands_over_several_issues_name_the_command_that_takes_the_words
             assert_eq!(refused.stdout, "", "{args:?}: {refused:?}");
             let said = refused.stderr.trim_end();
             assert_eq!(said.lines().count(), 1, "{args:?}: {refused:?}");
-            assert!(
-                said.contains("quadratique issue finish"),
-                "{args:?}: {said}"
-            );
+            assert!(said.contains(flags[0]), "{args:?}: {said}");
         }
     }
 }

@@ -1,2 +1,5 @@
 # Every text file is checked out with LF endings, on Windows too: the formatters and the shell scripts expect them.
 * text=auto eol=lf
+
+# acid-cat generate writes it from the catalog: reviews and language statistics skip it.
+apps/quadratique/server/src/catalog.generated.rs linguist-generated
