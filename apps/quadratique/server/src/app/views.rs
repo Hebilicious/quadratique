@@ -3,17 +3,15 @@
 
 use std::sync::Arc;
 
-use acid_cat_core::{
-    CapabilityDefinition, Defect, Emitted, EventDefinition, NoInput, Subscription,
-};
+use acid_cat_core::{CapabilityDefinition, Defect, Emitted, EventDefinition, Subscription};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use super::catalog::{capability, capability_without_input};
-use super::{Context, Refused, finish, model};
+use super::{Context, Refused, emitted, finish, finish_without_failures, model};
+use crate::catalog::{self, ViewRenameInput, ViewSaveInput};
 use crate::domain::Actor;
 use crate::store::{AsOf, Commit, Kind, SavedViewRecord, Tx, View};
 
@@ -67,28 +65,25 @@ fn too_many_views() -> Refused {
     Refused::Failure(json!({ "_tag": "TooManyViews", "most": MOST_VIEWS }))
 }
 
-pub(super) fn list() -> CapabilityDefinition<Context, NoInput, SavedViews, Value> {
-    capability_without_input::<SavedViews>("view.list")
-        .run(|(), call| async move { finish(call.context().read(AsOf::Now, saved_views).await) })
+pub(super) fn list() -> CapabilityDefinition<Context> {
+    catalog::view_list::<Context>()
+        .run(|(), call| async move {
+            finish_without_failures(call.context().read(AsOf::Now, saved_views).await)
+        })
+        .untyped()
 }
 
-#[derive(Deserialize)]
-pub(super) struct SaveInput {
-    name: String,
-    project: Option<String>,
-    filter: String,
-    replace: Option<String>,
-}
-
-pub(super) fn save() -> CapabilityDefinition<Context, SaveInput, SavedViews, Value> {
-    capability::<SaveInput, SavedViews>("view.save").run(|input, call| async move {
-        finish(written(call.context(), "view.save", move |tx| save_view(tx, input)).await)
-    })
+pub(super) fn save() -> CapabilityDefinition<Context> {
+    catalog::view_save::<Context>()
+        .run(|input, call| async move {
+            finish(written(call.context(), "view.save", move |tx| save_view(tx, input)).await)
+        })
+        .untyped()
 }
 
 /// Creates a view, or replaces the filters of the view the page named: never a view the page did
 /// not mean, since both are checked against the list in this transaction.
-fn save_view(tx: &mut Tx<'_>, input: SaveInput) -> Result<(), Refused> {
+fn save_view(tx: &mut Tx<'_>, input: ViewSaveInput) -> Result<(), Refused> {
     let mut views = tx.saved_views()?.views;
     let name = input.name.trim().to_owned();
     match input.replace {
@@ -122,24 +117,20 @@ fn save_view(tx: &mut Tx<'_>, input: SaveInput) -> Result<(), Refused> {
     Ok(tx.replace_saved_views(&views)?)
 }
 
-#[derive(Deserialize)]
-pub(super) struct RenameInput {
-    view: String,
-    name: String,
+pub(super) fn rename() -> CapabilityDefinition<Context> {
+    catalog::view_rename::<Context>()
+        .run(|input, call| async move {
+            finish(
+                written(call.context(), "view.rename", move |tx| {
+                    rename_view(tx, input)
+                })
+                .await,
+            )
+        })
+        .untyped()
 }
 
-pub(super) fn rename() -> CapabilityDefinition<Context, RenameInput, SavedViews, Value> {
-    capability::<RenameInput, SavedViews>("view.rename").run(|input, call| async move {
-        finish(
-            written(call.context(), "view.rename", move |tx| {
-                rename_view(tx, input)
-            })
-            .await,
-        )
-    })
-}
-
-fn rename_view(tx: &mut Tx<'_>, input: RenameInput) -> Result<(), Refused> {
+fn rename_view(tx: &mut Tx<'_>, input: ViewRenameInput) -> Result<(), Refused> {
     let mut views = tx.saved_views()?.views;
     if !views.iter().any(|view| view.id == input.view) {
         return Err(Refused::not_found(Kind::View, &input.view));
@@ -157,22 +148,19 @@ fn rename_view(tx: &mut Tx<'_>, input: RenameInput) -> Result<(), Refused> {
     Ok(tx.replace_saved_views(&views)?)
 }
 
-#[derive(Deserialize)]
-pub(super) struct DeleteInput {
-    view: String,
-}
-
-pub(super) fn delete() -> CapabilityDefinition<Context, DeleteInput, SavedViews, Value> {
-    capability::<DeleteInput, SavedViews>("view.delete").run(|input, call| async move {
-        finish(
-            written(call.context(), "view.delete", move |tx| {
-                let mut views = tx.saved_views()?.views;
-                views.retain(|view| view.id != input.view);
-                Ok(tx.replace_saved_views(&views)?)
-            })
-            .await,
-        )
-    })
+pub(super) fn delete() -> CapabilityDefinition<Context> {
+    catalog::view_delete::<Context>()
+        .run(|input, call| async move {
+            finish_without_failures(
+                written(call.context(), "view.delete", move |tx| {
+                    let mut views = tx.saved_views()?.views;
+                    views.retain(|view| view.id != input.view);
+                    Ok(tx.replace_saved_views(&views)?)
+                })
+                .await,
+            )
+        })
+        .untyped()
 }
 
 async fn written<F>(context: &Context, operation: &str, work: F) -> Result<SavedViews, Refused>
@@ -193,9 +181,6 @@ fn changes_views(operation: &str) -> bool {
     operation.starts_with("view.")
 }
 
-#[derive(Deserialize)]
-pub(super) struct ChangedInput {}
-
 #[derive(Serialize)]
 pub(super) struct ChangedPayload {
     commit: String,
@@ -206,12 +191,13 @@ pub(super) struct ChangedPayload {
     items: Vec<SavedView>,
 }
 
-pub(super) fn event() -> EventDefinition<Context, ChangedInput, ChangedPayload> {
-    super::catalog::event::<ChangedInput, ChangedPayload>("view.changed").subscribe(follow)
+pub(super) fn event() -> EventDefinition<Context> {
+    catalog::view_changed::<Context>()
+        .subscribe(|_, subscription| emitted(follow(subscription)))
+        .untyped()
 }
 
 fn follow(
-    _: ChangedInput,
     subscription: Subscription<Context>,
 ) -> BoxStream<'static, Result<Emitted<ChangedPayload>, Defect>> {
     let context = subscription.context_arc();

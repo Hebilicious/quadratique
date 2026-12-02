@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::board::{self, Board, caller_project};
-use super::catalog::capability;
 use super::lifecycle::apply;
 use super::model::{self, IssueIds};
-use super::{Context, Refused, finish};
+use super::{Context, Refused, finish, retyped};
+use crate::catalog;
 use crate::domain::{Event, Failure, Outcome, decide};
 use crate::git::repository::{GIT_LIMIT, GitError, Repository};
 use crate::git::watcher::{Confirmed, LookFailed};
@@ -31,9 +31,10 @@ pub(super) struct Advanced {
     left: IssueIds,
 }
 
-pub(super) fn advance() -> CapabilityDefinition<Context, AdvanceInput, Advanced, Value> {
-    capability::<AdvanceInput, Advanced>(OPERATION)
-        .run(|input, call| async move { finish(advance_to(call.context(), input).await) })
+pub(super) fn advance() -> CapabilityDefinition<Context> {
+    catalog::issue_advance::<Context>()
+        .run(|input, call| async move { finish(advance_to(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, Refused> {

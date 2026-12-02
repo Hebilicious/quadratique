@@ -1,13 +1,13 @@
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::board;
-use super::catalog::capability;
 use super::cursor::Listing;
 use super::issues::as_of;
 use super::model::Change;
-use super::{Context, Refused, finish};
+use super::{Context, Refused, finish, retyped};
+use crate::catalog;
 use crate::store::Subject;
 
 #[derive(Deserialize)]
@@ -33,9 +33,10 @@ pub(super) struct ChangePage {
     next_cursor: Option<String>,
 }
 
-pub(super) fn query() -> CapabilityDefinition<Context, QueryInput, ChangePage, Value> {
-    capability::<QueryInput, ChangePage>("history.query")
-        .run(|input, call| async move { finish(query_history(call.context(), input).await) })
+pub(super) fn query() -> CapabilityDefinition<Context> {
+    catalog::history_query::<Context>()
+        .run(|input, call| async move { finish(query_history(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn query_history(context: &Context, input: QueryInput) -> Result<ChangePage, Refused> {

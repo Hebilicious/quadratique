@@ -1,9 +1,8 @@
-use acid_cat_core::{CapabilityDefinition, NoInput};
+use acid_cat_core::CapabilityDefinition;
 use serde::Serialize;
-use serde_json::Value;
 
-use super::catalog::capability_without_input;
-use super::{Context, Refused, finish};
+use super::{Context, Refused, finish_without_failures};
+use crate::catalog;
 use crate::domain::{Actor, ActorKind};
 use crate::store::AsOf;
 
@@ -39,9 +38,10 @@ pub(super) struct Instructions {
     worktree: Option<String>,
 }
 
-pub(super) fn instructions() -> CapabilityDefinition<Context, NoInput, Instructions, Value> {
-    capability_without_input::<Instructions>("workspace.instructions")
-        .run(|(), call| async move { finish(give_instructions(call.context()).await) })
+pub(super) fn instructions() -> CapabilityDefinition<Context> {
+    catalog::workspace_instructions::<Context>()
+        .run(|(), call| async move { finish_without_failures(give_instructions(call.context()).await) })
+        .untyped()
 }
 
 async fn give_instructions(context: &Context) -> Result<Instructions, Refused> {

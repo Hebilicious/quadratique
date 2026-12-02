@@ -1,12 +1,11 @@
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::board::{self, Board, require_issue};
-use super::catalog::capability;
 use super::lifecycle::release_held;
 use super::model::{IssueSummary, Relation};
-use super::{Context, Refused, finish, model};
+use super::{Context, Refused, finish, model, retyped};
+use crate::catalog;
 use crate::domain::{RelationChange, STACKED_ON, Stage, may_stack};
 use crate::store::{Direction, Tx, View};
 
@@ -25,9 +24,12 @@ pub(super) struct Relations {
     relations: Vec<Relation>,
 }
 
-pub(super) fn link() -> CapabilityDefinition<Context, LinkInput, Relations, Value> {
-    capability::<LinkInput, Relations>("issue.link")
-        .run(|input, call| async move { finish(link_issues(call.context(), input).await) })
+pub(super) fn link() -> CapabilityDefinition<Context> {
+    catalog::issue_link::<Context>()
+        .run(
+            |input, call| async move { finish(link_issues(call.context(), retyped(input)?).await) },
+        )
+        .untyped()
 }
 
 async fn link_issues(context: &Context, input: LinkInput) -> Result<Relations, Refused> {

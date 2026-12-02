@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 
 use super::ancestry::{Scope, verified};
 use super::board::{self, Board, all_issues, caller_project, require_issue};
-use super::catalog::capability;
 use super::cursor::Listing;
 use super::human_word::HumanWord;
 use super::lifecycle::apply;
@@ -14,7 +13,8 @@ use super::links::add_link;
 use super::model::{
     self, Issue, IssueAnswer, IssueSummary, LandedCommit, Note, Relation, Source, Work,
 };
-use super::{Context, Refused, finish};
+use super::{Context, Refused, finish, retyped};
+use crate::catalog;
 use crate::domain::{
     Assignee, Caller, Category, Confidence, Event, Link, Outcome, RelationChange, STACKED_ON,
     create_status, decide_on_word, uses_human_word,
@@ -51,9 +51,10 @@ fn ready_limit() -> usize {
     5
 }
 
-pub(super) fn ready() -> CapabilityDefinition<Context, ReadyInput, Items, Value> {
-    capability::<ReadyInput, Items>("issue.ready")
-        .run(|input, call| async move { finish(ready_issues(call.context(), input).await) })
+pub(super) fn ready() -> CapabilityDefinition<Context> {
+    catalog::issue_ready::<Context>()
+        .run(|input, call| async move { finish(ready_issues(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn ready_issues(context: &Context, input: ReadyInput) -> Result<Items, Refused> {
@@ -120,9 +121,12 @@ fn list_limit() -> usize {
     50
 }
 
-pub(super) fn list() -> CapabilityDefinition<Context, ListInput, IssuePage, Value> {
-    capability::<ListInput, IssuePage>("issue.list")
-        .run(|input, call| async move { finish(list_issues(call.context(), input).await) })
+pub(super) fn list() -> CapabilityDefinition<Context> {
+    catalog::issue_list::<Context>()
+        .run(
+            |input, call| async move { finish(list_issues(call.context(), retyped(input)?).await) },
+        )
+        .untyped()
 }
 
 async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, Refused> {
@@ -234,9 +238,10 @@ pub(super) struct GetInput {
     as_of: Option<String>,
 }
 
-pub(super) fn get() -> CapabilityDefinition<Context, GetInput, IssueAnswer<Issue>, Value> {
-    capability::<GetInput, IssueAnswer<Issue>>("issue.get")
-        .run(|input, call| async move { finish(get_issue(call.context(), input).await) })
+pub(super) fn get() -> CapabilityDefinition<Context> {
+    catalog::issue_get::<Context>()
+        .run(|input, call| async move { finish(get_issue(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn get_issue(context: &Context, input: GetInput) -> Result<IssueAnswer<Issue>, Refused> {
@@ -438,9 +443,10 @@ pub(super) struct Created {
     created: bool,
 }
 
-pub(super) fn create() -> CapabilityDefinition<Context, CreateInput, Created, Value> {
-    capability::<CreateInput, Created>("issue.create")
-        .run(|input, call| async move { finish(create_issue(call.context(), input).await) })
+pub(super) fn create() -> CapabilityDefinition<Context> {
+    catalog::issue_create::<Context>()
+        .run(|input, call| async move { finish(create_issue(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn create_issue(context: &Context, input: CreateInput) -> Result<Created, Refused> {
@@ -557,10 +563,10 @@ impl UpdateInput {
     }
 }
 
-pub(super) fn update()
--> CapabilityDefinition<Context, UpdateInput, IssueAnswer<IssueSummary>, Value> {
-    capability::<UpdateInput, IssueAnswer<IssueSummary>>("issue.update")
-        .run(|input, call| async move { finish(update_issue(call.context(), input).await) })
+pub(super) fn update() -> CapabilityDefinition<Context> {
+    catalog::issue_update::<Context>()
+        .run(|input, call| async move { finish(update_issue(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn update_issue(

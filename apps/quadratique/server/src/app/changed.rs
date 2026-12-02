@@ -4,24 +4,19 @@ use std::sync::Arc;
 use acid_cat_core::{Defect, Emitted, EventDefinition, Subscription};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::board::{Board, all_issues};
 use super::model::{self, IssueSummary};
-use super::{Context, Refused};
+use super::{Context, Refused, emitted};
+use crate::catalog::{self, IssueChangedInput};
 use crate::domain::{Actor, Caller};
 use crate::store::{self, AsOf, Commit, IssueFilter, Subject, View};
 
 const MOST_ISSUES: usize = 500;
 const MOST_FIELDS: usize = 50;
 const HISTORY_PAGE: usize = 200;
-
-#[derive(Deserialize)]
-pub(super) struct ChangedInput {
-    project: Option<String>,
-    issue: Option<String>,
-}
 
 #[derive(Serialize)]
 pub(super) struct Payload {
@@ -43,8 +38,10 @@ struct ChangedIssue {
     fields: Vec<String>,
 }
 
-pub(super) fn event() -> EventDefinition<Context, ChangedInput, Payload> {
-    super::catalog::event::<ChangedInput, Payload>("issue.changed").subscribe(follow)
+pub(super) fn event() -> EventDefinition<Context> {
+    catalog::issue_changed::<Context>()
+        .subscribe(|input, subscription| emitted(follow(input, subscription)))
+        .untyped()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,7 +54,7 @@ type Computed = BTreeMap<String, IssueSummary>;
 
 struct Follower {
     context: Arc<Context>,
-    input: ChangedInput,
+    input: IssueChangedInput,
     commits: broadcast::Receiver<Commit>,
     max_age_ms: Option<u64>,
     phase: Phase,
@@ -78,7 +75,7 @@ enum Continuity {
 }
 
 fn follow(
-    input: ChangedInput,
+    input: IssueChangedInput,
     subscription: Subscription<Context>,
 ) -> BoxStream<'static, Result<Emitted<Payload>, Defect>> {
     let context = subscription.context_arc();
