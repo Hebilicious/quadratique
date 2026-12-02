@@ -392,7 +392,7 @@ The TCP listener on `127.0.0.1` serves only the web app, and opens only once a b
 (`Host: 127.0.0.1:<port>`); any other name, `localhost` included, gets `403`. Anyone who reaches it
 gets the app's pages and files, and only a request with the token gets data: `/web`, `/webmcp` and
 their live channel answer `401` without it. The command line's routes and the control requests
-(`/cli`, `/server` and below) answer `404` there. The listener does not ask which account connects:
+(`/socket`, `/server` and below) answer `404` there. The listener does not ask which account connects:
 another account of the machine that reaches it gets the public pages and files, and `401` for
 every request of data, as a page without the token does. It serves at most 64 connections at once, and cuts
 off one whose request has not arrived whole after 5 seconds; the next ones wait. So another account
@@ -428,8 +428,8 @@ the socket to stop, and never signal it. Every other command, `quadratique mcp`,
 `upgrade --skills` call the server on the socket too, and never over TCP: the command finds the
 server there first, as `server status` does, and only then sends its call through the same socket.
 So file permissions decide who can use the server from the command line: the socket's mode `0600`
-in a folder of mode `0700`. No route of the command line answers on TCP: a tool that called `/cli` over TCP calls the socket instead
-(`curl --unix-socket <data folder>/server.sock http://quadratique.invalid/cli/...`).
+in a folder of mode `0700`. No route of the command line answers on TCP: a tool that called `/socket` over TCP calls the socket instead
+(`curl --unix-socket <data folder>/server.sock http://quadratique.invalid/socket/...`).
 
 A server that answers `POST /server/stop` with a status other than `202` or `409` is not stopped:
 `server stop` names the status and says how to end that server yourself (Ctrl-C in its terminal,
@@ -438,8 +438,8 @@ its supervisor, or `ps -p <pid> -o args` first). For `405`, it adds that the ser
 
 ### The control protocol
 
-The socket serves the command line's routes under `/cli`, as the commands call them (for example
-`curl --unix-socket "$QUADRATIQUE_HOME/server.sock" http://quadratique.invalid/cli/capabilities`),
+The socket serves the command line's routes under `/socket`, the target `socket` of the catalog, as the commands call them (for example
+`curl --unix-socket "$QUADRATIQUE_HOME/server.sock" http://quadratique.invalid/socket/capabilities`),
 and two control requests, with any `Host` (use `quadratique.invalid`). A client must send each
 request whole, head and body, within 5 seconds of opening the connection or of the end of the
 previous answer, or the server closes the connection. An answer has no limit once its request has

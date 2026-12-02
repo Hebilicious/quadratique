@@ -5,10 +5,9 @@
   "targets": {
     "cli": {
       "surfaces": [
-        "cli",
-        "http"
+        "cli"
       ],
-      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It is a client of the server's HTTP surface of this target.",
+      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It calls the server's capabilities through the target socket.",
       "options": {
         "cli": {
           "aliases": {
@@ -46,6 +45,12 @@
         "mcp"
       ],
       "description": "Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history."
+    },
+    "socket": {
+      "surfaces": [
+        "http"
+      ],
+      "description": "The server's routes on its Unix socket, for the `quadratique` command line and the MCP server of `quadratique mcp`: each capability and event that the server runs for them."
     },
     "web": {
       "surfaces": [
@@ -1437,6 +1442,7 @@
       "description": "Record one run of a tool for one project: each finding becomes an issue with the source `tool` and the finding's `key`, and (project, tool, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the finding gives where they differ, and nothing else; an issue of the completed category, the finding came back: it returns to the first unstarted status, and loses the evidence that the import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled the finding. When `complete`, each open issue of the tool and project whose key the run lacks moves to the workflow's first status of the completed category, with evidence that names the run, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the run finishes releases the held landings stacked on it; a run that is not complete finishes nothing. Each open `decision` blocks the other open issues of the tool and project that are no decision and share a link of kind `fact` with it, and no other kind of link blocks; the import adds and removes the `blocks` relations that it made so, and never one made by hand, nor one that would make issues wait on each other. `TooManyBlocks` when the run implies more than `limit` such relations, and nothing changes. `DuplicateKey` when two findings have one key. The same run imported again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
       "audience": [
         "cli",
+        "socket",
         "web"
       ],
       "input": {
@@ -1562,6 +1568,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web"
       ],
       "input": {
@@ -1631,7 +1638,8 @@
     "issue.advance": {
       "description": "For a deploy script on the machine that runs the server: move every issue that landed up to `commit` and waits after the merge to `status`. `status` comes after the workflow's `merge` status and is not of the canceled category, else `NotAfterMerge`. The call first runs one look at the project's git repository and waits for its outcome: `ScanFailed` when the look fails or its git times out, and nothing moves. `commit` must be the hash of a commit in the repository, not of a tag that points to one (`NotInRepository`; a project with no repository has none), and the default branch or its upstream, as the look read them, must reach it (`NotOnDefaultBranch`). An issue landed up to `commit` when the ref watcher recorded at least one landing of it in the project, and every one of them is `commit` or an ancestor of it. Each such issue that is unresolved and in the `merge` status, or after it and before `status`, moves to `status` when the rules of `issue.update` let the caller move it. An unresolved issue before `status` that has a landing and did not move is left: it is before the `merge` status, the caller may not move it, an issue it is stacked on is not merged, or it has a landing that `commit` lacks. Issues at or after `status`, and resolved issues, are in neither list. After a rewrite of the default branch, an issue whose old landing is no longer in the history is never moved: move it by hand. A landing the watcher never saw, such as one before its first look at the project or a branch deleted before its next look, is missed: move that issue by hand. `RepositoryChanged` when the project was bound to another repository or default branch during the call, and nothing moves. Reads the repository, never writes to it, and never fetches: fetch first. The same call again moves nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -1788,7 +1796,8 @@
       "description": "Take a ready issue, atomically: no two callers can hold it. The only way to start a claim. Records the caller, its branch and its worktree, and moves the issue to the workflow's `claim` status. The holder is as `Claim` defines it, from any worktree of its session; its repeated call changes nothing and keeps the claim's branch and worktree. Fails with `Held`, naming the holder, when someone else holds it; with `NotReady`, giving the reasons and the unresolved blockers, when it is not ready; and with `NoWorkingCopy` when the caller is not in a git worktree on a branch, or not in `worktree` of the project. Like every move, it fails with `BaseNotMerged` when it would put the issue at the `merge` status or later while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
       "audience": [
         "cli",
-        "mcp"
+        "mcp",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -1878,7 +1887,8 @@
     "issue.close": {
       "description": "The name of `issue.finish` before 0.2: it does the same and answers the same. It goes away in the release after 0.2.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -1945,6 +1955,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web",
         "webmcp"
       ],
@@ -2085,6 +2096,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web"
       ],
       "input": {
@@ -2152,6 +2164,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web",
         "webmcp"
       ],
@@ -2189,6 +2202,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web",
         "webmcp"
       ],
@@ -2265,6 +2279,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web",
         "webmcp"
       ],
@@ -2390,7 +2405,8 @@
       "description": "List the issues that the caller can start now: a status of the unstarted category, unclaimed, every blocker and child resolved, no ancestor blocked, and assigned to nobody or to the caller: the human, or the caller's role. The issues assigned to the caller first, then the unassigned ones; in each, most urgent first, then by order; at most `limit`. Changes nothing.",
       "audience": [
         "cli",
-        "mcp"
+        "mcp",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -2448,6 +2464,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web"
       ],
       "input": {
@@ -2508,6 +2525,7 @@
       "audience": [
         "cli",
         "mcp",
+        "socket",
         "web",
         "webmcp"
       ],
@@ -2665,7 +2683,8 @@
     "issues.close": {
       "description": "The name of `issues.finish` before 0.2: it does the same and answers the same, but its refusal is `NotClosed`. It goes away in the release after 0.2.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -2745,7 +2764,8 @@
     "issues.finish": {
       "description": "`issue.finish` on each issue of `issue`, in order, with the same evidence, in one database commit with the operation `issue.finish`. All or nothing: when `issue.finish` would fail on one issue, nothing changes and the call fails with `NotFinished`, naming that issue and giving its failure. It takes no `humanWords`: the human's words settle one issue, through `issue.finish` (`quadratique issue finish`; the short `finish` is this capability, even for one issue). One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -2826,6 +2846,7 @@
       "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyTaken` when a project has the key. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
       "audience": [
         "cli",
+        "socket",
         "web"
       ],
       "input": {
@@ -2885,6 +2906,7 @@
       "description": "List every project, with its repository and workflow. Changes nothing.",
       "audience": [
         "cli",
+        "socket",
         "web"
       ],
       "output": {
@@ -2908,6 +2930,7 @@
       "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
       "audience": [
         "cli",
+        "socket",
         "web"
       ],
       "input": {
@@ -3070,7 +3093,8 @@
     "token.create": {
       "description": "Create an agent token. The server writes its value, `qdt_` and 32 random bytes in base64url, to a new file at `file` with mode 0600, and keeps only its SHA-256, with the label and the date, in `credentials.json` beside the database. The value is in no answer, output or log. `NotAbsolute` when `file` is a relative path; `InDataFolder` when its folder, with symbolic links resolved, is the server's data folder; `FileExists` when something is at `file`, which stays untouched; `LabelTaken` when a token has the label. No backend accepts a token yet.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -3195,7 +3219,8 @@
     "token.list": {
       "description": "List the agent tokens: each one's label and the moment it was created. No value and no verifier. Changes nothing.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "output": {
         "properties": {
@@ -3234,7 +3259,8 @@
     "token.revoke": {
       "description": "Revoke the agent token with the label: its verifier leaves `credentials.json` and the server's memory before the answer. `revoked` is false when no token had the label, and then nothing changed. The file that holds the value stays: delete it yourself.",
       "audience": [
-        "cli"
+        "cli",
+        "socket"
       ],
       "input": {
         "additionalProperties": false,
@@ -3406,7 +3432,8 @@
       "description": "Give the command reference for agents, and who and where the caller is: its actor, project, branch and worktree. Changes nothing.",
       "audience": [
         "cli",
-        "mcp"
+        "mcp",
+        "socket"
       ],
       "output": {
         "properties": {
@@ -3445,6 +3472,7 @@
       "description": "A database commit changed issues or projects. The occurrence gives the commit, its author, the new summary of each issue whose summary changed, at most 500, and the keys of the projects whose own members the commit changed: after one, read `project.list` again. Computed members count: resolving a blocker lists the issues that became ready. With `cut`, the commit changed more: read `project.list` again, and the issues with `issue.list` or the changes with `history.query` from `commit`. After an occurrence with `truncated`, occurrences were skipped: read `project.list` again, and the board with `issue.list` or the changes since the last commit seen with `history.query`. A subscription with `issue` gets only the commits that change that issue, with that issue alone in `issues` and `projects` empty; one with `project`, or with no filter, also gets the commits that change only a project. The cursor is the commit: a subscription that resumes with it gets every later commit.",
       "audience": [
         "cli",
+        "socket",
         "web"
       ],
       "input": {

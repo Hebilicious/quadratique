@@ -650,7 +650,7 @@ async fn a_command_request_whose_body_never_arrives_whole_is_cut_off_at_the_limi
 
     let answered = answered_before_the_cut(
         &board,
-        b"POST /cli/capabilities/issue.list HTTP/1.1\r\nHost: quadratique.invalid\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{",
+        b"POST /socket/capabilities/issue.list HTTP/1.1\r\nHost: quadratique.invalid\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{",
     )
     .await;
 
@@ -666,7 +666,7 @@ async fn an_idle_connection_after_a_complete_answer_is_cut_off_at_the_limit() {
 
     let answered = answered_before_the_cut(
         &board,
-        b"GET /cli/nothing HTTP/1.1\r\nHost: quadratique.invalid\r\n\r\n",
+        b"GET /socket/nothing HTTP/1.1\r\nHost: quadratique.invalid\r\n\r\n",
     )
     .await;
 
@@ -683,7 +683,7 @@ async fn a_partial_request_after_a_complete_answer_on_the_same_connection_is_cut
 
     let answered = answered_before_the_cut(
         &board,
-        b"GET /cli/nothing HTTP/1.1\r\nHost: quadratique.invalid\r\n\r\nGET /server HTTP/1.1\r\nHost: quadratique.invalid\r\n",
+        b"GET /socket/nothing HTTP/1.1\r\nHost: quadratique.invalid\r\n\r\nGET /server HTTP/1.1\r\nHost: quadratique.invalid\r\n",
     )
     .await;
 

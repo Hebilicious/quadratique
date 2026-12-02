@@ -32,8 +32,8 @@ mod listener;
 pub use address::{Listen, address_kept, kept_port, set_strict, strict};
 pub use listener::Listening;
 
-pub const TARGET: &str = "cli";
-pub const BASE: &str = "/cli";
+pub const TARGET: &str = "socket";
+pub const BASE: &str = "/socket";
 pub const IDENTITY: &str = "/server";
 pub const STOP: &str = "/server/stop";
 /// The version of the control protocol, which the socket serves: `GET /server` and `POST /server/stop`

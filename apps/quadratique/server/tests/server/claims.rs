@@ -410,7 +410,7 @@ mod in_process {
         let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
         let app = application().expect("the application");
         let open =
-            |who: Caller| Session::open(&app, "cli", Arc::new(Context::new(store.clone(), who)));
+            |who: Caller| Session::open(&app, "socket", Arc::new(Context::new(store.clone(), who)));
         let code = home.path().join("code");
         let human = open(caller(
             &code,

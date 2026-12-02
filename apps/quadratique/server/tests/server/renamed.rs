@@ -158,7 +158,7 @@ mod in_process {
         };
         let session = Session::open(
             &application().expect("the application"),
-            "cli",
+            "socket",
             Arc::new(Context::new(store.clone(), human)),
         );
         invoke(

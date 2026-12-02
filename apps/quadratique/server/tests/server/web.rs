@@ -369,9 +369,9 @@ async fn the_command_line_and_control_routes_are_not_found_on_tcp_not_even_as_th
     let bearer = format!("Bearer {}", site.bearer());
 
     for path in [
-        "/cli",
-        "/cli/x",
-        "/cli/capabilities/project.list",
+        "/socket",
+        "/socket/x",
+        "/socket/capabilities/project.list",
         "/server",
         "/server/x",
         "/server/stop",
@@ -578,7 +578,7 @@ async fn every_route_answers_as_the_route_table_says_and_only_under_the_servers_
         ("POST", "/now", &[], 405),
         ("GET", "/elsewhere", &[], 404),
         ("POST", "/elsewhere", &[], 404),
-        ("POST", "/cli/capabilities/project.list", &page, 404),
+        ("POST", "/socket/capabilities/project.list", &page, 404),
         ("GET", "/server", &[], 404),
         ("POST", "/web/capabilities/project.list", &page, 200),
         ("POST", "/webmcp/capabilities/issue.list", &page, 200),
@@ -630,7 +630,7 @@ async fn the_bearer_is_required_only_once_no_command_line_route_answers_on_tcp()
     let command_line = request(
         site.address(),
         "POST",
-        "/cli/capabilities/project.list",
+        "/socket/capabilities/project.list",
         &[("Host", host.as_str())],
         Some(json!({})),
     )
@@ -673,7 +673,7 @@ async fn the_bearer_is_required_only_once_no_command_line_route_answers_on_tcp()
 async fn files_of_the_built_app_under_the_command_line_and_control_paths_are_not_served() {
     let site = start(|directory| {
         built(directory);
-        for folder in ["cli", "server"] {
+        for folder in ["socket", "server"] {
             std::fs::create_dir(directory.join(folder)).expect("a folder in the built app");
             std::fs::write(
                 directory.join(folder).join("x"),
@@ -684,7 +684,7 @@ async fn files_of_the_built_app_under_the_command_line_and_control_paths_are_not
     })
     .await;
 
-    for path in ["/cli/x", "/server/x"] {
+    for path in ["/socket/x", "/server/x"] {
         let answer = site.page(path).await;
         assert_eq!(answer.status, 404, "{path}");
         assert!(
