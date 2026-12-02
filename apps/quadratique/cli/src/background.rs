@@ -11,11 +11,11 @@ use quadratique_server::app::interface;
 use quadratique_server::home::{self, Prepared};
 #[cfg(unix)]
 use quadratique_server::server::Unanswered;
+use quadratique_server::server::{CONTROL, Paths, START_LIMIT};
 #[cfg(unix)]
 use quadratique_server::server::{
     Identity, PROBE_LIMIT, StopAnswer, identity_over_socket_within, stop_over_socket,
 };
-use quadratique_server::server::{CONTROL, Paths, START_LIMIT};
 use quadratique_server::store::canonical_folder;
 
 use crate::process::detach;
