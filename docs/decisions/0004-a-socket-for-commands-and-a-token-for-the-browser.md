@@ -6,6 +6,12 @@ its open questions and three corrections)
 Status: proposed. Supersedes [0003](0003-the-caller-check-on-macos-and-windows.md), and replaces
 the Linux kernel check that 0003 kept.
 
+> **Note (QUA-108, 2026-12-02).** The parts of this record about release 0.1 and the other builds
+> before the socket (the legacy row, its detection through `server.json` and its proven stop) and
+> about control version 1 (releases 0.2 and 0.3) were removed from the code. The command line and
+> the server now speak only the current control version, and any other server is another build.
+> The text below is kept as it was decided.
+
 ## Context
 
 The server has one TCP listener on `127.0.0.1`, which the command line, `quadratique mcp` and the

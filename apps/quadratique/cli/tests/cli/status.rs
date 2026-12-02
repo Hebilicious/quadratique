@@ -68,7 +68,6 @@ fn identity(home: &Home, database: &Path, control: u32) -> Value {
         "generation": "0123456789abcdef0123456789abcdef",
         "control": control,
         "started": "serve",
-        "url": "http://127.0.0.1:9/cli",
     })
 }
 

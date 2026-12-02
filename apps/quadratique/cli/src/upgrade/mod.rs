@@ -18,10 +18,6 @@ mod server;
 mod skills;
 mod target;
 
-/// The legacy stop (`background::legacy`) counts the installed binary only in a folder that this rule accepts.
-#[cfg(target_os = "linux")]
-pub use folder::check as check_install_folder;
-
 use std::path::Path;
 use std::process::Stdio;
 
@@ -36,7 +32,7 @@ use crate::commands::{self, print_json, report};
 use release::{Release, Source, Version};
 use route::Route;
 
-pub const USAGE: &str = "upgrade [--check] [--allow-downgrade] | upgrade --skills: install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running, and a server from before the socket (release 0.1) gets what to stop. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and prints that manager's command. It never downgrades unless given --allow-downgrade. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. --check: say the installed and the latest version and list the repositories, changing nothing. --skills: only list the repositories, for this build, without the network. Neither starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.";
+pub const USAGE: &str = "upgrade [--check] [--allow-downgrade] | upgrade --skills: install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and prints that manager's command. It never downgrades unless given --allow-downgrade. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. --check: say the installed and the latest version and list the repositories, changing nothing. --skills: only list the repositories, for this build, without the network. Neither starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.";
 
 /// A release binary is about 23 MiB.
 const BINARY_LIMIT: u64 = 128 << 20;
@@ -45,7 +41,7 @@ const REPORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// The first release that opened each store schema, oldest first. A build that adds a migration
 /// adds its row with the version it will be released as; a test fails until the build's schema
 /// is here.
-const SCHEMA_RELEASES: &[(i64, &str)] = &[(1, "0.1.0"), (2, "0.2.0")];
+const SCHEMA_RELEASES: &[(i64, &str)] = &[(1, "0.1.0"), (2, "0.2.0"), (3, "0.4.0")];
 
 /// The file at the binary's path: device, inode, size and modification time.
 type Identity = (u64, u64, u64, Option<std::time::SystemTime>);
@@ -268,9 +264,9 @@ async fn install_release(
 #[cfg(unix)]
 async fn running_server(home: Option<&Home>) -> Option<u32> {
     match background::observe(home?).await.ok()? {
-        background::Observed::Serving { identity }
-        | background::Observed::Older(identity)
-        | background::Observed::Newer(identity) => Some(identity.pid),
+        background::Observed::Serving { identity } | background::Observed::Newer(identity) => {
+            Some(identity.pid)
+        }
         _ => None,
     }
 }

@@ -1,14 +1,6 @@
 import { createCallbackLogic, setup, types } from "xstate";
 
 import { filterEntries, filterOf } from "../route.ts";
-import {
-  batches,
-  planLegacy,
-  withSource,
-  type Kept,
-  type OldView,
-  type Shortened,
-} from "./legacy-views.ts";
 import { ALL, projectScope, sameScope, type Filter, type Scope } from "./view.ts";
 
 export interface SavedView {
@@ -37,29 +29,14 @@ export interface Snapshot {
   readonly items: readonly StoredView[];
 }
 
-export interface Imported extends Snapshot {
-  /** The old ids that were not imported because the server holds the most views. */
-  readonly full: readonly string[];
-}
-
 export interface SavedViewPorts {
   readonly list: (signal: AbortSignal) => Promise<Snapshot>;
   /** Without `replace`, creates; with it, replaces the filters of that view, which must still have `name`. */
   readonly save: (view: NewView & { readonly replace?: string }) => Promise<Snapshot>;
   readonly rename: (id: string, name: string) => Promise<Snapshot>;
   readonly remove: (id: string) => Promise<Snapshot>;
-  readonly import: (source: string, views: readonly OldView[]) => Promise<Imported>;
   /** Resolves once the subscription is open; each item is the snapshot after a change. */
   readonly changes: (signal: AbortSignal) => Promise<AsyncIterable<Snapshot>>;
-  /** The value under the key where this browser kept views before the server kept them. */
-  readonly legacy: {
-    readonly read: () => string | null;
-    readonly write: (value: string) => void;
-    /** Removes the value only when it is still exactly `value`. */
-    readonly removeIf: (value: string) => void;
-  };
-  /** A new id for this browser's old views. */
-  readonly newSource: () => string;
 }
 
 /** Why a write was not kept: a failure the server named, or no answer. */
@@ -79,16 +56,6 @@ export function problemOf(error: unknown): Problem {
       : undefined;
   return NAMED_PROBLEMS.find((problem) => problem === tag) ?? "unavailable";
 }
-
-/** What the import of this browser's old views did, for the page to say. */
-export interface ImportReport {
-  readonly shortened: readonly Shortened[];
-  readonly kept: readonly Kept[];
-  /** The import stopped because the server did not answer; the next page goes on from where it stopped. */
-  readonly interrupted: boolean;
-}
-
-const NO_REPORT: ImportReport = { shortened: [], kept: [], interrupted: false };
 
 export const storedFilter = (filter: Filter): string =>
   new URLSearchParams(filterEntries(filter).map(([name, value]) => [name, value])).toString();
@@ -200,51 +167,6 @@ export function savedViewsMachine(ports: SavedViewPorts) {
   };
 
   /**
-   * Imports the views this browser kept, in bounded calls. The server keeps a receipt per old view, so an import that
-   * stops goes on at the next page without making any view twice. The browser forgets its views only once every one is
-   * in the server, and only when its value is still the one imported.
-   */
-  const importLegacy = createCallbackLogic<{ type: "never" }>(({ sendBack }) => {
-    const done = (report: ImportReport) => {
-      sendBack({ type: "imported", report });
-    };
-    const run = async (): Promise<ImportReport> => {
-      const plan = planLegacy(ports.legacy.read());
-      if (plan.kind !== "import") {
-        return NO_REPORT;
-      }
-      let raw = plan.raw;
-      let source = plan.source;
-      if (source === undefined) {
-        source = ports.newSource();
-        raw = withSource(raw, source);
-        ports.legacy.write(raw);
-      }
-      const full = new Set<string>();
-      for (const batch of batches(plan.rows)) {
-        const answer = await ports.import(source, batch);
-        for (const old of answer.full) {
-          full.add(old);
-        }
-        sendBack({ type: "snapshot", snapshot: answer });
-      }
-      const kept = [
-        ...plan.kept,
-        ...plan.rows
-          .filter((row) => full.has(row.old))
-          .map((row) => ({ name: row.name, reason: "the server holds the most views, 100" })),
-      ];
-      if (kept.length === 0) {
-        ports.legacy.removeIf(raw);
-      }
-      return { shortened: plan.shortened, kept, interrupted: false };
-    };
-    run().then(done, () => {
-      done({ ...NO_REPORT, interrupted: true });
-    });
-  });
-
-  /**
    * Opens the live channel, then reads the list. The views come from both; the revision decides which is newer. A list
    * that fails, or a channel that ends, ends this actor: the machine reconnects and reads the list again.
    */
@@ -290,7 +212,6 @@ export function savedViewsMachine(ports: SavedViewPorts) {
         readonly pending: readonly string[];
         readonly refused: Readonly<Record<string, Problem>>;
         readonly attempts: number;
-        readonly report: ImportReport;
       }>(),
       events: {
         save: types<{
@@ -302,7 +223,6 @@ export function savedViewsMachine(ports: SavedViewPorts) {
         }>(),
         rename: types<{ form: string; id: string; name: string }>(),
         remove: types<{ form: string; id: string }>(),
-        imported: types<{ report: ImportReport }>(),
         opened: types<void>(),
         listed: types<{ snapshot: Snapshot }>(),
         snapshot: types<{ snapshot: Snapshot }>(),
@@ -312,7 +232,7 @@ export function savedViewsMachine(ports: SavedViewPorts) {
         forget: types<{ form: string }>(),
       },
     },
-    actors: { importLegacy, follow },
+    actors: { follow },
     delays: {
       retry: ({ context }) => Math.min(500 * 2 ** context.attempts, MAX_RETRY_MS),
     },
@@ -324,9 +244,8 @@ export function savedViewsMachine(ports: SavedViewPorts) {
       pending: [],
       refused: {},
       attempts: 0,
-      report: NO_REPORT,
     },
-    initial: "importing",
+    initial: "following",
     on: {
       save: ({ context, event, self }, enq) => {
         const name = event.name.trim();
@@ -372,12 +291,6 @@ export function savedViewsMachine(ports: SavedViewPorts) {
       snapshot: ({ context, event }) => ({ context: newer(context, event.snapshot) }),
     },
     states: {
-      importing: {
-        invoke: { src: "importLegacy" },
-        on: {
-          imported: ({ event }) => ({ target: "following", context: { report: event.report } }),
-        },
-      },
       following: {
         invoke: { src: "follow" },
         initial: "connecting",

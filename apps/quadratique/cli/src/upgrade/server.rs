@@ -47,8 +47,6 @@ pub enum Before {
     Nobody,
     /// A server on the socket that answers this build's control version.
     Socket(Identity),
-    /// A server from before the socket (release 0.1): the record's legacy row.
-    Legacy,
     /// A row in which the upgrade may stop nothing, and why.
     Unknown(String),
 }
@@ -72,20 +70,12 @@ pub async fn look(home: &Home) -> Result<Seen, String> {
             schema: reported(&identity),
             before: Before::Socket(identity),
         },
-        Observed::Older(identity) => Seen {
-            schema: reported(&identity),
-            before: Before::Socket(identity),
-        },
         Observed::Newer(identity) if background::lists_this_control(&identity) => Seen {
             schema: reported(&identity),
             before: Before::Socket(identity),
         },
         Observed::Free => Seen {
             before: Before::Nobody,
-            schema: None,
-        },
-        Observed::Legacy => Seen {
-            before: Before::Legacy,
             schema: None,
         },
         Observed::Starting { .. } => Seen {
@@ -137,7 +127,6 @@ pub async fn bring_up(
     let identity = match before {
         Before::Nobody => return Ok(format!("no server runs for this home; {NEXT}")),
         Before::Unknown(why) => return Err(why),
-        Before::Legacy => return Err(legacy(home)),
         Before::Socket(identity) => identity,
     };
     let pid = identity.pid;
@@ -153,16 +142,6 @@ pub async fn bring_up(
         ));
     }
     stop_replaced(home, &identity, start).await
-}
-
-/// The legacy row's own account of the server and of what stops it: `server stop` with its proof, or the person.
-fn legacy(home: &Home) -> String {
-    let status = background::legacy_status(home);
-    format!(
-        "{}. The upgrade stopped nothing. To stop it: {}",
-        status["reason"].as_str().unwrap_or_default(),
-        status["stop"].as_str().unwrap_or_default()
-    )
 }
 
 /// Stops the generation seen before the rename, which ran the replaced file, within one deadline.

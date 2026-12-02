@@ -126,10 +126,9 @@ impl FoundThenGone {
             schema: Some(quadratique_server::store::SCHEMA_VERSION),
             generation: Some("0123456789abcdef0123456789abcdef".to_owned()),
             control: Some(CONTROL),
-            controls: Some(vec![server::EARLIER_CONTROL, CONTROL]),
+            controls: Some(vec![CONTROL]),
             executable: None,
             started: Some(Started::Serve),
-            url: None,
             web: None,
             address_kept: None,
         };

@@ -7,11 +7,8 @@ use crate::support::{Home, Repository, git, git_stdout};
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
 const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
 const LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
-const QUADRATIC_LINE: &str = "We use Quadratic for issues: every task is an issue there. Use the `quadratic` skill (`.agents/skills/quadratic/SKILL.md`) for anything about tasks.";
 const SKILL_PATH: &str = ".agents/skills/quadratique/SKILL.md";
 const PLANNING_PATH: &str = ".agents/skills/quadratique/planning.md";
-const QUADRATIC_SKILL_PATH: &str = ".agents/skills/quadratic/SKILL.md";
-const QUADRATIC_PLANNING_PATH: &str = ".agents/skills/quadratic/planning.md";
 const KEPT: &str = "different: yours is kept";
 
 /// The skill texts of earlier builds, taken from this repository's history: the folder's name is
@@ -171,109 +168,14 @@ fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_b
 }
 
 #[test]
-fn every_quadratic_skill_and_line_moves_to_quadratique_and_the_printed_commit_records_the_move() {
-    let home = Home::new();
-    let versions = earlier_versions("quadratic");
-    assert_eq!(versions.len(), 2, "{versions:?}");
-
-    for (index, (version, skill, planning)) in versions.iter().enumerate() {
-        let repository = Repository::new();
-        let root = &repository.root;
-        write(root, QUADRATIC_SKILL_PATH, skill);
-        write(root, QUADRATIC_PLANNING_PATH, planning);
-        write(
-            root,
-            "AGENTS.md",
-            &format!("# Agents\n\n{QUADRATIC_LINE}\n\nRun the tests.\n"),
-        );
-        commit_all(root);
-        let key = format!("OLD{index}");
-        let before = snapshot(root);
-
-        let checked = home
-            .quadratique(root)
-            .args(["init", "--key", &key, "--dry-run"])
-            .run()
-            .ok();
-
-        assert_eq!(
-            checked["files"][SKILL_PATH], "would create",
-            "{version}: {checked}"
-        );
-        assert_eq!(
-            checked["files"][PLANNING_PATH], "would create",
-            "{version}: {checked}"
-        );
-        for path in [QUADRATIC_SKILL_PATH, QUADRATIC_PLANNING_PATH] {
-            assert_eq!(
-                checked["files"][path],
-                "would remove: Quadratic's text, now in .agents/skills/quadratique/",
-                "{version}: {checked}"
-            );
-        }
-        assert_eq!(
-            checked["files"]["AGENTS.md"], "would update: it holds Quadratic's line",
-            "{version}: {checked}"
-        );
-        assert_eq!(snapshot(root), before, "{version}: the dry run wrote");
-
-        let answer = home
-            .quadratique(root)
-            .args(["init", "--key", &key])
-            .run()
-            .ok();
-
-        assert_eq!(
-            answer["files"][SKILL_PATH], "created",
-            "{version}: {answer}"
-        );
-        for path in [QUADRATIC_SKILL_PATH, QUADRATIC_PLANNING_PATH] {
-            assert_eq!(
-                answer["files"][path],
-                "removed: Quadratic's text, now in .agents/skills/quadratique/",
-                "{version}: {answer}"
-            );
-        }
-        assert_eq!(
-            answer["files"]["AGENTS.md"], "updated: it held Quadratic's line",
-            "{version}: {answer}"
-        );
-        assert_eq!(read(root, SKILL_PATH), SKILL, "{version}");
-        assert_eq!(read(root, PLANNING_PATH), PLANNING, "{version}");
-        assert_eq!(
-            read(root, "AGENTS.md"),
-            format!("# Agents\n\n{LINE}\n\nRun the tests.\n"),
-            "{version}"
-        );
-        assert!(!root.join(".agents/skills/quadratic").exists(), "{version}");
-        run_commit(root, &answer);
-        assert_eq!(
-            git_stdout(root, &["show", "--name-status", "--format=", "HEAD"]),
-            format!(
-                "D\t{QUADRATIC_SKILL_PATH}\nD\t{QUADRATIC_PLANNING_PATH}\nA\t{SKILL_PATH}\nA\t{PLANNING_PATH}\nM\tAGENTS.md"
-            ),
-            "{version}"
-        );
-        assert_eq!(
-            git_stdout(root, &["status", "--porcelain"]),
-            "",
-            "{version}"
-        );
-    }
-}
-
-#[test]
 fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_reported_kept() {
     let home = Home::new();
     let repository = Repository::new();
     let root = &repository.root;
     let (_, older_skill, older_planning) = earlier_versions("quadratique").remove(0);
-    let (_, quadratic_skill, _) = earlier_versions("quadratic").remove(0);
     let changed = format!("{older_skill}\nOur own rule: ask before a merge.\n");
-    let quadratic_changed = format!("{quadratic_skill}\nOur own rule.\n");
     write(root, SKILL_PATH, &changed);
     write(root, PLANNING_PATH, &older_planning);
-    write(root, QUADRATIC_SKILL_PATH, &quadratic_changed);
     write(root, "AGENTS.md", &format!("{LINE}\n"));
     commit_all(root);
 
@@ -290,26 +192,16 @@ fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_repor
 
     for said in [&checked, &answer] {
         assert_eq!(said["files"][SKILL_PATH], KEPT, "{said}");
-        assert_eq!(said["files"][QUADRATIC_SKILL_PATH], KEPT, "{said}");
-        assert!(
-            said["files"].get(QUADRATIC_PLANNING_PATH).is_none(),
-            "{said}"
-        );
         let warnings: Vec<&str> = said["warnings"]
             .as_array()
             .expect("warnings")
             .iter()
             .map(|warning| warning.as_str().expect("a text"))
             .collect();
-        assert_eq!(warnings.len(), 2, "{said}");
+        assert_eq!(warnings.len(), 1, "{said}");
         assert!(
             warnings[0].starts_with(&format!("{SKILL_PATH} was kept"))
                 && warnings[0].ends_with("quadratique init --print SKILL.md"),
-            "{said}"
-        );
-        assert!(
-            warnings[1].starts_with(&format!("{QUADRATIC_SKILL_PATH} was kept"))
-                && warnings[1].contains("quadratique init --print SKILL.md"),
             "{said}"
         );
         assert_eq!(
@@ -319,7 +211,6 @@ fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_repor
         );
     }
     assert_eq!(read(root, SKILL_PATH), changed);
-    assert_eq!(read(root, QUADRATIC_SKILL_PATH), quadratic_changed);
     assert!(answer.get("commit").is_none(), "{answer}");
     assert_eq!(git_stdout(root, &["status", "--porcelain"]), "");
 }
@@ -336,53 +227,6 @@ fn a_repository_with_no_changed_file_gets_no_warnings() {
         .ok();
 
     assert!(answer.get("warnings").is_none(), "{answer}");
-}
-
-#[test]
-fn in_quadratic_s_folder_a_link_and_a_person_s_own_file_are_never_removed() {
-    let home = Home::new();
-    let repository = Repository::new();
-    let root = &repository.root;
-    let (_, quadratic_skill, quadratic_planning) = earlier_versions("quadratic").remove(0);
-    write(root, "docs/skill.md", &quadratic_skill);
-    write(root, QUADRATIC_PLANNING_PATH, &quadratic_planning);
-    write(root, ".agents/skills/quadratic/notes.md", "our notes\n");
-    std::os::unix::fs::symlink("../../../docs/skill.md", root.join(QUADRATIC_SKILL_PATH)).unwrap();
-    commit_all(root);
-
-    let answer = home
-        .quadratique(root)
-        .args(["init", "--key", "LNK"])
-        .run()
-        .ok();
-
-    assert_eq!(
-        answer["files"][QUADRATIC_SKILL_PATH], "a link: kept",
-        "{answer}"
-    );
-    assert_eq!(
-        answer["files"][QUADRATIC_PLANNING_PATH],
-        "removed: Quadratic's text, now in .agents/skills/quadratique/",
-        "{answer}"
-    );
-    assert!(
-        answer["warnings"][0]
-            .as_str()
-            .is_some_and(|warning| warning.starts_with(&format!("{QUADRATIC_SKILL_PATH} was kept"))),
-        "{answer}"
-    );
-    assert!(
-        std::fs::symlink_metadata(root.join(QUADRATIC_SKILL_PATH))
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(read(root, "docs/skill.md"), quadratic_skill);
-    assert_eq!(
-        read(root, ".agents/skills/quadratic/notes.md"),
-        "our notes\n"
-    );
-    assert!(!root.join(QUADRATIC_PLANNING_PATH).exists());
 }
 
 fn home_files(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
@@ -479,142 +323,6 @@ fn an_update_replaces_the_file_so_a_hard_link_outside_the_repository_keeps_its_b
     );
     assert_eq!(read(root, SKILL_PATH), SKILL);
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), older_skill);
-}
-
-#[test]
-fn a_copy_of_the_current_skill_in_quadratic_s_folder_is_kept_not_removed() {
-    let home = Home::new();
-    let repository = Repository::new();
-    let root = &repository.root;
-    write(root, QUADRATIC_SKILL_PATH, SKILL);
-
-    let answer = home
-        .quadratique(root)
-        .args(["init", "--key", "CUR"])
-        .run()
-        .ok();
-
-    assert_eq!(answer["files"][QUADRATIC_SKILL_PATH], KEPT, "{answer}");
-    assert_eq!(read(root, QUADRATIC_SKILL_PATH), SKILL);
-    assert!(
-        answer["warnings"][0]
-            .as_str()
-            .is_some_and(|warning| warning.contains(&format!(
-                "merge what you need of {QUADRATIC_SKILL_PATH} into {SKILL_PATH}"
-            ))),
-        "{answer}"
-    );
-}
-
-#[test]
-fn only_the_standalone_agents_line_is_updated_and_a_second_run_changes_nothing() {
-    let home = Home::new();
-    let repository = Repository::new();
-    let root = &repository.root;
-    let text = format!(
-        "# Agents\r\n\r\n> {QUADRATIC_LINE}\r\n\r\n```\r\n{QUADRATIC_LINE}\r\n```\r\n\r\n{QUADRATIC_LINE}  \r\n{QUADRATIC_LINE}\r\nend"
-    );
-    write(root, "AGENTS.md", &text);
-
-    let first = home
-        .quadratique(root)
-        .args(["init", "--key", "AGT"])
-        .run()
-        .ok();
-    let second = home.quadratique(root).args(["init"]).run().ok();
-
-    assert_eq!(
-        first["files"]["AGENTS.md"], "updated: it held Quadratic's line",
-        "{first}"
-    );
-    assert_eq!(
-        read(root, "AGENTS.md"),
-        format!(
-            "# Agents\r\n\r\n> {QUADRATIC_LINE}\r\n\r\n```\r\n{QUADRATIC_LINE}\r\n```\r\n\r\n{LINE}\r\nend"
-        )
-    );
-    assert_eq!(second["files"]["AGENTS.md"], "unchanged", "{second}");
-}
-
-#[test]
-fn removals_of_quadratic_s_files_stay_in_the_printed_commit_after_a_second_run() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = Home::new();
-    let repository = Repository::new();
-    let root = &repository.root;
-    let (_, skill, planning) = earlier_versions("quadratic").remove(0);
-    write(root, QUADRATIC_SKILL_PATH, &skill);
-    write(root, QUADRATIC_PLANNING_PATH, &planning);
-    write(root, "AGENTS.md", "# Agents\n");
-    commit_all(root);
-    let agents = root.join("AGENTS.md");
-    std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o444)).unwrap();
-
-    let failed = home.quadratique(root).args(["init", "--key", "TWC"]).run();
-    assert_ne!(failed.code, 0, "{failed:?}");
-    assert!(!root.join(QUADRATIC_SKILL_PATH).exists());
-
-    std::fs::set_permissions(&agents, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let first = home.quadratique(root).args(["init"]).run().ok();
-    let second = home.quadratique(root).args(["init"]).run().ok();
-
-    for answer in [&first, &second] {
-        assert_eq!(
-            answer["files"][QUADRATIC_SKILL_PATH], "removed earlier: the commit records it",
-            "{answer}"
-        );
-    }
-    run_commit(root, &second);
-    assert_eq!(
-        git_stdout(root, &["show", "--name-status", "--format=", "HEAD"]),
-        format!(
-            "D\t{QUADRATIC_SKILL_PATH}\nD\t{QUADRATIC_PLANNING_PATH}\nA\t{SKILL_PATH}\nA\t{PLANNING_PATH}\nM\tAGENTS.md"
-        )
-    );
-    assert_eq!(git_stdout(root, &["status", "--porcelain"]), "");
-}
-
-#[test]
-fn a_directory_a_link_to_one_and_a_dangling_link_in_quadratic_s_folder_are_kept_and_warned() {
-    let home = Home::new();
-    for (index, make) in [
-        (|root: &Path| std::fs::create_dir_all(root.join(QUADRATIC_SKILL_PATH)).unwrap())
-            as fn(&Path),
-        |root| {
-            std::fs::create_dir_all(root.join("docs")).unwrap();
-            std::fs::create_dir_all(root.join(".agents/skills/quadratic")).unwrap();
-            std::os::unix::fs::symlink("../../../docs", root.join(QUADRATIC_SKILL_PATH)).unwrap();
-        },
-        |root| {
-            std::fs::create_dir_all(root.join(".agents/skills/quadratic")).unwrap();
-            std::os::unix::fs::symlink("gone.md", root.join(QUADRATIC_SKILL_PATH)).unwrap();
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let repository = Repository::new();
-        let root = &repository.root;
-        make(root);
-
-        let answer = home
-            .quadratique(root)
-            .args(["init", "--key", &format!("DIR{index}")])
-            .run()
-            .ok();
-
-        let word = answer["files"][QUADRATIC_SKILL_PATH]
-            .as_str()
-            .unwrap_or_default();
-        assert!(word.ends_with(": kept"), "{index}: {answer}");
-        assert!(
-            answer["warnings"][0].as_str().is_some_and(
-                |warning| warning.starts_with(&format!("{QUADRATIC_SKILL_PATH} was kept"))
-            ),
-            "{index}: {answer}"
-        );
-        assert!(std::fs::symlink_metadata(root.join(QUADRATIC_SKILL_PATH)).is_ok());
-    }
 }
 
 #[test]

@@ -258,7 +258,7 @@ fn located(home: &Home, mut value: Value) -> Value {
 }
 
 /// One answer for each state of the record's table (§2), from the same observation that `ensure`, `stop` and
-/// `serve --take-over` act on. Only a server of a build before the socket is asked over TCP.
+/// `serve --take-over` act on.
 #[cfg(unix)]
 async fn status(home: &Home) -> Result<Value, background::LifeError> {
     use background::Observed;
@@ -269,16 +269,6 @@ async fn status(home: &Home) -> Result<Value, background::LifeError> {
         Observed::OtherDatabase(identity) => json!({
             "otherDatabase": identity.database,
             "pid": identity.pid,
-            "database": database,
-        }),
-        Observed::Older(identity) => json!({
-            "running": true,
-            "older": true,
-            "sameInterface": false,
-            "control": identity.control,
-            "pid": identity.pid,
-            "generation": identity.generation,
-            "reason": "a server of an earlier release holds this home, and this command line cannot use it: run `quadratique server stop`, which stops it; the next command starts this build's server",
             "database": database,
         }),
         Observed::Newer(identity) => json!({
@@ -315,7 +305,6 @@ async fn status(home: &Home) -> Result<Value, background::LifeError> {
             value
         }
         Observed::Free => json!({ "running": false, "database": database }),
-        Observed::Legacy => background::legacy_status(home),
     };
     Ok(located(home, value))
 }
@@ -328,7 +317,7 @@ async fn status(_home: &Home) -> Result<Value, background::LifeError> {
 
 #[cfg(unix)]
 fn answered_over_socket(home: &Home, identity: &server::Identity) -> Value {
-    let same = identity.interface.as_deref() == Some(quadratique_server::app::interface().as_str());
+    let same = background::of_this_build(identity);
     let mut value = json!({
         "running": true,
         "sameInterface": same,
@@ -570,9 +559,7 @@ async fn mcp_command(args: Vec<String>, io: &mut CliIo) -> i32 {
     };
     // AcidCat shows an agent only that a tool failed: what the agent cannot fix by calling again stops the MCP server
     // at its start, with the reason, which the harness shows.
-    if let Err(
-        error @ (background::LifeError::Unreachable { .. } | background::LifeError::Older { .. }),
-    ) = background::ensure(&home).await
+    if let Err(error @ background::LifeError::Unreachable { .. }) = background::ensure(&home).await
     {
         return report(io, Kind::Unavailable, error.to_string());
     }

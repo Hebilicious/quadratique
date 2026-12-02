@@ -48,17 +48,6 @@ impl View<'_> {
         })
     }
 
-    /// The view that an earlier import made from the old view `old` of the browser `source`.
-    pub fn saved_view_import(&self, source: &str, old: &str) -> Result<Option<String>, StoreError> {
-        let sql = format!(
-            "SELECT view FROM {} WHERE source = ? AND old = ?",
-            self.table("saved_view_imports")
-        );
-        Ok(self
-            .row(&sql, &[source.into(), old.into()])?
-            .map(|row| Cells(&row).text(0)))
-    }
-
     /// The next view id's number and the list's revision.
     fn saved_view_state(&self) -> Result<(i64, i64), StoreError> {
         let sql = format!(
@@ -110,21 +99,6 @@ impl Tx<'_> {
             self.connection,
             "UPDATE saved_view_state SET revision = revision + 1",
             &[],
-        )?;
-        Ok(())
-    }
-
-    /// Records that the old view `old` of the browser `source` became the view `view`.
-    pub fn record_saved_view_import(
-        &mut self,
-        source: &str,
-        old: &str,
-        view: &str,
-    ) -> Result<(), StoreError> {
-        execute(
-            self.connection,
-            "INSERT INTO saved_view_imports (source, old, view) VALUES (?, ?, ?)",
-            &[source.into(), old.into(), view.into()],
         )?;
         Ok(())
     }

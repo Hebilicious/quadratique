@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::shipped::{PLANNING_MD, QUADRATIC_PLANNING_MD, QUADRATIC_SKILL_MD, SKILL_MD, digest};
+use crate::shipped::{PLANNING_MD, SKILL_MD, digest};
 
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
 const PLANNING: &str = include_str!("../../../skill/quadratique/planning.md");
@@ -42,16 +42,6 @@ fn each_list_holds_exactly_the_texts_kept_as_fixtures_and_the_current_text() {
             "PLANNING_MD",
             PLANNING_MD,
             &fixtures("quadratique", "planning.md") | &current(PLANNING),
-        ),
-        (
-            "QUADRATIC_SKILL_MD",
-            QUADRATIC_SKILL_MD,
-            fixtures("quadratic", "SKILL.md"),
-        ),
-        (
-            "QUADRATIC_PLANNING_MD",
-            QUADRATIC_PLANNING_MD,
-            fixtures("quadratic", "planning.md"),
         ),
     ] {
         assert!(!expected.is_empty(), "{list}: no fixture found");

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::credentials::CREDENTIALS_FILE;
-use crate::server::{DATABASE_FILE, LOCK_FILE, Paths, RUNTIME_FILE};
+use crate::server::{DATABASE_FILE, LOCK_FILE, Paths};
 use crate::store::{StoreError, refuse_git_work_tree};
 
 pub const SOCKET_FILE: &str = "server.sock";
@@ -36,10 +36,6 @@ impl Prepared {
 
     pub fn database(&self) -> PathBuf {
         self.folder.join(DATABASE_FILE)
-    }
-
-    pub fn runtime(&self) -> PathBuf {
-        self.folder.join(RUNTIME_FILE)
     }
 
     pub fn lock(&self) -> PathBuf {

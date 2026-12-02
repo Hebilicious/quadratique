@@ -406,7 +406,6 @@ async fn a_damaged_credentials_file_stops_the_start_and_names_itself() {
         refused.to_string().contains(&text(&paths.credentials())),
         "{refused}"
     );
-    assert!(!paths.runtime.exists(), "a refused server published itself");
 }
 
 #[tokio::test(flavor = "multi_thread")]

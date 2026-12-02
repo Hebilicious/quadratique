@@ -1,6 +1,4 @@
-use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -9,101 +7,6 @@ use serde_json::json;
 use crate::support::{Home, Repository, Run, outside};
 
 const UNAVAILABLE: i32 = 4;
-/// What a server of releases 0.1 to 0.3 answered on TCP to a process of another account.
-const OWNER_ONLY: &str = "This server answers only processes of its own account.";
-
-fn of_another_account(home: &Home) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-    let address = listener.local_addr().expect("an address");
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { return };
-            let mut reader = BufReader::new(stream.try_clone().expect("a stream"));
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
-                line.clear();
-            }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 403 Forbidden\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{OWNER_ONLY}",
-                OWNER_ONLY.len()
-            );
-        }
-    });
-    let database = home
-        .path()
-        .canonicalize()
-        .expect("a real path")
-        .join("workspace.db");
-    let runtime = json!({
-        "pid": std::process::id(),
-        "address": address.to_string(),
-        "url": format!("http://{address}/cli"),
-        "database": database,
-    });
-    std::fs::write(home.runtime_path(), runtime.to_string()).expect("the runtime file");
-}
-
-fn hold_the_home(home: &Home) -> File {
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.path().join("server.lock"))
-        .expect("the home's lock file");
-    lock.lock().expect("a server of the home holds its lock");
-    lock
-}
-
-/// A server from before the socket whose TCP listener answers only its own account: the command line asks TCP
-/// nothing, and refuses as for any server of release 0.1 that it cannot prove (record 0004, §3).
-#[test]
-fn a_command_that_meets_a_server_from_before_the_socket_says_so_and_starts_nothing() {
-    let home = Home::new();
-    let elsewhere = outside();
-    of_another_account(&home);
-    let _server_of_the_home = hold_the_home(&home);
-
-    let refused = home
-        .quadratique(elsewhere.path())
-        .args(["issue", "list"])
-        .run();
-
-    assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
-    let message = message_of(&refused);
-    assert!(
-        message.contains("from before the socket (release 0.1)")
-            && message.contains("Nothing was started.")
-            && message.contains("stop that unit"),
-        "{message}"
-    );
-    assert!(
-        !home.path().join("start.lock").exists(),
-        "the command took the start lock"
-    );
-    assert!(
-        !home.path().join("server.log").exists(),
-        "the command spawned a server"
-    );
-    assert!(home.servers().is_empty());
-
-    let status = home
-        .quadratique(elsewhere.path())
-        .args(["server", "status"])
-        .run()
-        .ok();
-    assert_eq!(status["legacy"], true, "{status}");
-    assert_eq!(status["provenStop"], false, "{status}");
-    assert!(status["reason"].is_string(), "{status}");
-
-    let stop = home
-        .quadratique(elsewhere.path())
-        .args(["server", "stop"])
-        .run();
-    assert_eq!(stop.code, UNAVAILABLE, "{stop:?}");
-    assert!(stop.stderr.contains("Nothing was stopped."), "{stop:?}");
-    assert!(!stop.stderr.contains("MCP"), "{stop:?}");
-}
 
 fn guidance(tool: &str) -> String {
     format!(
@@ -260,23 +163,6 @@ fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_comman
     assert!(plain(&ui), "a person runs `ui`: {ui}");
 }
 
-#[test]
-fn a_stale_runtime_file_that_names_a_server_of_another_account_does_not_stop_a_start() {
-    let home = Home::new();
-    let elsewhere = outside();
-    of_another_account(&home);
-
-    let projects = home
-        .quadratique(elsewhere.path())
-        .args(["project", "list"])
-        .run()
-        .ok();
-
-    assert_eq!(projects, json!({ "items": [] }));
-    let pid = home.served_pid().expect("the new server answers");
-    assert_eq!(home.servers(), vec![pid]);
-}
-
 /// The home and the files in it stay read-only for this test's process, as on a read-only file system, until the
 /// guard is dropped.
 #[test]
@@ -332,43 +218,6 @@ fn entries(home: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-/// A read-only home held by a server from before the socket that this command line cannot prove: status says what
-/// holds it, and a command and a stop refuse as for that server before they reserve anything. Nothing in the home
-/// changes.
-#[test]
-fn a_caller_that_cannot_write_a_home_held_by_a_server_from_before_the_socket_changes_nothing() {
-    let home = Home::new();
-    let elsewhere = outside();
-    of_another_account(&home);
-    let _server_of_the_home = hold_the_home(&home);
-    let before = entries(home.path());
-    let _read_only = ReadOnly::make(home.path());
-    let run = |args: &[&str]| home.quadratique(elsewhere.path()).args(args).run();
-
-    let status = run(&["server", "status"]).ok();
-    let listed = run(&["issue", "list"]);
-    let stopped = run(&["server", "stop"]);
-
-    assert_eq!(status["legacy"], true, "{status}");
-    assert_eq!(listed.code, UNAVAILABLE, "{listed:?}");
-    assert!(
-        listed
-            .stderr
-            .contains("from before the socket (release 0.1)")
-            && listed.stderr.contains("Nothing was started"),
-        "{listed:?}"
-    );
-    assert_eq!(stopped.code, UNAVAILABLE, "{stopped:?}");
-    assert!(
-        stopped
-            .stderr
-            .contains("from before the socket (release 0.1)")
-            && stopped.stderr.contains("Nothing was stopped"),
-        "{stopped:?}"
-    );
-    assert_eq!(entries(home.path()), before);
 }
 
 #[test]

@@ -569,7 +569,6 @@ fn check_and_skills_change_nothing_and_start_no_server() {
     installed.still_runs();
     assert!(installed.home.servers().is_empty());
     assert!(!installed.store().exists());
-    assert!(!installed.home.path().join("server.json").exists());
     assert!(
         !installed.home.path().join("server.lock").exists(),
         "looking at the home created its lock file"
@@ -1105,7 +1104,7 @@ impl FakeServer {
             "schema": 1,
             "generation": GENERATION,
             "control": 2,
-            "controls": [1, 2],
+            "controls": [2],
             "executable": { "path": installed.binary, "device": meta.dev(), "inode": meta.ino() },
             "started": "on-demand",
         })
@@ -1261,79 +1260,6 @@ fn check_and_the_reports_create_no_data_folder_and_no_install_lock() {
         !installed.binary.with_file_name(LOCK).exists(),
         "a read-only form made the install lock"
     );
-}
-
-/// A server from before the socket (release 0.1): the home's lock held by a process, no socket,
-/// and a runtime file without a control version that names a TCP address. The upgrade, its
-/// report and `init --dry-run` find it through the state table, connect to no TCP address, and
-/// the upgrade stops nothing and says what to stop.
-#[test]
-fn a_server_from_before_the_socket_is_found_without_tcp_and_the_upgrade_says_what_to_stop() {
-    let releases = Releases::start();
-    let installed = Installed::file();
-    let repository = Repository::new();
-    releases.publish(LATEST, assets(LATEST, &new_binary(LATEST)));
-    let lock = installed.home.path().join("server.lock");
-    let mut old_server = std::process::Command::new("sh")
-        .arg("-c")
-        .arg("exec 9>>\"$0\"; flock -x 9; echo ready; read -r _")
-        .arg(&lock)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = String::new();
-    BufReader::new(old_server.stdout.take().unwrap())
-        .read_line(&mut said)
-        .unwrap();
-    assert_eq!(said.trim(), "ready");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let address = listener.local_addr().unwrap();
-    std::fs::write(
-        installed.home.runtime_path(),
-        json!({
-            "pid": old_server.id(),
-            "address": address.to_string(),
-            "url": format!("http://{address}/cli"),
-            "database": installed.home.path().canonicalize().unwrap().join("workspace.db"),
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let report = installed.upgrade(&releases, &["--skills"]).ok();
-    let dry_run = installed
-        .home
-        .quadratique_at(&installed.binary, &repository.root)
-        .args(["init", "--dry-run"])
-        .run();
-    let answer = installed.upgrade(&releases, &[]).ok();
-
-    assert_eq!(
-        report["skills"],
-        json!({ "current": [], "older": [] }),
-        "{report}"
-    );
-    assert!(dry_run.stdout.contains("before the socket"), "{dry_run:?}");
-    assert_eq!(answer["to"], LATEST, "{answer}");
-    let warning = answer["warnings"][0].as_str().unwrap_or_default();
-    assert!(
-        warning.contains("release 0.1")
-            && warning.contains("The upgrade stopped nothing")
-            && warning.contains("stop that unit"),
-        "{answer}"
-    );
-    assert!(
-        old_server.try_wait().unwrap().is_none(),
-        "the old server was stopped"
-    );
-    assert!(
-        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
-        "a command connected to the old server's TCP address"
-    );
-    let _ = old_server.kill();
-    let _ = old_server.wait();
 }
 
 fn write(root: &Path, path: &str, text: &str) {

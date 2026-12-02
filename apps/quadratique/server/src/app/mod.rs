@@ -204,7 +204,6 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(views::save())
         .capability(views::rename())
         .capability(views::delete())
-        .capability(views::import())
         .event(changed::event())
         .event(views::event())
         .build()

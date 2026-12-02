@@ -121,31 +121,7 @@ async function startApp(
       },
     }),
   );
-  /** Where the browser kept saved views before the server kept them; read to import them, then removed. */
-  const LEGACY_SAVED_VIEWS = "quadratique.saved-views";
-  const savedViews = createActor(
-    savedViewsMachine({
-      ...quadratique.views,
-      legacy: {
-        read: () => {
-          try {
-            return localStorage.getItem(LEGACY_SAVED_VIEWS);
-          } catch {
-            return null;
-          }
-        },
-        write: (value) => {
-          localStorage.setItem(LEGACY_SAVED_VIEWS, value);
-        },
-        removeIf: (value) => {
-          if (localStorage.getItem(LEGACY_SAVED_VIEWS) === value) {
-            localStorage.removeItem(LEGACY_SAVED_VIEWS);
-          }
-        },
-      },
-      newSource: () => crypto.randomUUID(),
-    }),
-  );
+  const savedViews = createActor(savedViewsMachine(quadratique.views));
 
   board.start();
   commands.start();

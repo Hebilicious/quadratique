@@ -54,8 +54,7 @@ needed: you can delete it.
 
 A copy replaces the file whole. A server that runs the earlier copy keeps running it until it stops,
 and `install.sh` says so when it finds one. The next command says that a server of another build
-(of release 0.2 or 0.3: of an earlier release) holds the data folder, and to run
-`quadratique server stop`; after it, the next command starts the new build.
+holds the data folder, and to run `quadratique server stop`; after it, the next command starts the new build.
 
 Open the web app:
 
@@ -199,9 +198,6 @@ From this release on, when the unit's server stops cleanly (`quadratique server 
 upgrade), the unit stays inactive but enabled: its `Restart=on-failure` does not restart a server
 that exits with status 0. It starts again at your next login, and any command starts a server
 meanwhile. That is harmless.
-
-If you skipped releases and a server of release 0.1 still runs, or your kernel has no pidfds, the
-command line cannot stop that server itself: "A server of release 0.1" says how to stop it by hand.
 
 ### Let a browser in
 
@@ -356,16 +352,9 @@ writing a new file beside it and renaming it over the old one, so another hard l
 file keeps its bytes. It checks the file again just before the write: a file that changed since
 `init` read it, or one that appeared where there was none, is kept with a warning.
 
-A repository set up by Quadratic, the earlier name, moves to Quadratique: the skill is written to
-`.agents/skills/quadratique/`, the files of `.agents/skills/quadratic/` that hold a text Quadratic
-wrote there are removed, and Quadratic's line in `AGENTS.md` becomes Quadratique's. The `commit`
-field records these changes, also on a later run, as long as git's index still holds Quadratic's
-text at the removed path (the answer then says `removed earlier: the commit records it`).
-
 In `AGENTS.md`, the Quadratique line is a line that is exactly the instruction from its first
 character, followed by nothing but spaces or tabs, outside any fenced code block. A quotation, an
-indented line and an example inside a fence are left as they are. The first standalone Quadratic
-line becomes the Quadratique line, unless that is already there; other Quadratic lines are removed.
+indented line and an example inside a fence are left as they are.
 Every other byte of the file stays as it is, line endings and a missing final newline included. A
 file without the line gets it at its end, in the file's own line ending.
 
@@ -388,13 +377,6 @@ wrapped in JSON, so that you or an agent can compare it with the kept file and m
 `--print planning.md` gives the other skill file and `--print AGENTS.md` the line. `--print` needs
 no repository and no server and writes nothing, so it works in a sandbox that cannot reach the
 server. Any other name is refused with the list of names it knows.
-
-`init` removes a file of `.agents/skills/quadratic/` only when it is a regular file, reached
-through no link, that holds exactly a text Quadratic wrote there before the rename. It follows no
-link there: a link, a directory, a changed file (a copy of a later Quadratique text included) and
-any other file are kept, each with a warning, and the folder is kept when it is not empty. For a
-changed file, the warning says where the merged text goes: `.agents/skills/quadratique/`, which
-Quadratique reads.
 
 ## Who can talk to the server
 
@@ -441,69 +423,13 @@ A missing data folder, and any missing folder above it, is made with mode `0700`
 The server also listens on the Unix socket `server.sock` in the data folder, with mode `0600`.
 `server status` asks it there first, and reports one state: `running`, `starting` (a server holds
 the folder and does not answer yet), `stalled`, `malformed`, `otherDatabase`, `newer` (upgrade this
-command line), `older` (a server of release 0.2 or 0.3: run `quadratique server stop`), `reachable: false` with the reason, or `legacy: true` for a server from before the
-socket (release 0.1), which only TCP reaches. `server stop` and `serve --take-over` ask the server on
+command line), or `reachable: false` with the reason. `server stop` and `serve --take-over` ask the server on
 the socket to stop, and never signal it. Every other command, `quadratique mcp`, `init` and
 `upgrade --skills` call the server on the socket too, and never over TCP: the command finds the
 server there first, as `server status` does, and only then sends its call through the same socket.
 So file permissions decide who can use the server from the command line: the socket's mode `0600`
-in a folder of mode `0700`. No server writes `server.json` any more, and no route of the command
-line answers on TCP: a tool that called `/cli` over TCP calls the socket instead
+in a folder of mode `0700`. No route of the command line answers on TCP: a tool that called `/cli` over TCP calls the socket instead
 (`curl --unix-socket <data folder>/server.sock http://quadratique.invalid/cli/...`).
-
-### A server of release 0.1
-
-A server of release 0.1, or of any build before the socket, holds the data folder's lock, has no
-socket, and leaves a `server.json` without a `control` field. No command that needs the server uses
-it: each one fails with "Nothing was started." and says what to run. `upgrade --skills` reads the
-store file instead, `init --dry-run` says that it asks no server, and `upgrade` stops nothing and
-says what to stop (see "Upgrade"). `server status` answers `legacy: true`, the pid that
-`server.json` names, `provenStop`, the `reason`, and in `stop` what to run. `provenStop` is the
-evidence about the process; a stop still has to reserve `start.lock`, and checks the evidence again
-under it.
-
-The proof exists so that no process that is not this data folder's old server is ever signalled by
-mistake: a stale `server.json`, a reused process number, a wrong path, another program. A process of
-your own account that deliberately imitates the old server is out of scope: it already has your
-files. Anything can answer on a TCP port, and a pid alone proves nothing, so `server stop` and
-`serve --take-over` signal that server only with this proof, on Linux:
-
-1. They open a pidfd on the pid that `server.json` names.
-2. `/proc` numbers processes as the command's own PID namespace does: `/proc/self` is the command's
-   own pid, and the pidfd's `Pid:` in `/proc/self/fdinfo` is the pid it was opened by.
-3. The process runs the installed binary, `${XDG_BIN_HOME:-$HOME/.local/bin}/quadratique`, where
-   `install.sh` of release 0.1 put it. It counts only as a regular file of your account, reached
-   without a link, in a folder that `upgrade`'s folder rule accepts, and never as the command line's
-   own file (`/proc/self/exe`).
-4. One of its descriptors of the folder's `server.lock` holds the exclusive `flock`, as
-   `/proc/<pid>/fdinfo/<fd>` lists it (Linux 4.13 and later; where the kernel lists no locks, there
-   is no proof). A descriptor of the same file that holds no lock does not count.
-5. The process is still alive after these reads, so no other process can have had its number.
-
-They look at this before they reserve `start.lock`, so a refusal leaves nothing behind. Under
-`start.lock`, right before the signal, the folder must still show this row, `server.json` must still
-name that process, and the process must still run that file and hold that lock. A stop that first
-found a server on the socket stops only that generation. Then they send SIGTERM through the pidfd and
-wait up to 30 seconds for the folder to be free. A verified server could still `exec` another program
-between the last check and the signal: release 0.1's server never does, and only your own account
-could make it.
-
-Without the proof (another binary, a binary that was replaced since it started, a link, no lock, a
-`/proc` of another namespace, another system) they signal nothing, and the message says what to run:
-
-```text
-Stop it yourself, then run the command again: if the user unit `quadratique.service` of an earlier install runs it, stop that unit, as the README section "A unit that an earlier install wrote" says; if it runs in a terminal, press Ctrl-C there; otherwise check pid <pid>, which nothing has verified, with `ps -p <pid> -o args`, and only if it shows this data folder's Quadratique server, end it with `kill <pid>`.
-```
-
-The process commands appear only for a valid pid other than the command's own; `kill 0` would
-signal your own process group. A server whose binary was replaced since it started (by `install.sh`,
-mise or a copy) runs a file that no longer has a name, so it gets these instructions. That is never
-a file that `quadratique upgrade` replaced: an upgrade replaces the binary it runs from, and release
-0.1 has no `upgrade`, so a record of the files it replaced would prove nothing about a server of
-release 0.1, and none is kept for it.
-
-Release 0.1 was published for Linux only, but its code refuses no system. On macOS the command line
-reads no `/proc`, so it always gives these instructions.
 
 A server that answers `POST /server/stop` with a status other than `202` or `409` is not stopped:
 `server stop` names the status and says how to end that server yourself (Ctrl-C in its terminal,
@@ -520,18 +446,15 @@ previous answer, or the server closes the connection. An answer has no limit onc
 arrived, because a call may wait and `watch` keeps its stream open. The web app's TCP listener has the same
 limit. Each server start has a
 **generation**, 32 hexadecimal digits that are new at each start. The protocol has a version,
-`control`, apart from the interface of the commands. A server keeps answering every control version
-it ever served, and lists them in `controls`. Two fields keep their meaning in every version:
-`generation` and `database`. A command line checks them before it looks at the control versions, so
-it stops a newer server only in its own folder and only by its generation. This is version 2, and the
-server still answers version 1, which releases 0.2 and 0.3 speak: their command lines take this
-server as newer, say to upgrade the command line, and still stop it. Version 2 means that the command
-line's routes are on the socket and nowhere else; a server of version 1 also served them on TCP, so
-this command line names it a server of an earlier release, uses none of it, and stops it when asked:
+`control`, apart from the interface of the commands. A server lists the control versions it answers
+in `controls`. Two fields keep their meaning in every version: `generation` and `database`. A
+command line checks them before it looks at the control versions, so it stops a newer server only in
+its own folder and only by its generation. This is version 2: the command line's routes are on the
+socket and nowhere else.
 
 | Request | Answer |
 | --- | --- |
-| `GET /server` | `200` and the identity: `pid`, `database`, `interface`, `schema`, `generation`, `control`, `controls`, `executable` (`path`, `device`, `inode`), `started` (`on-demand` or `serve`), `web` (`http://127.0.0.1:<port>/`, while the web app listens) and `addressKept` with it. A server of version 1 also gives `url`, its command line's routes on TCP. |
+| `GET /server` | `200` and the identity: `pid`, `database`, `interface`, `schema`, `generation`, `control`, `controls`, `executable` (`path`, `device`, `inode`), `started` (`on-demand` or `serve`), `web` (`http://127.0.0.1:<port>/`, while the web app listens) and `addressKept` with it. |
 | `POST /server/stop` with `{"generation": "<generation>"}` | `202 {"generation": …}` if it names this server's generation: the server has closed its listeners, and starts to shut down once this answer is sent. Open connections get up to 2 seconds, then the server closes its store and frees the folder. `409 {"generation": <the serving one>}` for any other generation: nothing stops. `400` for a body that is not that JSON. |
 
 ```sh
@@ -749,9 +672,9 @@ app can import findings; the MCP server of agents does not offer it.
 quadratique upgrade
 ```
 
-Upgrade every copy of `quadratique` on the machine: a command line of release 0.2 or 0.3 cannot use
-this release's server, and says to upgrade the command line; this release's command line cannot use
-a server of release 0.2 or 0.3, and says to run `quadratique server stop`.
+Upgrade every copy of `quadratique` on the machine: a command line of an earlier release cannot use
+this release's server, and says to upgrade the command line; this release's command line takes a
+server of an earlier release as one of another build, and says to run `quadratique server stop`.
 
 `upgrade` asks the GitHub API for the latest release and compares it with the running binary.
 When the release is newer, it:
@@ -789,11 +712,6 @@ never over TCP, and it signals no process:
    reboot") is stopped the same way. If it was started with `quadratique serve`, restart the
    supervisor's job; a unit that an earlier install wrote runs `serve --take-over` and starts again
    at your next login, while the next command starts the new build meanwhile.
-5. A server from before the socket (release 0.1) is never stopped by `upgrade`. The answer says
-   what serves and what stops it: `quadratique server stop` when that command has its proof (see
-   "A server of release 0.1"), otherwise the steps to stop it yourself. A file that `upgrade` replaced never counts as
-   that proof: the upgrade replaces the binary it runs from, and release 0.1 has no `upgrade`, so
-   no server of release 0.1 runs a file that an upgrade replaced.
 
 Its answer says the version it left (`from`), the one it reached (`to`), and in `server` what it
 did, or in `warnings` what you must do. Run again, it answers `"upToDate": true` and changes
@@ -866,8 +784,7 @@ written, in `history query` and in its web app. Update each repository's skill w
 
 `upgrade` writes into no repository, because a repository may take changes only through a branch
 and a pull request. Its answer has a `skills` report, which the new binary makes. It starts no
-server: when one answers on the home's socket, the server lists the projects; otherwise (no
-server, or one from before the socket), when a store
+server: when one answers on the home's socket, the server lists the projects; otherwise, when a store
 exists, the command reads it once, read-only, and the store engine may leave its lock file
 (`.workspace.db-lock`) beside it, which the engine creates for any reader. Then it reads the main
 checkout of each project's repository, as `quadratique init --dry-run` does. It lists

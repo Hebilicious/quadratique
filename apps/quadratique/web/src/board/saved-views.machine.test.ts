@@ -1,21 +1,17 @@
 import { describe, expect, test } from "vitest";
 import { createActor, waitFor } from "xstate";
 
-import { batches, IMPORT_LIMITS, planLegacy, type OldView } from "./legacy-views.ts";
 import {
   refusalOf,
   savedViewOf,
   savedViewsMachine,
   viewsReady,
   writeState,
-  type Imported,
   type NewView,
   type Snapshot,
   type StoredView,
 } from "./saved-views.machine.ts";
 import { ALL, NO_FILTER, projectScope } from "./view.ts";
-
-const MOST_VIEWS = 100;
 
 class Refusal extends Error {
   constructor(readonly failure: { readonly _tag: string }) {
@@ -40,14 +36,13 @@ function deferred<T>(): Deferred<T> {
 }
 
 /**
- * A server with the catalog's rules: a revision that grows with each change, create or replace by intent, receipts per
- * imported old view, at most 100 views. Tests can hold a list answer or a write answer, refuse calls, and see each call.
+ * A server with the catalog's rules: a revision that grows with each change, and create or replace by intent. Tests can
+ * hold a list answer or a write answer, refuse calls, and see each call.
  */
 function server(initial: readonly StoredView[] = []) {
   let views: StoredView[] = [...initial];
   let next = initial.length + 1;
   let revision = initial.length;
-  const receipts = new Set<string>();
   const channels = new Set<(snapshot: Snapshot) => void>();
   const calls: string[] = [];
   const control = {
@@ -57,8 +52,6 @@ function server(initial: readonly StoredView[] = []) {
     failLists: 0,
     holdWrites: false,
     heldWrites: [] as Deferred<void>[],
-    firstHeld: deferred<void>(),
-    failImportsAfter: Number.POSITIVE_INFINITY,
   };
   const sameName = (left: string, right: string) =>
     left.trim().toLowerCase() === right.trim().toLowerCase();
@@ -92,7 +85,6 @@ function server(initial: readonly StoredView[] = []) {
     if (control.holdWrites) {
       const held = deferred<void>();
       control.heldWrites.push(held);
-      control.firstHeld.resolve();
       await held.promise;
     }
     if (answer === undefined) {
@@ -109,8 +101,7 @@ function server(initial: readonly StoredView[] = []) {
     get channels() {
       return channels.size;
     },
-    page(storage: { value: string | null } = { value: null }) {
-      let sources = 0;
+    page() {
       const machine = savedViewsMachine({
         list: async () => {
           calls.push("list");
@@ -160,30 +151,6 @@ function server(initial: readonly StoredView[] = []) {
             views = views.filter((each) => each.id !== id);
             return current();
           }),
-        import: (source, imported) => {
-          if (control.failImportsAfter <= 0) {
-            calls.push("import");
-            return Promise.reject(new Error("the server did not answer"));
-          }
-          control.failImportsAfter -= 1;
-          return write("import", (): Imported => {
-            const full: string[] = [];
-            for (const old of imported) {
-              const receipt = `${source}/${old.old}`;
-              if (receipts.has(receipt)) {
-                continue;
-              }
-              if (views.length >= MOST_VIEWS) {
-                full.push(old.old);
-                continue;
-              }
-              receipts.add(receipt);
-              const { old: _, ...view } = old;
-              add(view);
-            }
-            return { ...current(), full };
-          });
-        },
         changes: async (signal) => {
           await Promise.resolve();
           if (control.refuses) {
@@ -213,21 +180,6 @@ function server(initial: readonly StoredView[] = []) {
             }
           })();
         },
-        legacy: {
-          read: () => storage.value,
-          write: (value) => {
-            storage.value = value;
-          },
-          removeIf: (value) => {
-            if (storage.value === value) {
-              storage.value = null;
-            }
-          },
-        },
-        newSource: () => {
-          sources += 1;
-          return `source-${String(sources)}`;
-        },
       }).provide({ delays: { retry: 0 } });
       const actor = createActor(machine);
       actor.start();
@@ -242,8 +194,6 @@ const live = (page: Page) => waitFor(page, (snapshot) => viewsReady(snapshot));
 const names = (page: Page) => page.getSnapshot().context.views.map((view) => view.name);
 const settled = (page: Page, form: string) =>
   waitFor(page, (snapshot) => writeState(snapshot, form) !== "pending");
-const legacy = (views: readonly object[], extra: object = {}) =>
-  JSON.stringify({ version: 1, ...extra, views });
 
 const ready = { ...NO_FILTER, labels: ["web"], ready: true };
 
@@ -394,110 +344,6 @@ describe("saved views", () => {
     expect(shared.views).toEqual([{ id: "v1", name: "Mine", filter: "label=web&ready=true" }]);
   });
 
-  describe("the views this browser kept before the server kept them", () => {
-    test("are imported once with an id of this browser's views, and then removed from the browser", async () => {
-      const shared = server([{ id: "v1", name: "Mine", filter: "ready=false" }]);
-      const storage = {
-        value: legacy([
-          { id: "v1", name: "Mine", filter: "ready=true" },
-          { id: "v2", name: "Mine (imported)", filter: "ready=true" },
-        ]),
-      };
-      const page = shared.page(storage);
-      await live(page);
-      // Two different old views stay two views; the server's names for them are tested with the server.
-      expect(page.getSnapshot().context.views).toHaveLength(3);
-      expect(shared.calls.filter((call) => call === "import")).toHaveLength(1);
-      expect(storage.value).toBeNull();
-    });
-
-    test("that stop half-way go on at the next page without making a view twice", async () => {
-      const shared = server();
-      const old = Array.from({ length: 90 }, (_, index) => ({
-        id: `v${String(index + 1)}`,
-        name: `View ${String(index + 1)}`,
-        filter: `text=${"x".repeat(IMPORT_LIMITS.filter - 5)}`,
-      }));
-      const storage: { value: string | null } = { value: legacy(old) };
-      shared.control.failImportsAfter = 1;
-      const first = shared.page(storage);
-      await live(first);
-      const halfWay = shared.views.length;
-      expect([first.getSnapshot().context.report.interrupted, halfWay > 0, halfWay < 90]).toEqual([
-        true,
-        true,
-        true,
-      ]);
-      expect(storage.value).not.toBeNull();
-      first.stop();
-
-      shared.control.failImportsAfter = Number.POSITIVE_INFINITY;
-      const second = shared.page(storage);
-      await live(second);
-      expect([shared.views.length, new Set(shared.views.map((view) => view.name)).size]).toEqual([
-        90, 90,
-      ]);
-      expect(storage.value).toBeNull();
-    });
-
-    test("over the most views stay in the browser, said and not lost", async () => {
-      const shared = server();
-      const old = Array.from({ length: 120 }, (_, index) => ({
-        id: `v${String(index + 1)}`,
-        name: `View ${String(index + 1)}`,
-        filter: "",
-      }));
-      const storage: { value: string | null } = { value: legacy(old) };
-      const page = shared.page(storage);
-      await live(page);
-      const { report } = page.getSnapshot().context;
-      expect([shared.views.length, report.kept.length, report.kept[0]?.name]).toEqual([
-        100,
-        20,
-        "View 101",
-      ]);
-      expect(shared.calls.filter((call) => call === "import")).toHaveLength(2);
-      expect(storage.value).not.toBeNull();
-    });
-
-    test("a name over the longest name is saved cut on a character boundary, and the page says so", async () => {
-      const shared = server();
-      const long = "😀".repeat(120);
-      const page = shared.page({ value: legacy([{ id: "v1", name: long, filter: "" }]) });
-      await live(page);
-      const [view] = shared.views;
-      expect([...(view?.name ?? "")]).toHaveLength(IMPORT_LIMITS.name);
-      expect(page.getSnapshot().context.report.shortened).toEqual([{ from: long, to: view?.name }]);
-    });
-
-    test("a value of a shape this page does not know stays, and nothing is sent", async () => {
-      const shared = server();
-      const unknown = JSON.stringify({ version: 2, views: [{ id: "v1", name: "Later" }] });
-      const storage = { value: unknown };
-      const page = shared.page(storage);
-      await live(page);
-      expect([storage.value, shared.calls.includes("import")]).toEqual([unknown, false]);
-    });
-
-    test("a value another tab changed while the import ran is not removed", async () => {
-      const shared = server();
-      const storage: { value: string | null } = {
-        value: legacy([{ id: "v1", name: "Mine", filter: "" }]),
-      };
-      shared.control.holdWrites = true;
-      const page = shared.page(storage);
-      await shared.control.firstHeld.promise;
-      const newer = legacy([{ id: "v9", name: "Newer", filter: "" }]);
-      storage.value = newer;
-      shared.control.holdWrites = false;
-      for (const held of shared.control.heldWrites) {
-        held.resolve();
-      }
-      await live(page);
-      expect(storage.value).toBe(newer);
-    });
-  });
-
   test("on the filters of a saved view in another order, the page finds that view", () => {
     const views = [
       {
@@ -566,44 +412,5 @@ describe("saved views", () => {
       page.send({ type: "forget", form: "rename" });
       expect(writeState(page.getSnapshot(), "rename")).toBe("idle");
     });
-  });
-});
-
-describe("the plan of an import", () => {
-  test("calls hold at most the catalog's number of views and stay far under the request limit", () => {
-    const small: OldView[] = Array.from({ length: 250 }, (_, index) => ({
-      old: `v${String(index)}`,
-      name: "n",
-      filter: "",
-    }));
-    expect(batches(small).map((batch) => batch.length)).toEqual([100, 100, 50]);
-    const large: OldView[] = Array.from({ length: 100 }, (_, index) => ({
-      old: `v${String(index)}`,
-      name: "😀".repeat(IMPORT_LIMITS.name),
-      filter: "x".repeat(IMPORT_LIMITS.filter),
-    }));
-    const sizes = batches(large).map(
-      (batch) =>
-        new TextEncoder().encode(JSON.stringify({ source: "s".repeat(64), views: batch })).length,
-    );
-    expect(sizes.length).toBeGreaterThan(1);
-    expect(sizes.every((size) => size < 1024 * 1024)).toBe(true);
-  });
-
-  test("a row the server would refuse stays in the browser with its reason, and the others go", () => {
-    const plan = planLegacy(
-      legacy([
-        { id: "v1", name: "Fine", filter: "" },
-        { id: "v2", name: "Lower", project: "dem", filter: "" },
-        { id: "v3", name: "Long", filter: "x".repeat(IMPORT_LIMITS.filter + 1) },
-        { id: "v4", name: "   ", filter: "" },
-        { id: "v1", name: "Twice", filter: "" },
-      ]),
-    );
-    expect(
-      plan.kind === "import"
-        ? [plan.rows.map((row) => row.name), plan.kept.map((kept) => kept.name)]
-        : plan,
-    ).toEqual([["Fine"], ["Lower", "Long", "v4", "Twice"]]);
   });
 });

@@ -11,18 +11,15 @@ use quadratique_server::app::interface;
 use quadratique_server::home::{self, Prepared};
 #[cfg(unix)]
 use quadratique_server::server::Unanswered;
+use quadratique_server::server::{CONTROL, Paths, START_LIMIT};
 #[cfg(unix)]
 use quadratique_server::server::{
-    CONTROL, Identity, PROBE_LIMIT, StopAnswer, identity_over_socket_within, stop_over_socket,
+    Identity, PROBE_LIMIT, StopAnswer, identity_over_socket_within, stop_over_socket,
 };
-use quadratique_server::server::{Paths, RuntimeFile, START_LIMIT};
 use quadratique_server::store::canonical_folder;
 
 use crate::process::detach;
 use crate::route::McpTool;
-
-#[cfg(unix)]
-mod legacy;
 
 pub const STOP_LIMIT: Duration = Duration::from_secs(30);
 /// Set in the environment of a server that a command starts, so that its identity says it was started on demand.
@@ -45,7 +42,6 @@ pub enum LifeError {
         tail: String,
     },
     NoAnswer {
-        pid: Option<u32>,
         log: PathBuf,
     },
     OtherInterface {
@@ -70,7 +66,6 @@ pub enum LifeError {
     Stalled {
         socket: PathBuf,
         log: PathBuf,
-        pid: Option<u32>,
         attempt: Attempt,
     },
     Malformed {
@@ -87,13 +82,6 @@ pub enum LifeError {
         control: u32,
         attempt: Attempt,
     },
-    /// A server of an earlier release (control version 1, releases 0.2 and 0.3) holds the home: it serves the commands
-    /// on TCP only, which this command line never uses.
-    Older {
-        pid: u32,
-        control: u32,
-        attempt: Attempt,
-    },
     /// The server answered `409`: it is not the generation this command asked to stop.
     OtherGeneration {
         asked: String,
@@ -104,14 +92,6 @@ pub enum LifeError {
     CannotStop {
         status: String,
         pid: u32,
-    },
-    /// A server from before the socket (release 0.1) holds the home. `unproven` says why this command line will not
-    /// signal it; without it, `server stop` stops it.
-    Legacy {
-        home: PathBuf,
-        pid: Option<u32>,
-        unproven: Option<String>,
-        attempt: Attempt,
     },
     /// The whole stop request was sent and its answer was lost: the server may or may not be stopping.
     StopUnconfirmed {
@@ -131,6 +111,8 @@ pub enum Hang {
 pub enum TheirInterface {
     Named(String),
     FromABuildBeforeInterfaces,
+    /// The same interface, from a server that does not answer this build's control version.
+    WithoutThisControl(String),
 }
 
 impl std::fmt::Display for TheirInterface {
@@ -140,6 +122,10 @@ impl std::fmt::Display for TheirInterface {
             TheirInterface::FromABuildBeforeInterfaces => {
                 formatter.write_str("none, from a build before interfaces")
             }
+            TheirInterface::WithoutThisControl(interface) => write!(
+                formatter,
+                "{interface}, from a server that does not answer control version {CONTROL}"
+            ),
         }
     }
 }
@@ -160,14 +146,11 @@ impl std::fmt::Display for LifeError {
                 "the Quadratique server stopped as it started ({status}); its log, {}, ends with: {tail}",
                 log.display()
             ),
-            LifeError::NoAnswer { pid, log } => {
-                let process = pid.map_or_else(String::new, |pid| format!(" (pid {pid})"));
-                write!(
-                    formatter,
-                    "a Quadratique server{process} holds this home but does not answer; see {} and end that process",
-                    log.display()
-                )
-            }
+            LifeError::NoAnswer { log } => write!(
+                formatter,
+                "a Quadratique server holds this home but does not answer; see {} and end that process",
+                log.display()
+            ),
             LifeError::OtherInterface { pid, theirs } => {
                 write!(
                     formatter,
@@ -204,7 +187,6 @@ impl std::fmt::Display for LifeError {
             LifeError::Stalled {
                 socket,
                 log,
-                pid,
                 attempt,
             } => write!(
                 formatter,
@@ -213,7 +195,7 @@ impl std::fmt::Display for LifeError {
                 PROBE,
                 log.display(),
                 attempt.outcome(),
-                recovery(*pid, Some(&socket.with_file_name(quadratique_server::server::LOCK_FILE)))
+                recovery(None, Some(&socket.with_file_name(quadratique_server::server::LOCK_FILE)))
             ),
             LifeError::Malformed {
                 socket,
@@ -239,15 +221,6 @@ impl std::fmt::Display for LifeError {
             LifeError::Newer { control, attempt } => write!(
                 formatter,
                 "the server of this home speaks control version {control}, which this command line does not know. {} Upgrade this command line.",
-                attempt.outcome()
-            ),
-            LifeError::Older {
-                pid,
-                control,
-                attempt,
-            } => write!(
-                formatter,
-                "a Quadratique server of an earlier release (pid {pid}, control version {control}) holds this home, and this command line cannot use it. {} Run `quadratique server stop`, which stops it, then run the command again: it starts this build's server.",
                 attempt.outcome()
             ),
             LifeError::OtherGeneration { asked, serving } => {
@@ -283,30 +256,6 @@ impl std::fmt::Display for LifeError {
                     recovery(Some(*pid), None)
                 )
             }
-            LifeError::Legacy {
-                home,
-                pid,
-                unproven,
-                attempt,
-            } => {
-                write!(
-                    formatter,
-                    "a Quadratique server from before the socket (release 0.1) holds {} and serves only over TCP, which this command line does not use.",
-                    home.display()
-                )?;
-                match (unproven, attempt) {
-                    (None, Attempt::Start) => formatter.write_str(
-                        " Nothing was started. Run `quadratique server stop`, which stops it, then run the command again.",
-                    ),
-                    (None, Attempt::Stop) => write!(formatter, " {}", attempt.outcome()),
-                    (Some(why), attempt) => write!(
-                        formatter,
-                        " It sends no signal without proof that the process is that server, and has none: {why}. {} {}",
-                        attempt.outcome(),
-                        legacy_instructions(*pid)
-                    ),
-                }
-            }
         }
     }
 }
@@ -314,7 +263,7 @@ impl std::fmt::Display for LifeError {
 const PROBE: Duration = quadratique_server::server::PROBE_LIMIT;
 
 /// What a person does about a server that this command line will not signal: the process number comes from the
-/// server's last answer or its runtime file, and nothing has verified it.
+/// server's last answer, and nothing has verified it.
 fn recovery(pid: Option<u32>, lock: Option<&Path>) -> String {
     let check = match (usable_pid(pid), lock) {
         (Some(pid), _) => format!(
@@ -335,19 +284,6 @@ fn recovery(pid: Option<u32>, lock: Option<&Path>) -> String {
 /// caller's own process group, and a negative number a whole group.
 fn usable_pid(pid: Option<u32>) -> Option<u32> {
     pid.filter(|pid| *pid > 0 && i32::try_from(*pid).is_ok() && *pid != std::process::id())
-}
-
-/// What a person runs to stop a server from before the socket that this command line will not signal.
-fn legacy_instructions(pid: Option<u32>) -> String {
-    let process = match usable_pid(pid) {
-        Some(pid) => format!(
-            "otherwise check pid {pid}, which nothing has verified, with `ps -p {pid} -o args`, and only if it shows this data folder's Quadratique server, end it with `kill {pid}`"
-        ),
-        None => "otherwise find the process that serves this data folder and end it".to_owned(),
-    };
-    format!(
-        "Stop it yourself, then run the command again: if the user unit `quadratique.service` of an earlier install runs it, stop that unit, as the README section \"A unit that an earlier install wrote\" says; if it runs in a terminal, press Ctrl-C there; {process}."
-    )
 }
 
 impl LifeError {
@@ -451,31 +387,13 @@ impl Home {
             .open(path)
     }
 
-    /// The store's path as a server names it in its identity and its runtime file.
+    /// The store's path as a server names it in its identity.
     fn database(&self) -> PathBuf {
         let database = self.prepared.database();
         let file = database.file_name().unwrap_or_default();
         canonical_folder(self.prepared.folder())
             .map(|directory| directory.join(file))
             .unwrap_or(database)
-    }
-
-    fn runtime_file(&self) -> Option<RuntimeFile> {
-        let text = std::fs::read(self.prepared.runtime()).ok()?;
-        serde_json::from_slice(&text).ok()
-    }
-
-    /// A runtime file without a control version was written by a build before the socket. A missing, malformed or
-    /// newer runtime file is no hint.
-    #[cfg(unix)]
-    fn legacy_hint(&self) -> bool {
-        self.runtime_file()
-            .is_some_and(|runtime| runtime.control.is_none())
-    }
-
-    /// For a message only: nothing has verified it.
-    fn pid_hint(&self) -> Option<u32> {
-        self.runtime_file().map(|runtime| runtime.pid)
     }
 
     /// Asking creates nothing, so that a command that only looks (`status`, `init --dry-run`, `upgrade --skills`)
@@ -543,13 +461,11 @@ fn cannot_write(error: &std::io::Error) -> bool {
 #[cfg(unix)]
 #[derive(Debug)]
 pub enum OnSocket {
-    /// A server of this build's control version, for this home's database.
+    /// A server for this home's database that this build's control version reaches.
     Serving(Identity),
     OtherDatabase(Identity),
     /// A control version that this build does not know: a newer server.
     Newer(Identity),
-    /// An earlier control version: a server of an earlier release, which this build only stops.
-    Older(Identity),
     Malformed(String),
     Stalled,
     /// An entry that is not yet a socket of this account with mode 0600.
@@ -593,7 +509,6 @@ async fn on_socket_within(home: &Home, limit: Duration) -> OnSocket {
     match identity.control {
         None => return OnSocket::Malformed("the identity has no control version".to_owned()),
         Some(control) if control > CONTROL => return OnSocket::Newer(identity),
-        Some(control) if control < CONTROL => return OnSocket::Older(identity),
         Some(_) => {}
     }
     if identity.started.is_none() {
@@ -602,25 +517,17 @@ async fn on_socket_within(home: &Home, limit: Duration) -> OnSocket {
     OnSocket::Serving(identity)
 }
 
-/// `server status` of a server from before the socket: what serves, and what stops it.
-#[cfg(unix)]
-pub fn legacy_status(home: &Home) -> serde_json::Value {
-    legacy::status(home)
-}
-
 /// One row of the record's state table (docs/decisions/0004-…, §2): what the socket shows, and behind a socket that is
-/// absent or refuses, the home's lock and the runtime file. `status`, `ensure`, `stop` and `serve --take-over` each act
-/// on it.
+/// absent or refuses, the home's lock. `status`, `ensure`, `stop` and `serve --take-over` each act on it.
 #[cfg(unix)]
 #[derive(Debug)]
 pub enum Observed {
-    /// A server of this home's database and of this build's control version. Its interface may be another build's.
+    /// A server of this home's database whose control version is not newer than this build's. Its interface may be
+    /// another build's.
     Serving {
         identity: Identity,
     },
     Newer(Identity),
-    /// A server of an earlier release: its control version is older than this build's.
-    Older(Identity),
     OtherDatabase(Identity),
     Malformed(String),
     Stalled,
@@ -631,8 +538,6 @@ pub enum Observed {
     Starting {
         reason: Option<String>,
     },
-    /// The lock is held, no socket answers, and a runtime file of a build before the socket names a TCP address.
-    Legacy,
     /// The lock is free, and the socket is absent or refuses.
     Free,
 }
@@ -648,12 +553,11 @@ async fn observe_within(home: &Home, limit: Duration) -> Result<Observed, LifeEr
         OnSocket::Serving(identity) => Observed::Serving { identity },
         OnSocket::OtherDatabase(identity) => Observed::OtherDatabase(identity),
         OnSocket::Newer(identity) => Observed::Newer(identity),
-        OnSocket::Older(identity) => Observed::Older(identity),
         OnSocket::Malformed(why) => Observed::Malformed(why),
         OnSocket::Stalled => Observed::Stalled,
         OnSocket::Denied(reason) | OnSocket::PathError(reason) => Observed::Unreachable(reason),
-        OnSocket::NotReady(why) => behind_the_socket(home, Some(why), false),
-        OnSocket::Absent => behind_the_socket(home, None, true),
+        OnSocket::NotReady(why) => behind_the_socket(home, Some(why)),
+        OnSocket::Absent => behind_the_socket(home, None),
     })
 }
 
@@ -704,13 +608,11 @@ pub async fn observe_by(home: &Home, deadline: Deadline) -> Result<Option<Observ
     }
 }
 
-/// A build before the socket never makes one, so only a missing socket can hide a legacy server. A lock that cannot
-/// be looked at is a path the command cannot use, as a socket that cannot be reached is.
+/// A lock that cannot be looked at is a path the command cannot use, as a socket that cannot be reached is.
 #[cfg(unix)]
-fn behind_the_socket(home: &Home, reason: Option<String>, no_socket: bool) -> Observed {
+fn behind_the_socket(home: &Home, reason: Option<String>) -> Observed {
     match home.held() {
         Ok(false) => Observed::Free,
-        Ok(true) if no_socket && home.legacy_hint() => Observed::Legacy,
         Ok(true) => Observed::Starting { reason },
         Err(error) if cannot_write(&error) => match home.unusable(error, Attempt::Start) {
             LifeError::Unreachable { reason } => Observed::Unreachable(reason),
@@ -731,10 +633,22 @@ pub fn lists_this_control(identity: &Identity) -> bool {
         .is_some_and(|controls| controls.contains(&CONTROL))
 }
 
+/// A server of this build has this build's interface and answers this build's control version; any other is another
+/// build.
+#[cfg(unix)]
+pub fn of_this_build(identity: &Identity) -> bool {
+    identity.interface.as_deref() == Some(interface().as_str()) && lists_this_control(identity)
+}
+
 #[cfg(unix)]
 fn other_interface(identity: &Identity) -> Option<LifeError> {
+    if of_this_build(identity) {
+        return None;
+    }
     let theirs = match &identity.interface {
-        Some(theirs) if *theirs == interface() => return None,
+        Some(theirs) if *theirs == interface() => {
+            TheirInterface::WithoutThisControl(theirs.clone())
+        }
         Some(theirs) => TheirInterface::Named(theirs.clone()),
         None => TheirInterface::FromABuildBeforeInterfaces,
     };
@@ -752,7 +666,6 @@ fn refusal(home: &Home, observed: Observed, attempt: Attempt) -> LifeError {
         Observed::Stalled => LifeError::Stalled {
             socket,
             log: home.log(),
-            pid: home.pid_hint(),
             attempt,
         },
         Observed::Malformed(reason) => LifeError::Malformed {
@@ -769,21 +682,13 @@ fn refusal(home: &Home, observed: Observed, attempt: Attempt) -> LifeError {
             control: identity.control.unwrap_or_default(),
             attempt,
         },
-        Observed::Older(identity) => LifeError::Older {
-            pid: identity.pid,
-            control: identity.control.unwrap_or_default(),
-            attempt,
-        },
         Observed::Unreachable(reason) => match attempt {
             Attempt::Start => LifeError::Unreachable { reason },
             Attempt::Stop => LifeError::UnreachableToStop { reason },
         },
-        Observed::Serving { .. }
-        | Observed::Starting { .. }
-        | Observed::Legacy
-        | Observed::Free => LifeError::Io(std::io::Error::other(format!(
-            "{observed:?} is not a refusal"
-        ))),
+        Observed::Serving { .. } | Observed::Starting { .. } | Observed::Free => LifeError::Io(
+            std::io::Error::other(format!("{observed:?} is not a refusal")),
+        ),
     }
 }
 
@@ -826,9 +731,6 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
                     Some(refused) => Err(refused),
                     None => Ok(home.endpoint()),
                 };
-            }
-            Observed::Legacy => {
-                return Err(legacy::refusal(home, legacy::examine(home), Attempt::Start));
             }
             Observed::Free if start_lock.is_none() => {
                 let lock = home
@@ -881,16 +783,13 @@ fn not_ready_by_the_deadline(
     holds_start_lock: bool,
 ) -> LifeError {
     if child.is_none() && !holds_start_lock && !home.held().unwrap_or(true) {
-        return LifeError::NoAnswer {
-            pid: home.pid_hint(),
-            log: home.log(),
-        };
+        return LifeError::NoAnswer { log: home.log() };
     }
     LifeError::Hung {
         hang: Hang::NotReady,
         home: home.prepared.folder().to_path_buf(),
         log: home.log(),
-        pid: child.map(OwnedChild::id).or_else(|| home.pid_hint()),
+        pid: child.map(OwnedChild::id),
         attempt: Attempt::Start,
     }
 }
@@ -931,13 +830,8 @@ pub async fn reserve_start(home: &Home) -> Result<StartLockHeld, LifeError> {
 #[cfg(unix)]
 pub async fn take_over(home: &Home) -> Result<StartLockHeld, LifeError> {
     let deadline = Deadline::after(START_LIMIT);
-    let proof = match observe_by(home, deadline).await? {
-        Some(Observed::Legacy) => Some(legacy::proof_or_refusal(home, Attempt::Start)?),
-        _ => None,
-    };
     let start_lock = await_start_lock(home, deadline, Attempt::Start).await?;
-    if let Stopped::Closing { pid, .. } =
-        stop_holding(home, deadline, Attempt::Start, None, proof).await?
+    if let Stopped::Closing { pid, .. } = stop_holding(home, deadline, Attempt::Start, None).await?
     {
         return Err(LifeError::Hung {
             hang: Hang::NotStopped,
@@ -967,10 +861,7 @@ async fn await_start_lock(
     let start_lock = home
         .open_lock(&home.start_lock())
         .map_err(|error| home.unusable(error, attempt))?;
-    let expired = || LifeError::NoAnswer {
-        pid: home.pid_hint(),
-        log: home.log(),
-    };
+    let expired = || LifeError::NoAnswer { log: home.log() };
     loop {
         if deadline.left().is_none() {
             return Err(expired());
@@ -993,7 +884,7 @@ pub enum Stopped {
         pid: u32,
         generation: Option<String>,
     },
-    /// The server acknowledged the stop, or was signalled, and still holds the home at the deadline.
+    /// The server acknowledged the stop and still holds the home at the deadline.
     Closing {
         pid: Option<u32>,
         generation: Option<String>,
@@ -1004,8 +895,7 @@ pub async fn stop(home: &Home) -> Result<Stopped, LifeError> {
     stop_within(home, STOP_LIMIT).await
 }
 
-/// A home that is free, or a server that may not be stopped, is answered without `start.lock`: a server from before
-/// the socket without its proof too. Otherwise the stop takes it, then observes again, and keeps it until the server
+/// A home that is free, or a server that may not be stopped, is answered without `start.lock`. Otherwise the stop takes it, then observes again, and keeps it until the server
 /// has let go of the home. The generation it first saw is the one it stops; one that becomes ready while it waits for
 /// the lock is stopped only if the first observation saw none.
 #[cfg(unix)]
@@ -1014,26 +904,20 @@ async fn stop_within(home: &Home, limit: Duration) -> Result<Stopped, LifeError>
     let Some(first) = observe_by(home, deadline).await? else {
         return Err(not_stopped_by_the_deadline(home, Attempt::Stop));
     };
-    let mut proof = None;
     let meant = match first {
         Observed::Free => return Ok(Stopped::NotRunning),
-        Observed::Legacy => {
-            proof = Some(legacy::proof_or_refusal(home, Attempt::Stop)?);
-            None
-        }
         Observed::Starting { .. } => None,
-        Observed::Serving { identity, .. } | Observed::Older(identity) => identity.generation,
+        Observed::Serving { identity, .. } => identity.generation,
         Observed::Newer(identity) if lists_this_control(&identity) => identity.generation,
         refused => return Err(refusal(home, refused, Attempt::Stop)),
     };
     let _start_lock = await_start_lock(home, deadline, Attempt::Stop).await?;
-    stop_holding(home, deadline, Attempt::Stop, meant, proof).await
+    stop_holding(home, deadline, Attempt::Stop, meant).await
 }
 
 /// Stops generation `generation` of this home's server, and no other: `quadratique upgrade` saw it before it replaced
 /// the binary, with `start.lock` held (`held`) since before it looked. Within `deadline`. Another generation that serves
-/// now is refused (`409`, or seen before the request), a server from before the socket is never signalled, and a free
-/// home is `NotRunning`.
+/// now is refused (`409`, or seen before the request), and a free home is `NotRunning`.
 #[cfg(unix)]
 pub async fn stop_generation(
     home: &Home,
@@ -1041,14 +925,7 @@ pub async fn stop_generation(
     generation: &str,
     deadline: Deadline,
 ) -> Result<Stopped, LifeError> {
-    stop_holding(
-        home,
-        deadline,
-        Attempt::Stop,
-        Some(generation.to_owned()),
-        None,
-    )
-    .await
+    stop_holding(home, deadline, Attempt::Stop, Some(generation.to_owned())).await
 }
 
 /// Why nothing may be stopped in a row that refuses a stop, as `server stop` says it.
@@ -1068,7 +945,7 @@ fn not_stopped_by_the_deadline(home: &Home, attempt: Attempt) -> LifeError {
         hang: Hang::NotReady,
         home: home.prepared.folder().to_path_buf(),
         log: home.log(),
-        pid: home.pid_hint(),
+        pid: None,
         attempt,
     }
 }
@@ -1079,19 +956,14 @@ fn not_stopped_by_the_deadline(home: &Home, attempt: Attempt) -> LifeError {
 ///   refused, and nothing is stopped.
 /// - A take-over (`Start`) refuses a newer server even when it lists this control version, because it would replace
 ///   it with an older one.
-/// - A server from before the socket is stopped by the legacy path only with its proof (`proof`, when the caller found
-///   it before the reservation), and only while the home still shows that row; otherwise it hands back, and from then
-///   on the socket alone decides. A stop that meant a generation stops no such server.
 #[cfg(unix)]
 async fn stop_holding(
     home: &Home,
     deadline: Deadline,
     attempt: Attempt,
     meant: Option<String>,
-    mut proof: Option<legacy::Proof>,
 ) -> Result<Stopped, LifeError> {
     let mut asked: Option<Identity> = None;
-    let mut legacy_possible = true;
     loop {
         let Some(observed) = observe_by(home, deadline).await? else {
             return closing_at_the_deadline(home, asked, attempt);
@@ -1106,23 +978,8 @@ async fn stop_holding(
                     None => Stopped::NotRunning,
                 });
             }
-            Observed::Legacy if legacy_possible && asked.is_none() => {
-                if let Some(meant) = meant {
-                    return Err(LifeError::OtherGeneration {
-                        asked: meant,
-                        serving: Some("a server from before the socket".to_owned()),
-                    });
-                }
-                match legacy::stop(home, deadline, attempt, proof.take()).await? {
-                    legacy::Stop::Done(stopped) => return Ok(stopped),
-                    legacy::Stop::NotLegacy => {
-                        legacy_possible = false;
-                        None
-                    }
-                }
-            }
-            Observed::Legacy | Observed::Starting { .. } => None,
-            Observed::Serving { identity, .. } | Observed::Older(identity) => Some(identity),
+            Observed::Starting { .. } => None,
+            Observed::Serving { identity, .. } => Some(identity),
             Observed::Newer(identity)
                 if attempt == Attempt::Stop && lists_this_control(&identity) =>
             {
@@ -1336,7 +1193,6 @@ mod tests {
         assert_eq!(home.prepared().folder(), resolved);
         for file in [
             home.prepared().database(),
-            home.prepared().runtime(),
             home.prepared().lock(),
             home.start_lock(),
             home.log(),
@@ -1357,8 +1213,8 @@ mod tests {
         assert!(!other.join("quadratique").exists());
     }
 
-    /// No runtime file names the process any more: the recovery says how to find the process that holds the home's
-    /// lock, on Linux and on macOS.
+    /// Without a process number, the recovery says how to find the process that holds the home's lock, on Linux and on
+    /// macOS.
     #[cfg(unix)]
     #[test]
     fn the_recovery_of_a_server_that_does_not_answer_names_how_to_find_its_process() {
@@ -1368,7 +1224,6 @@ mod tests {
         let stalled = LifeError::Stalled {
             socket: home.join("server.sock"),
             log: home.join("server.log"),
-            pid: None,
             attempt: Attempt::Start,
         };
         let hung = LifeError::Hung {
@@ -1425,7 +1280,7 @@ mod tests {
         }
     }
 
-    /// A held home with no socket and no runtime file is the row "starting": the stop waits for it to answer or to
+    /// A held home with no socket is the row "starting": the stop waits for it to answer or to
     /// let go, and at the deadline it ends with the recovery text, having signalled nothing.
     #[cfg(unix)]
     #[tokio::test]
