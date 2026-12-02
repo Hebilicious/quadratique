@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 
 use super::ancestry::{Scope, verified};
 use super::board::{self, Board};
-use super::catalog::capability;
 use super::human_word::HumanWord;
 use super::issues::whole_issue;
 use super::model::{self, Issue, IssueAnswer, IssueSummary};
-use super::{Context, IssueReader, Refused, finish};
+use super::{Context, IssueReader, Refused, finish, retyped};
+use crate::catalog::{self, IssueClaimInput, IssuesFinishInput, IssuesFinishOutput};
 use crate::domain::{
     Actor, Caller, Change, Claim, ClaimAfter, Confidence, Event, Failure, Landing, Outcome,
     WorkingCopy, decide, decide_on_word, uses_human_word,
@@ -269,16 +269,12 @@ async fn record_start(context: &Context, started: Started) {
         .await;
 }
 
-#[derive(Deserialize)]
-pub(super) struct ClaimInput {
-    issue: String,
-    worktree: Option<String>,
-}
-
-pub(super) fn claim() -> CapabilityDefinition<Context, ClaimInput, IssueAnswer<Issue>, Value> {
-    capability::<ClaimInput, IssueAnswer<Issue>>("issue.claim").run(|input, call| async move {
-        finish(claim_issue(call.context(), input.issue, input.worktree).await)
-    })
+pub(super) fn claim() -> CapabilityDefinition<Context> {
+    catalog::issue_claim::<Context>()
+        .run(|IssueClaimInput { issue, worktree }, call| async move {
+            finish(claim_issue(call.context(), issue, worktree).await)
+        })
+        .untyped()
 }
 
 /// A claim is decided first without git. Only when that refuses it for `stacked`, and a base
@@ -325,10 +321,10 @@ pub(super) struct ReleaseInput {
     confidence: Option<Confidence>,
 }
 
-pub(super) fn release()
--> CapabilityDefinition<Context, ReleaseInput, IssueAnswer<IssueSummary>, Value> {
-    capability::<ReleaseInput, IssueAnswer<IssueSummary>>("issue.release").run(
-        |input, call| async move {
+pub(super) fn release() -> CapabilityDefinition<Context> {
+    catalog::issue_release::<Context>()
+        .run(|input, call| async move {
+            let input: ReleaseInput = retyped(input)?;
             let caller = &call.context().caller;
             let request = Request::Release {
                 reason: input.reason,
@@ -344,8 +340,8 @@ pub(super) fn release()
                 )
                 .await,
             )
-        },
-    )
+        })
+        .untyped()
 }
 
 /// The operation that a finish writes, called by its name or by `close`, its name before 0.2.
@@ -361,32 +357,27 @@ pub(super) struct FinishInput {
     confidence: Option<Confidence>,
 }
 
-pub(super) fn finish_one(
-    id: &'static str,
-) -> CapabilityDefinition<Context, FinishInput, IssueAnswer<Issue>, Value> {
-    capability::<FinishInput, IssueAnswer<Issue>>(id).run(|input, call| async move {
-        let caller = &call.context().caller;
-        let request = Request::Finish {
-            evidence: input.evidence,
-            word: HumanWord::given(caller, input.human_words, input.confidence),
-        };
-        finish(
-            move_issue(
-                call.context(),
-                call.context().caller.clone(),
-                input.issue,
-                request,
-                whole_issue,
+pub(super) fn finish_one() -> CapabilityDefinition<Context> {
+    catalog::issue_finish::<Context>()
+        .run(|input, call| async move {
+            let input: FinishInput = retyped(input)?;
+            let caller = &call.context().caller;
+            let request = Request::Finish {
+                evidence: input.evidence,
+                word: HumanWord::given(caller, input.human_words, input.confidence),
+            };
+            finish(
+                move_issue(
+                    call.context(),
+                    call.context().caller.clone(),
+                    input.issue,
+                    request,
+                    whole_issue,
+                )
+                .await,
             )
-            .await,
-        )
-    })
-}
-
-#[derive(Deserialize)]
-pub(super) struct FinishSeveralInput {
-    issue: Vec<String>,
-    evidence: String,
+        })
+        .untyped()
 }
 
 #[derive(Serialize)]
@@ -394,13 +385,18 @@ pub(super) struct FinishedSeveral {
     items: Vec<IssueSummary>,
 }
 
+/// Its failure keeps the failure of `issue.finish` whole, which the catalog declares as an object
+/// that has a `_tag` and any other member, so it stays on the catalog's JSON: the type that the
+/// catalog generates for it has only the `_tag`.
 pub(super) fn finish_several(
     id: &'static str,
     refusal: &'static str,
-) -> CapabilityDefinition<Context, FinishSeveralInput, FinishedSeveral, Value> {
-    capability::<FinishSeveralInput, FinishedSeveral>(id).run(move |input, call| async move {
-        finish(finish_issues(call.context(), input.issue, input.evidence, refusal).await)
-    })
+) -> CapabilityDefinition<Context> {
+    super::catalog::capability::<IssuesFinishInput, IssuesFinishOutput>(id)
+        .run(move |input, call| async move {
+            finish(finish_issues(call.context(), input.issue, input.evidence, refusal).await)
+        })
+        .untyped()
 }
 
 /// Finishes each issue in order inside one write, so that a refusal of any of them changes

@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use acid_cat_core::{CapabilityDefinition, NoInput};
+use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::board::{Board, all_issues};
-use super::catalog::{capability, capability_without_input};
 use super::lifecycle::release_held;
 use super::model::{self, Project};
-use super::{Context, Refused, finish};
+use super::{Context, Refused, finish, finish_without_failures, retyped};
+use crate::catalog;
 use crate::domain::{Failure, Workflow, check_project_update};
 use crate::git::default_branch::named_by;
 use crate::store::{self, AsOf, IssueFilter, Kind, ProjectChanges, Tx};
@@ -19,9 +19,10 @@ pub(super) struct ProjectList {
     items: Vec<Project>,
 }
 
-pub(super) fn list() -> CapabilityDefinition<Context, NoInput, ProjectList, Value> {
-    capability_without_input::<ProjectList>("project.list")
-        .run(|(), call| async move { finish(list_projects(call.context()).await) })
+pub(super) fn list() -> CapabilityDefinition<Context> {
+    catalog::project_list::<Context>()
+        .run(|(), call| async move { finish_without_failures(list_projects(call.context()).await) })
+        .untyped()
 }
 
 async fn list_projects(context: &Context) -> Result<ProjectList, Refused> {
@@ -46,13 +47,13 @@ pub(super) struct CreateInput {
     extra: Option<Value>,
 }
 
-pub(super) fn create(
-    default_workflow: Workflow,
-) -> CapabilityDefinition<Context, CreateInput, Project, Value> {
-    capability::<CreateInput, Project>("project.create").run(move |input, call| {
-        let workflow = default_workflow.clone();
-        async move { finish(create_project(call.context(), input, &workflow).await) }
-    })
+pub(super) fn create(default_workflow: Workflow) -> CapabilityDefinition<Context> {
+    catalog::project_create::<Context>()
+        .run(move |input, call| {
+            let workflow = default_workflow.clone();
+            async move { finish(create_project(call.context(), retyped(input)?, &workflow).await) }
+        })
+        .untyped()
 }
 
 async fn create_project(
@@ -101,9 +102,10 @@ pub(super) struct UpdateInput {
     reason: Option<String>,
 }
 
-pub(super) fn update() -> CapabilityDefinition<Context, UpdateInput, Project, Value> {
-    capability::<UpdateInput, Project>("project.update")
-        .run(|input, call| async move { finish(update_project(call.context(), input).await) })
+pub(super) fn update() -> CapabilityDefinition<Context> {
+    catalog::project_update::<Context>()
+        .run(|input, call| async move { finish(update_project(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn update_project(context: &Context, input: UpdateInput) -> Result<Project, Refused> {

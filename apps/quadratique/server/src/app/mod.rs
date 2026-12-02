@@ -21,7 +21,10 @@ mod views;
 
 use std::sync::Arc;
 
-use acid_cat_core::{Application, Defect, RunError, RunResult};
+use acid_cat_core::{Application, Defect, Emitted, NoFailure, RunError, RunResult};
+use futures::{Stream, StreamExt};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::credentials::Credentials;
@@ -177,7 +180,7 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(issues::update())
         .capability(lifecycle::claim())
         .capability(lifecycle::release())
-        .capability(lifecycle::finish_one("issue.finish"))
+        .capability(lifecycle::finish_one())
         .capability(lifecycle::finish_several("issues.finish", "NotFinished"))
         .capability(links::link())
         .capability(findings::import())
@@ -246,10 +249,56 @@ impl From<Failure> for Refused {
     }
 }
 
-fn finish<O>(outcome: Result<O, Refused>) -> RunResult<O, Value> {
-    outcome.map_err(|refused| match refused {
-        Refused::Failure(failure) => RunError::Failure(failure),
-        Refused::Store(error) => RunError::Defect(Defect::from(error)),
-        Refused::Defect(message) => RunError::Defect(Defect::new(message)),
+/// The same JSON value as another type: a domain type as the type that the catalog generates for
+/// it, or the other way.
+fn retyped<T: DeserializeOwned>(value: impl Serialize) -> Result<T, serde_json::Error> {
+    serde_json::from_value(serde_json::to_value(value)?)
+}
+
+/// The outcome of a capability's work, as the value and the failure types that the catalog
+/// generates for the capability.
+fn finish<T: Serialize, O: DeserializeOwned, F: DeserializeOwned>(
+    outcome: Result<T, Refused>,
+) -> RunResult<O, F> {
+    ended(outcome, |failure| F::deserialize(failure).ok())
+}
+
+/// The outcome of the work of a capability that the catalog gives no failures.
+fn finish_without_failures<T: Serialize, O: DeserializeOwned>(
+    outcome: Result<T, Refused>,
+) -> RunResult<O, NoFailure> {
+    ended(outcome, |_| None)
+}
+
+fn ended<T: Serialize, O: DeserializeOwned, F>(
+    outcome: Result<T, Refused>,
+    declared: impl FnOnce(&Value) -> Option<F>,
+) -> RunResult<O, F> {
+    match outcome {
+        Ok(value) => Ok(retyped(value)?),
+        Err(Refused::Failure(failure)) => Err(match declared(&failure) {
+            Some(failure) => RunError::Failure(failure),
+            None => RunError::Defect(Defect::new(format!(
+                "the failure {failure} is not in the failures of the capability"
+            ))),
+        }),
+        Err(Refused::Store(error)) => Err(RunError::Defect(Defect::from(error))),
+        Err(Refused::Defect(message)) => Err(RunError::Defect(Defect::new(message))),
+    }
+}
+
+/// The occurrences of an event, with each payload as the type that the catalog generates for it.
+fn emitted<P: Serialize, G: DeserializeOwned>(
+    occurrences: impl Stream<Item = Result<Emitted<P>, Defect>>,
+) -> impl Stream<Item = Result<Emitted<G>, Defect>> {
+    occurrences.map(|occurrence| {
+        let occurrence = occurrence?;
+        Ok(Emitted {
+            data: retyped(occurrence.data)?,
+            event_id: occurrence.event_id,
+            timestamp: occurrence.timestamp,
+            cursor: occurrence.cursor,
+            truncated: occurrence.truncated,
+        })
     })
 }

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use acid_cat_core::{Capability, Event};
+use acid_cat_core::Capability;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -114,19 +114,4 @@ pub fn capability<I: DeserializeOwned, O: Serialize>(id: &str) -> Declared<I, O>
         .input_schema::<I>(member(&spec, "/input").clone())
         .output_schema::<O>(member(&spec, "/output").clone())
         .failure_schemas::<Value, _>(entries(&spec, "/failures"))
-}
-
-pub fn capability_without_input<O: Serialize>(id: &str) -> Capability<Context, (), O, Value> {
-    let (capability, spec) = declared(id);
-    capability
-        .output_schema::<O>(member(&spec, "/output").clone())
-        .failure_schemas::<Value, _>(entries(&spec, "/failures"))
-}
-
-pub fn event<I: DeserializeOwned, P: Serialize>(id: &str) -> Event<Context, I, P, I> {
-    let spec = member(&CATALOG, &format!("/events/{id}")).clone();
-    Event::new(id, text(&spec, "/description"))
-        .audience(names(&spec, "/audience"))
-        .input_schema::<I>(member(&spec, "/input").clone())
-        .payload_schema::<P>(member(&spec, "/payload").clone())
 }

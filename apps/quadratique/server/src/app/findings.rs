@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::board::{self, Board, caller_project};
-use super::catalog::capability;
 use super::lifecycle::release_held_on;
 use super::model::IssueIds;
-use super::{Context, Refused, finish, model};
+use super::{Context, Refused, finish, model, retyped};
+use crate::catalog;
 use crate::domain::{
     Category, Failure, Finding, MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE, RelationChange, Sourced,
     Step, Workflow, create_status, decision_blocks, may_reach, step,
@@ -49,9 +49,10 @@ struct Outcomes {
     left: Vec<String>,
 }
 
-pub(super) fn import() -> CapabilityDefinition<Context, ImportInput, Imported, Value> {
-    capability::<ImportInput, Imported>(OPERATION)
-        .run(|input, call| async move { finish(import_run(call.context(), input).await) })
+pub(super) fn import() -> CapabilityDefinition<Context> {
+    catalog::findings_import::<Context>()
+        .run(|input, call| async move { finish(import_run(call.context(), retyped(input)?).await) })
+        .untyped()
 }
 
 async fn import_run(context: &Context, input: ImportInput) -> Result<Imported, Refused> {
