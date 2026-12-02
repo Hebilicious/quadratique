@@ -4,12 +4,15 @@ use std::sync::{Arc, Mutex};
 
 use acid_cat_core::mcp::{McpStdioOptions, serve_stdio};
 use acid_cat_core::{
-    App, Application, Call, Capability, CapabilityDefinition, Defect, Outcome, RunError, RunResult,
-    Target,
+    Application, Availability, CallFailure, Defect, Kind, OccurrenceStream, Outcome, Provider,
+    RunError, RunResult, SubscribeOptions,
 };
-use quadratique_server::app::CATALOG_JSON;
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use quadratique_server::catalog;
 use quadratique_server::domain::{Binding, Caller};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home};
 use crate::caller;
@@ -19,6 +22,7 @@ const TARGET: &str = "mcp";
 pub struct Upstream {
     home: Home,
     session: Session,
+    reported: Mutex<HashSet<String>>,
 }
 
 /// Where the session acts: the folder it started in, until a claim that names a worktree is taken; then that
@@ -99,6 +103,7 @@ impl Upstream {
         Upstream {
             home,
             session: Session::new(caller),
+            reported: Mutex::new(HashSet::new()),
         }
     }
 
@@ -121,10 +126,7 @@ impl Upstream {
     }
 
     async fn send(&self, caller: &Caller, id: &str, input: &Value) -> RunResult<Value, Value> {
-        let endpoint = background::ensure(&self.home)
-            .await
-            .map_err(|error| Defect::new(error.to_string()))?;
-        let client = caller::client(caller, &endpoint).map_err(Defect::new)?;
+        let client = self.client(caller).await?;
         let outcome = client
             .invoke_or_lost(id, input)
             .await
@@ -139,105 +141,98 @@ impl Upstream {
             )))),
         }
     }
-}
 
-pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
-    let app = application()?;
-    let options = McpStdioOptions::new("quadratique", env!("CARGO_PKG_VERSION"));
-    serve_stdio(app, Arc::new(upstream), options).await;
-    Ok(())
-}
+    async fn client(&self, caller: &Caller) -> Result<caller::Client, Defect> {
+        let endpoint = background::ensure(&self.home)
+            .await
+            .map_err(|error| Defect::new(error.to_string()))?;
+        caller::client(caller, &endpoint).map_err(Defect::new)
+    }
 
-fn application() -> Result<Arc<Application<Upstream>>, Vec<String>> {
-    let catalog: Value =
-        serde_json::from_str(CATALOG_JSON).map_err(|error| vec![error.to_string()])?;
-    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
-    let target = &catalog["targets"][TARGET];
-    let mut app = App::new().target_with(
-        TARGET,
-        Target {
-            surfaces: vec!["mcp".into()],
-            description: text(target, "description"),
-            options: target.get("options").cloned(),
-        },
-    );
-    if let Some(title) = text(&catalog, "title") {
-        app = app.title(title);
-    }
-    if let Some(description) = text(&catalog, "description") {
-        app = app.description(description);
-    }
-    for (name, schema) in members(&catalog, "$defs") {
-        app = app.r#type(name, schema);
-    }
-    for (id, spec) in members(&catalog, "capabilities") {
-        let audience = spec["audience"].as_array().cloned().unwrap_or_default();
-        if audience.contains(&json!(TARGET)) {
-            app = app.capability(forwarded(&id, &spec));
-        }
-    }
-    app.on_defect(report_once()).build()
-}
-
-/// AcidCat shows a client only that the capability failed, and by default writes every defect to standard error; the
-/// harness's log gets each reason once.
-fn report_once() -> impl Fn(&str, &Defect) + Send + Sync + 'static {
-    let reported = Mutex::new(HashSet::new());
-    move |_capability, defect| {
+    /// AcidCat passes the outcome of a forwarded call through as it is, so a problem of the forwarder is answered here
+    /// as AcidCat answers a defect: the agent gets `internal` and `The capability failed.`, and the harness's log on
+    /// standard error gets each reason once.
+    fn defect(&self, defect: &Defect) -> CallFailure {
         let reason = defect.to_string();
-        let first = reported
+        let first = self
+            .reported
             .lock()
             .map(|mut reported| reported.insert(reason.clone()))
             .unwrap_or(true);
         if first {
             eprintln!("quadratique mcp: {reason}");
         }
+        CallFailure::new(Kind::Internal, "The capability failed.")
     }
-}
 
-fn members(value: &Value, key: &str) -> Vec<(String, Value)> {
-    value
-        .get(key)
-        .and_then(Value::as_object)
-        .map(|object| object.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default()
-}
-
-/// MCP lists an output schema only for an object schema, so the tool list carries no output schemas,
-/// and each answer comes as its JSON text.
-fn any_value() -> Value {
-    json!({})
-}
-
-fn forwarded(id: &str, spec: &Value) -> CapabilityDefinition<Upstream> {
-    let description = spec["description"].as_str().unwrap_or_default();
-    let mut capability = Capability::new(id, description).audience([TARGET]);
-    if spec.get("readOnly") == Some(&Value::Bool(true)) {
-        capability = capability.read_only();
-    }
-    let failures = members(spec, "failures");
-    let forward = |id: String| {
-        move |input: Value, call: Call<Upstream>| {
-            let id = id.clone();
-            async move { call.context().invoke(&id, &input).await }
+    fn outcome(&self, result: RunResult<Value, Value>) -> Outcome {
+        match result {
+            Ok(value) => Outcome::Value(value),
+            Err(RunError::Failure(failure)) => Outcome::Failure(failure),
+            Err(RunError::CallFailure(failure)) => Outcome::CallFailure(failure),
+            Err(RunError::Defect(defect)) => Outcome::CallFailure(self.defect(&defect)),
         }
+    }
+}
+
+/// The server, as the provider of each tool: every call acts as the session's caller.
+impl Provider for Upstream {
+    fn capabilities<'a>(
+        &'a self,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<(String, Availability)>, CallFailure>> {
+        async move {
+            match self.client(&self.session.caller()).await {
+                Ok(client) => Provider::capabilities(&client.http(), cancel).await,
+                Err(defect) => Err(self.defect(&defect)),
+            }
+        }
+        .boxed()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        id: &'a str,
+        input: Value,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Outcome> {
+        async move { self.outcome(Upstream::invoke(self, id, &input).await) }.boxed()
+    }
+
+    fn subscribe<'a>(
+        &'a self,
+        id: &'a str,
+        input: Value,
+        options: SubscribeOptions,
+    ) -> BoxFuture<'a, Result<OccurrenceStream, CallFailure>> {
+        async move {
+            match self.client(&self.session.caller()).await {
+                Ok(client) => Provider::subscribe(&client.http(), id, input, options).await,
+                Err(defect) => Err(self.defect(&defect)),
+            }
+        }
+        .boxed()
+    }
+}
+
+pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
+    let app = application(Arc::new(upstream))?;
+    let options = McpStdioOptions {
+        // The tools list no output schema, and each answer comes as its JSON text only.
+        text_only: true,
+        target: TARGET.into(),
+        ..McpStdioOptions::new("quadratique", env!("CARGO_PKG_VERSION"))
     };
-    match spec.get("input") {
-        Some(input) => capability
-            .input_schema::<Value>(input.clone())
-            .output_schema::<Value>(any_value())
-            .failure_schemas::<Value, _>(failures)
-            .run(forward(id.to_owned()))
-            .untyped(),
-        None => {
-            let forward = forward(id.to_owned());
-            capability
-                .output_schema::<Value>(any_value())
-                .failure_schemas::<Value, _>(failures)
-                .run(move |(), call| forward(json!({}), call))
-                .untyped()
-        }
-    }
+    serve_stdio(app, Arc::new(()), options).await;
+    Ok(())
+}
+
+/// The catalog's application, with each capability and event forwarded to `upstream`. The MCP server serves the
+/// target `mcp` of it.
+fn application(upstream: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<String>> {
+    catalog::application()
+        .forward_rest(catalog::declarations(), move |_| upstream.clone())
+        .build()
 }
 
 #[cfg(test)]
@@ -370,7 +365,8 @@ mod tests {
 
     #[test]
     fn the_tools_are_the_catalog_of_the_mcp_target_that_the_server_serves_but_for_their_outputs() {
-        let forwarded = super::application().expect("the forwarding application builds");
+        let nowhere = crate::forward::server(crate::route::McpTools::of(&json!({})));
+        let forwarded = super::application(nowhere).expect("the forwarding application builds");
         let served = quadratique_server::app::application().expect("the server's application");
         let (forwarded, served) = (
             forwarded.target_catalog(super::TARGET),
