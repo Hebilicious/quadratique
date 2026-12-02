@@ -141,3 +141,42 @@ async fn an_update_can_replace_the_acceptance_criteria_but_not_clear_or_blank_th
     assert_eq!(unchanged, "It is done.");
     assert_eq!(board.get(&issue).await["acceptance"], "Both tests pass.");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issue_list_with_a_milestone_lists_only_the_issues_of_that_milestone() {
+    let board = start().await;
+    board.project("DEM").await;
+    let human = board.human();
+    let windows = board
+        .ok(
+            &human,
+            "issue.create",
+            json!({ "acceptance": "It is done.", "title": "A named pipe", "milestone": "Windows support" }),
+        )
+        .await["issue"]["id"]
+        .clone();
+    board
+        .ok(
+            &human,
+            "issue.create",
+            json!({ "acceptance": "It is done.", "title": "A socket", "milestone": "Linux" }),
+        )
+        .await;
+    board.issue("No milestone").await;
+
+    let listed = board
+        .ok(
+            &human,
+            "issue.list",
+            json!({ "milestone": "Windows support" }),
+        )
+        .await;
+
+    let ids: Vec<&serde_json::Value> = listed["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|issue| &issue["id"])
+        .collect();
+    assert_eq!(ids, [&windows], "{listed}");
+}

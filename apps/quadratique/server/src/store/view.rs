@@ -195,6 +195,10 @@ impl<'c> View<'c> {
             conditions.push("i.parent = ?".into());
             params.push(parent.as_str().into());
         }
+        if let Some(milestone) = &filter.milestone {
+            conditions.push("i.milestone = ?".into());
+            params.push(milestone.as_str().into());
+        }
         match &filter.claim {
             Some(ClaimFilter::Mine { key, session }) => match session {
                 None => {

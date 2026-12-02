@@ -878,6 +878,7 @@ capabilities {
         }
         ready { type = "boolean" }
         parent = module.ref("IssueId")
+        milestone = string(64, "Only issues with this milestone.")
         tool {
           ["$ref"] = "#/$defs/ToolName"
           description = "Only issues from this tool's findings."
