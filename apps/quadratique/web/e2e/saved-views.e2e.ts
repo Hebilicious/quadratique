@@ -15,10 +15,13 @@ const viewNames = (page: Page) =>
 
 /**
  * Holds `port` on the loopback interface so that the system cannot give it to the next server. When another process
- * already holds it, that process keeps it from the next server just as well.
+ * already holds it, that process keeps it from the next server just as well. An open page reconnects to the old
+ * address meanwhile: the holder drops each connection at once, since `close` waits for every open one.
  */
 async function hold(port: number): Promise<{ readonly release: () => Promise<void> }> {
-  const holder = createServer();
+  const holder = createServer((connection) => {
+    connection.destroy();
+  });
   const held = await new Promise<boolean>((resolve) => {
     holder.once("error", () => {
       resolve(false);
