@@ -87,7 +87,7 @@ impl Lost {
 }
 
 impl Client {
-    /// For the generated commands, which AcidCat's command line sends itself.
+    /// The provider of the capabilities and events that the command line forwards to the server.
     pub fn http(&self) -> HttpClient {
         self.http.clone()
     }

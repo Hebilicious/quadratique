@@ -1,77 +1,101 @@
-use std::io::IsTerminal;
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
 use std::time::Duration;
 
-use acid_cat_core::cli::{CliCommand, CliIo, exit};
-use acid_cat_core::{CallFailure, Kind};
-use futures::FutureExt;
-use quadratique_server::app::Context;
+use acid_cat_core::cli::exit;
+use acid_cat_core::{App, CallFailure, Kind, RunError};
+use quadratique_server::app::declared::{
+    command, command_with_output, command_without_input, command_without_input_or_output,
+};
 use quadratique_server::domain::Binding;
 use quadratique_server::server::{self, Paths, ServerError};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home, Stopped};
 use crate::{caller, mcp};
 
-const OUTPUT_FLAG: &str = "--json";
-
-pub fn all() -> Vec<CliCommand<Context>> {
-    vec![
-        command(
-            "serve",
-            "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without --port, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). --port <port>: the web app's loopback port, 0 letting the system choose; it reads and keeps no port. --take-over: first stop the server that owns the home, of any build, while no command can start another; a supervisor that keeps the server up runs this.",
-            |args, io| serve(args, io).boxed(),
-        ),
-        command(
-            "server",
-            "server status: whether the server of this home runs, and the address of its web app (web) while that listens. server stop: stop it. server strict on: for a machine whose other accounts you do not trust; from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart and quadratique ui --open lets the browser in again. server strict off: back to the default from the next start, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Neither starts a server. server sign-out: a new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
-            |args, io| server_command(args, io).boxed(),
-        ),
-        command(
-            "ui",
-            "Make sure the server runs and its web app listens, and print the address of the web app (url), a one-time link that lets a browser in (link, valid 60 seconds and once), and addressKept: whether the server keeps that address across restarts (false under server strict on). ui --open: instead of printing the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; opened: true means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
-            |args, io| ui(args, io).boxed(),
-        ),
-        command("init", crate::init::USAGE, |args, io| {
-            async move { crate::init::init(&words(&args), io).await }.boxed()
-        }),
-        command("upgrade", crate::upgrade::USAGE, |args, io| {
-            async move { crate::upgrade::upgrade(&words(&args), io).await }.boxed()
-        }),
-        command(
-            "mcp",
-            "Serve the MCP tools of agents over standard input and output, as a client of the server.",
-            |args, io| mcp_command(args, io).boxed(),
-        ),
-    ]
+/// The command line's own capabilities, which it runs in its process: the catalog describes each one.
+pub fn capabilities(app: App<()>) -> App<()> {
+    app.capability(
+        command::<(), ServeInput>("server.run")
+            .finish_after_cancel()
+            .run(|input, call| {
+                let cancel = call.cancel_token().clone();
+                async move { ended(serve(input, cancel).await) }
+            }),
+    )
+    .capability(
+        command_without_input::<(), Value>("server.status")
+            .run(|(), _| async { ended(server_command(ServerCommand::Status).await) }),
+    )
+    .capability(
+        command_without_input::<(), Value>("server.stop")
+            .run(|(), _| async { ended(server_command(ServerCommand::Stop).await) }),
+    )
+    .capability(
+        command_without_input::<(), Value>("server.strict.on")
+            .run(|(), _| async { ended(server_command(ServerCommand::Strict(true)).await) }),
+    )
+    .capability(
+        command_without_input::<(), Value>("server.strict.off")
+            .run(|(), _| async { ended(server_command(ServerCommand::Strict(false)).await) }),
+    )
+    .capability(
+        command_without_input::<(), Value>("server.sign-out")
+            .run(|(), _| async { ended(server_command(ServerCommand::SignOut).await) }),
+    )
+    .capability(
+        command_with_output::<(), UiInput, Value>("server.ui")
+            .run(|input, _| async move { ended(ui(input.open).await) }),
+    )
+    .capability(
+        command_with_output::<(), crate::init::Request, Value>("workspace.init")
+            .run(|request, _| async move { ended(crate::init::init(request).await) }),
+    )
+    .capability(
+        command_with_output::<(), InitTextInput, String>("workspace.init-text")
+            .run(|input, _| async move { ended(crate::init::text(&input.file)) }),
+    )
+    .capability(
+        command_with_output::<(), crate::upgrade::Request, Value>("program.upgrade")
+            .run(|request, _| async move { ended(crate::upgrade::upgrade(request).await) }),
+    )
+    .capability(
+        command_without_input_or_output::<()>("mcp.serve")
+            .run(|(), _| async { ended(mcp_command().await) }),
+    )
 }
 
-fn command<F>(name: &str, description: &str, run: F) -> CliCommand<Context>
-where
-    F: for<'a> Fn(Vec<String>, &'a mut CliIo) -> futures::future::BoxFuture<'a, i32>
-        + Send
-        + Sync
-        + 'static,
-{
-    CliCommand {
-        name: name.into(),
-        description: description.into(),
-        run: Arc::new(move |args, io, _context| run(args, io)),
-    }
+/// The input of `server.run`.
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct ServeInput {
+    port: Option<u16>,
+    #[serde(default)]
+    take_over: bool,
 }
 
-pub fn print_json(io: &mut CliIo, value: &Value) {
-    let text = if std::io::stdout().is_terminal() {
-        serde_json::to_string_pretty(value)
-    } else {
-        serde_json::to_string(value)
-    };
-    (io.stdout)(&text.unwrap_or_default());
+/// The input of `server.ui`.
+#[derive(Deserialize)]
+struct UiInput {
+    #[serde(default)]
+    open: bool,
 }
 
-pub fn report(io: &mut CliIo, kind: Kind, message: impl Into<String>) -> i32 {
-    report_to(&mut io.stderr, kind, message)
+/// The input of `workspace.init-text`.
+#[derive(Deserialize)]
+struct InitTextInput {
+    file: String,
+}
+
+/// A command ends with its value, or with the call failure that refuses it.
+fn ended<T>(answer: Result<T, CallFailure>) -> Result<T, RunError<Value>> {
+    answer.map_err(RunError::CallFailure)
+}
+
+pub fn refused(kind: Kind, message: impl Into<String>) -> CallFailure {
+    CallFailure::new(kind, message)
 }
 
 pub fn report_to(stderr: &mut dyn FnMut(&str), kind: Kind, message: impl Into<String>) -> i32 {
@@ -83,13 +107,6 @@ pub fn report_to(stderr: &mut dyn FnMut(&str), kind: Kind, message: impl Into<St
         Kind::Internal => exit::INTERNAL,
         Kind::Cancelled => exit::CANCELLED,
     }
-}
-
-fn words(args: &[String]) -> Vec<&str> {
-    args.iter()
-        .map(String::as_str)
-        .filter(|arg| *arg != OUTPUT_FLAG)
-        .collect()
 }
 
 /// A home this process cannot reach is `unavailable` for every caller of the server, as a socket it cannot reach is;
@@ -120,51 +137,29 @@ pub fn existing_home() -> Result<Option<Home>, String> {
     }
 }
 
-const TAKE_OVER_FLAG: &str = "--take-over";
-
-async fn serve(args: Vec<String>, io: &mut CliIo) -> i32 {
-    let words = words(&args);
-    let take_over = words.contains(&TAKE_OVER_FLAG);
-    let words: Vec<&str> = words
-        .into_iter()
-        .filter(|word| *word != TAKE_OVER_FLAG)
-        .collect();
-    let listen = match words[..] {
-        [] => server::Listen::Home,
-        ["--port", port] => match port.parse::<u16>() {
-            Ok(port) => server::Listen::On(std::net::SocketAddr::from((
-                std::net::Ipv4Addr::LOCALHOST,
-                port,
-            ))),
-            Err(_) => {
-                return report(
-                    io,
-                    Kind::InvalidInput,
-                    format!("--port takes a port number from 0 to 65535: {port}"),
-                );
-            }
-        },
-        _ => {
-            return report(
-                io,
-                Kind::InvalidInput,
-                "Give one of: quadratique serve [--take-over], quadratique serve [--take-over] --port <port>.",
-            );
-        }
+/// The server runs until SIGTERM, a stop request, or an interrupt, which cancels the call.
+async fn serve(input: ServeInput, cancel: CancellationToken) -> Result<(), CallFailure> {
+    let listen = match input.port {
+        None => server::Listen::Home,
+        Some(port) => server::Listen::On(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            port,
+        ))),
     };
+    let take_over = input.take_over;
     // Nothing is created in the data folder for a server that cannot serve here.
     if cfg!(not(unix)) {
-        return report(io, Kind::Unavailable, ServerError::Unsupported.to_string());
+        return Err(refused(
+            Kind::Unavailable,
+            ServerError::Unsupported.to_string(),
+        ));
     }
-    let home = match home() {
-        Ok(home) => home,
-        Err(error) => return report(io, Kind::Internal, error.to_string()),
-    };
-    (io.stderr)(&format!(
+    let home = home().map_err(|error| refused(Kind::Internal, error.to_string()))?;
+    eprintln!(
         "quadratique serve: pid {}, database {}",
         std::process::id(),
         home.prepared().database().display()
-    ));
+    );
     let started = match std::env::var(background::STARTED_VARIABLE) {
         Ok(value) if value == background::ON_DEMAND => server::Started::OnDemand,
         _ => server::Started::Serve,
@@ -176,10 +171,7 @@ async fn serve(args: Vec<String>, io: &mut CliIo) -> i32 {
         (false, server::Started::Serve) => background::reserve_start(&home).await.map(Some),
         (false, server::Started::OnDemand) => Ok(None),
     };
-    let taken = match reserved {
-        Ok(taken) => taken,
-        Err(error) => return report(io, Kind::Unavailable, error.to_string()),
-    };
+    let taken = reserved.map_err(|error| refused(Kind::Unavailable, error.to_string()))?;
     // The start gets what is left of the deadline of the command that reserved it, so a take-over keeps one deadline.
     let left = taken
         .as_ref()
@@ -187,65 +179,53 @@ async fn serve(args: Vec<String>, io: &mut CliIo) -> i32 {
     match server::start_by_within(home.prepared(), listen, started, left).await {
         Ok(server) => {
             drop(taken);
-            server::until_stopped(server).await;
-            exit::VALUE
+            server::until_stopped(server, cancel.cancelled()).await;
+            Ok(())
         }
-        Err(error @ ServerError::Owned(_)) => report(io, Kind::Unavailable, error.to_string()),
-        Err(error) => report(io, Kind::Internal, error.to_string()),
+        Err(error @ ServerError::Owned(_)) => Err(refused(Kind::Unavailable, error.to_string())),
+        Err(error) => Err(refused(Kind::Internal, error.to_string())),
     }
 }
 
-async fn server_command(args: Vec<String>, io: &mut CliIo) -> i32 {
+enum ServerCommand {
+    Status,
+    Stop,
+    Strict(bool),
+    SignOut,
+}
+
+async fn server_command(command: ServerCommand) -> Result<Value, CallFailure> {
     let home = match home() {
         Ok(home) => home,
         Err(background::LifeError::Unreachable { reason }) => {
-            return match words(&args)[..] {
-                ["status"] => {
+            return match command {
+                ServerCommand::Status => {
                     let database = Paths::from_env().map(|paths| paths.database).ok();
-                    print_json(
-                        io,
-                        &json!({ "reachable": false, "reason": reason, "database": database }),
-                    );
-                    exit::VALUE
+                    Ok(json!({ "reachable": false, "reason": reason, "database": database }))
                 }
-                ["stop"] => report(
-                    io,
+                ServerCommand::Stop => Err(refused(
                     Kind::Unavailable,
                     background::LifeError::UnreachableToStop { reason }.to_string(),
-                ),
-                _ => report(
-                    io,
+                )),
+                _ => Err(refused(
                     Kind::Unavailable,
                     background::LifeError::Unreachable { reason }.to_string(),
-                ),
+                )),
             };
         }
-        Err(error) => return report(io, Kind::Internal, error.to_string()),
+        Err(error) => return Err(refused(Kind::Internal, error.to_string())),
     };
-    let answer = match words(&args)[..] {
-        ["status"] => status(&home).await,
-        ["stop"] => stop(&home).await,
-        ["strict", "on"] => set_strict(&home, true).await,
-        ["strict", "off"] => set_strict(&home, false).await,
-        ["sign-out"] => match sign_out(&home).await {
-            Ok(value) => Ok(value),
-            Err(message) => return report(io, Kind::Unavailable, message),
-        },
-        _ => {
-            return report(
-                io,
-                Kind::InvalidInput,
-                "Give one of: quadratique server status, quadratique server stop, quadratique server strict on, quadratique server strict off, quadratique server sign-out.",
-            );
+    let answer = match command {
+        ServerCommand::Status => status(&home).await,
+        ServerCommand::Stop => stop(&home).await,
+        ServerCommand::Strict(on) => set_strict(&home, on).await,
+        ServerCommand::SignOut => {
+            return sign_out(&home)
+                .await
+                .map_err(|message| refused(Kind::Unavailable, message));
         }
     };
-    match answer {
-        Ok(value) => {
-            print_json(io, &value);
-            exit::VALUE
-        }
-        Err(error) => report(io, Kind::Unavailable, error.to_string()),
-    }
+    answer.map_err(|error| refused(Kind::Unavailable, error.to_string()))
 }
 
 /// `addressKept` comes from the running server when one answered; with none, it says what the next start does.
@@ -371,26 +351,11 @@ async fn stop(home: &Home) -> Result<Value, background::LifeError> {
     Ok(located(home, value))
 }
 
-async fn ui(args: Vec<String>, io: &mut CliIo) -> i32 {
-    let open = match words(&args)[..] {
-        [] => false,
-        ["--open"] => true,
-        _ => {
-            return report(
-                io,
-                Kind::InvalidInput,
-                "Give one of: quadratique ui, quadratique ui --open.",
-            );
-        }
-    };
-    let home = match home() {
-        Ok(home) => home,
-        Err(error) => return report(io, home_refusal_kind(&error), error.to_string()),
-    };
-    let paired = match pair(&home, open).await {
-        Ok(paired) => paired,
-        Err(message) => return report(io, Kind::Unavailable, message),
-    };
+async fn ui(open: bool) -> Result<Value, CallFailure> {
+    let home = home().map_err(|error| refused(home_refusal_kind(&error), error.to_string()))?;
+    let paired = pair(&home, open)
+        .await
+        .map_err(|message| refused(Kind::Unavailable, message))?;
     let kept = address_kept(&home).await;
     let url = paired.url.clone();
     let answer = match (open, paired.file) {
@@ -407,27 +372,24 @@ async fn ui(args: Vec<String>, io: &mut CliIo) -> i32 {
                     Some(code) => format!("exited with code {code}"),
                     None => format!("ended: {status}"),
                 };
-                return report(
-                    io,
+                return Err(refused(
                     Kind::Unavailable,
                     format!(
                         "the browser opener {OPENER} {ended}; run `quadratique ui` for a link to open yourself"
                     ),
-                );
+                ));
             }
             Err(error) => {
-                return report(
-                    io,
+                return Err(refused(
                     Kind::Unavailable,
                     format!(
                         "the browser did not open ({error}); run `quadratique ui` for a link to open yourself"
                     ),
-                );
+                ));
             }
         },
     };
-    print_json(io, &answer);
-    exit::VALUE
+    Ok(answer)
 }
 
 /// A one-time link to the web app, from the server itself over its socket, so that the code only ever reaches a
@@ -541,30 +503,17 @@ async fn open_in_browser(url: &str) -> std::io::Result<Launch> {
     }
 }
 
-async fn mcp_command(args: Vec<String>, io: &mut CliIo) -> i32 {
-    if let [extra, ..] = words(&args)[..] {
-        return report(
-            io,
-            Kind::InvalidInput,
-            format!("mcp takes no argument: {extra}"),
-        );
-    }
-    let caller = match caller::detect(Binding::Mcp) {
-        Ok(caller) => caller,
-        Err(error) => return report(io, Kind::InvalidInput, error.to_string()),
-    };
-    let home = match home() {
-        Ok(home) => home,
-        Err(error) => return report(io, home_refusal_kind(&error), error.to_string()),
-    };
+async fn mcp_command() -> Result<(), CallFailure> {
+    let caller = caller::detect(Binding::Mcp)
+        .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?;
+    let home = home().map_err(|error| refused(home_refusal_kind(&error), error.to_string()))?;
     // AcidCat shows an agent only that a tool failed: what the agent cannot fix by calling again stops the MCP server
     // at its start, with the reason, which the harness shows.
     if let Err(error @ background::LifeError::Unreachable { .. }) = background::ensure(&home).await
     {
-        return report(io, Kind::Unavailable, error.to_string());
+        return Err(refused(Kind::Unavailable, error.to_string()));
     }
-    match mcp::serve(mcp::Upstream::new(home, caller)).await {
-        Ok(()) => exit::VALUE,
-        Err(problems) => report(io, Kind::Internal, problems.join("; ")),
-    }
+    mcp::serve(mcp::Upstream::new(home, caller))
+        .await
+        .map_err(|problems| refused(Kind::Internal, problems.join("; ")))
 }

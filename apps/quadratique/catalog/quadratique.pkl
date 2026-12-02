@@ -5,7 +5,7 @@ description = "An issue tracker for one person working with many AI agents: read
 
 targets {
   ["cli"] {
-    description = "The `quadratique` command line, for the human and for agents in their worktrees. It calls the server's capabilities through the target socket."
+    description = "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket."
     surfaces { "cli" }
     cli {
       aliases {
@@ -17,6 +17,12 @@ targets {
         ["release"] { capability = "issue.release" }
         ["finish"] { capability = "issues.finish" }
         ["close"] { capability = "issues.close" }
+        ["serve"] { capability = "server.run" }
+        ["ui"] { capability = "server.ui" }
+        ["init"] { capability = "workspace.init" }
+        ["init print"] { capability = "workspace.init-text"; arguments { "file" } }
+        ["upgrade"] { capability = "program.upgrade" }
+        ["mcp"] { capability = "mcp.serve" }
       }
       default = "ready"
     }
@@ -674,6 +680,15 @@ types {
 }
 
 local tokenLabel = token(32, "The name of the agent that the token stands for: lowercase letters, digits and single hyphens, as a role. Unique among the tokens, and never the name of one of the server's own actors (`quadratique`, `agent`, `browser`, `human`), else `LabelTaken`.")
+
+/// The command line's own commands, which it runs in its process.
+local commandLine = new Listing { "cli" }
+
+/// The answer of a command of the command line: an object, which its description tells.
+local function commandLineAnswer(name: String): Dynamic = new {
+  type = "object"
+  title = name
+}
 
 local interactiveClients = new Listing { "cli"; "mcp"; "socket"; "web"; "webmcp" }
 
@@ -1395,6 +1410,150 @@ capabilities {
       }
       required { "label"; "revoked" }
     }
+  }
+
+  // The command line's own commands. It runs them in its process: no target that the server serves has them.
+
+  ["server.run"] {
+    description = "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without `port`, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). Writes its pid and database to standard error, and nothing to standard output."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "ServerRunInput"
+      additionalProperties = false
+      properties {
+        port {
+          type = "integer"
+          minimum = 0
+          maximum = 65535
+          description = "The web app's loopback port, 0 letting the system choose. With it, the server reads and keeps no port."
+        }
+        ["take-over"] {
+          type = "boolean"
+          description = "First stop the server that owns the home, of any build, while no command can start another. A supervisor that keeps the server up runs this."
+        }
+      }
+    }
+  }
+
+  ["server.status"] {
+    description = "Whether the server of this home runs, and the address of its web app (`web`) while that listens. Starts no server."
+    audience = commandLine
+    output = commandLineAnswer("ServerStatus")
+    readOnly = true
+  }
+
+  ["server.stop"] {
+    description = "Stop the server of this home: ask it on the socket, and never signal it."
+    audience = commandLine
+    output = commandLineAnswer("ServerStopped")
+  }
+
+  ["server.strict.on"] {
+    description = "For a machine whose other accounts you do not trust: from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart, and quadratique ui --open lets the browser in again. Starts no server."
+    audience = commandLine
+    output = commandLineAnswer("ServerStrict")
+  }
+
+  ["server.strict.off"] {
+    description = "Back to the default from the next start of the server, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Starts no server."
+    audience = commandLine
+    output = commandLineAnswer("ServerStrict")
+  }
+
+  ["server.sign-out"] {
+    description = "A new token for the web app, which signs every browser out; quadratique ui --open lets it in again."
+    audience = commandLine
+    output = commandLineAnswer("ServerSignedOut")
+  }
+
+  ["server.ui"] {
+    description = "Make sure the server runs and its web app listens, and give the address of the web app (`url`), a one-time link that lets a browser in (`link`, valid 60 seconds and once), and `addressKept`: whether the server keeps that address across restarts (false under server strict on). With `open`: instead of giving the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart)."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "ServerUiInput"
+      additionalProperties = false
+      properties {
+        ["open"] {
+          type = "boolean"
+          description = "Open the browser at the link, and give no link."
+        }
+      }
+    }
+    output = commandLineAnswer("ServerUi")
+  }
+
+  ["workspace.init"] {
+    description = "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "WorkspaceInitInput"
+      additionalProperties = false
+      properties {
+        key = string(100, "The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything.")
+        name = string(100, "The project's name. Default: its key.")
+        ["default-branch"] = string(255, "The branch whose commits are merged work.")
+        ["dry-run"] {
+          type = "boolean"
+          description = "Write nothing, start no server, and answer what init would do."
+        }
+      }
+    }
+    output = commandLineAnswer("WorkspaceInit")
+  }
+
+  ["workspace.init-text"] {
+    description = "Write this build's text of one setup file to standard output as it is (for AGENTS.md: its Quadratique line), to merge into a file that init kept. Needs no repository and no server, and writes nothing."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "WorkspaceInitTextInput"
+      additionalProperties = false
+      properties {
+        file {
+          enum { "SKILL.md"; "AGENTS.md" }
+          description = "The setup file."
+        }
+      }
+      required { "file" }
+    }
+    output {
+      type = "string"
+      contentMediaType = "text/markdown"
+    }
+    readOnly = true
+  }
+
+  ["program.upgrade"] {
+    description = "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "ProgramUpgradeInput"
+      additionalProperties = false
+      properties {
+        check {
+          type = "boolean"
+          description = "Say the installed and the latest version and list the repositories, changing nothing."
+        }
+        ["allow-downgrade"] {
+          type = "boolean"
+          description = "Install the latest release also when it is older than this build."
+        }
+        skills {
+          type = "boolean"
+          description = "Only list the repositories, for this build, without the network. Not with `check` or `allow-downgrade`."
+        }
+      }
+    }
+    output = commandLineAnswer("ProgramUpgrade")
+  }
+
+  ["mcp.serve"] {
+    description = "Serve the MCP tools of agents over standard input and output, as a client of the server."
+    audience = commandLine
   }
 }
 

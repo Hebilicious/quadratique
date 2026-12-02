@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use acid_cat_core::{App, Capability, Event, Target};
+use acid_cat_core::{App, Capability, Declarations, Event, Target};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -61,7 +61,7 @@ fn entries(value: &Value, path: &str) -> Vec<(String, Value)> {
         .unwrap_or_default()
 }
 
-pub fn app() -> App<Context> {
+pub fn app<C: Send + Sync + 'static>() -> App<C> {
     let mut app = App::new()
         .title(text(&CATALOG, "/title"))
         .description(text(&CATALOG, "/description"));
@@ -121,7 +121,7 @@ pub fn types() -> Value {
 
 type Declared<I, O> = Capability<Context, I, O, Value, I>;
 
-fn declared(id: &str) -> (Capability<Context>, Value) {
+fn declared<C>(id: &str) -> (Capability<C>, Value) {
     let spec = member(&CATALOG, &format!("/capabilities/{id}")).clone();
     let mut capability =
         Capability::new(id, text(&spec, "/description")).audience(names(&spec, "/audience"));
@@ -129,6 +129,94 @@ fn declared(id: &str) -> (Capability<Context>, Value) {
         capability = capability.read_only();
     }
     (capability, spec)
+}
+
+/// The target of the `quadratique` command line, and the target that the server serves to it on its socket.
+const COMMAND_LINE: &str = "cli";
+const SOCKET: &str = "socket";
+
+/// Whether the command line runs the capability in its own process: it is in the target `cli`, and the server does
+/// not serve it on the socket.
+pub fn runs_in_the_command_line(id: &str) -> bool {
+    let audience = CATALOG
+        .pointer(&format!("/capabilities/{id}/audience"))
+        .and_then(Value::as_array);
+    let has =
+        |target: &str| audience.is_some_and(|audience| audience.contains(&Value::from(target)));
+    has(COMMAND_LINE) && !has(SOCKET)
+}
+
+/// The declarations of the catalog's capabilities and events whose id `keep` accepts, with their schemas, to forward
+/// to another provider.
+pub fn declarations<C>(keep: impl Fn(&str) -> bool) -> Declarations<C> {
+    let mut declarations = Declarations::new();
+    for (id, _) in entries(&CATALOG, "/capabilities") {
+        if !keep(&id) {
+            continue;
+        }
+        let (capability, spec) = declared::<C>(&id);
+        let failures = entries(&spec, "/failures");
+        declarations = match (spec.get("input").cloned(), spec.get("output").cloned()) {
+            (Some(input), Some(output)) => declarations.capability(
+                capability
+                    .input_schema::<Value>(input)
+                    .output_schema::<Value>(output)
+                    .failure_schemas::<Value, _>(failures),
+            ),
+            (Some(input), None) => declarations.capability(
+                capability
+                    .input_schema::<Value>(input)
+                    .failure_schemas::<Value, _>(failures),
+            ),
+            (None, Some(output)) => declarations.capability(
+                capability
+                    .output_schema::<Value>(output)
+                    .failure_schemas::<Value, _>(failures),
+            ),
+            (None, None) => {
+                declarations.capability(capability.failure_schemas::<Value, _>(failures))
+            }
+        };
+    }
+    for (id, _) in entries(&CATALOG, "/events") {
+        if keep(&id) {
+            declarations = declarations.event(event_in::<C, Value, Value>(&id));
+        }
+    }
+    declarations
+}
+
+/// A capability of the command line that takes an input and gives no output.
+pub fn command<C, I: DeserializeOwned>(id: &str) -> Capability<C, I, (), Value, I> {
+    let (capability, spec) = declared(id);
+    capability
+        .input_schema::<I>(member(&spec, "/input").clone())
+        .failure_schemas::<Value, _>(entries(&spec, "/failures"))
+}
+
+/// A capability of the command line that takes an input and gives an output.
+pub fn command_with_output<C, I: DeserializeOwned, O: Serialize>(
+    id: &str,
+) -> Capability<C, I, O, Value, I> {
+    let (capability, spec) = declared(id);
+    capability
+        .input_schema::<I>(member(&spec, "/input").clone())
+        .output_schema::<O>(member(&spec, "/output").clone())
+        .failure_schemas::<Value, _>(entries(&spec, "/failures"))
+}
+
+/// A capability of the command line that takes no input and gives an output.
+pub fn command_without_input<C, O: Serialize>(id: &str) -> Capability<C, (), O, Value> {
+    let (capability, spec) = declared(id);
+    capability
+        .output_schema::<O>(member(&spec, "/output").clone())
+        .failure_schemas::<Value, _>(entries(&spec, "/failures"))
+}
+
+/// A capability of the command line that takes no input and gives no output.
+pub fn command_without_input_or_output<C>(id: &str) -> Capability<C, (), (), Value> {
+    let (capability, spec) = declared(id);
+    capability.failure_schemas::<Value, _>(entries(&spec, "/failures"))
 }
 
 pub fn capability<I: DeserializeOwned, O: Serialize>(id: &str) -> Declared<I, O> {
@@ -147,6 +235,10 @@ pub fn capability_without_input<O: Serialize>(id: &str) -> Capability<Context, (
 }
 
 pub fn event<I: DeserializeOwned, P: Serialize>(id: &str) -> Event<Context, I, P, I> {
+    event_in(id)
+}
+
+fn event_in<C, I: DeserializeOwned, P: Serialize>(id: &str) -> Event<C, I, P, I> {
     let spec = member(&CATALOG, &format!("/events/{id}")).clone();
     Event::new(id, text(&spec, "/description"))
         .audience(names(&spec, "/audience"))

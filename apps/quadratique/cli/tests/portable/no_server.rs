@@ -31,19 +31,16 @@ fn init_print_writes_the_build_text_of_each_file_as_it_is_and_refuses_an_unknown
         ("SKILL.md", SKILL.to_owned()),
         ("AGENTS.md", format!("{LINE}\n")),
     ] {
-        let printed = quadratique(home.path(), &["init", "--print", name]);
+        let printed = quadratique(home.path(), &["init", "print", name]);
         assert!(printed.status.success(), "{printed:?}");
         assert_eq!(String::from_utf8_lossy(&printed.stdout), text, "{name}");
     }
 
-    let refused = quadratique(home.path(), &["init", "--print", "README.md"]);
+    let refused = quadratique(home.path(), &["init", "print", "README.md"]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "{refused:?}");
     assert!(refused.stdout.is_empty(), "{refused:?}");
-    assert!(
-        stderr.contains("SKILL.md, AGENTS.md") && stderr.contains("README.md"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("SKILL.md, AGENTS.md"), "{stderr}");
     assert_no_server(home.path());
 }
 

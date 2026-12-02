@@ -173,7 +173,7 @@ fn in_a_sandbox_init_prints_the_build_text_of_a_skill_file_without_a_server() {
 
     let printed = home
         .quadratique(elsewhere.path())
-        .args(["init", "--print", "SKILL.md"])
+        .args(["init", "print", "SKILL.md"])
         .run();
 
     assert_eq!(printed.code, 0, "{printed:?}");

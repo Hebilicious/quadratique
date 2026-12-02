@@ -1,6 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use acid_cat_core::{
+    Availability, CallFailure, Kind, OccurrenceStream, Outcome, Provider, SubscribeOptions,
+};
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use quadratique_server::app::declared::runs_in_the_command_line;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 const GENERIC_COMMANDS: [&str; 3] = ["call", "list", "watch"];
 const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
@@ -29,6 +36,8 @@ pub struct Words {
     aliases: BTreeMap<String, String>,
     default: Option<String>,
     commands: BTreeSet<String>,
+    /// The commands that the command line runs in its process.
+    local: BTreeSet<String>,
     mcp_tools: BTreeSet<String>,
 }
 
@@ -68,8 +77,13 @@ impl Words {
             .filter(|(_, spec)| in_audience(spec, target))
             .map(|(id, _)| id.clone())
             .collect();
-        let first_words: Vec<String> = commands
+        let local: BTreeSet<String> = commands
             .iter()
+            .filter(|id| runs_in_the_command_line(id))
+            .cloned()
+            .collect();
+        let first_words: Vec<String> = commands
+            .difference(&local)
             .filter_map(|id| id.split('.').next().map(str::to_owned))
             .collect();
         let mcp_tools = capabilities()
@@ -86,6 +100,7 @@ impl Words {
             aliases,
             default,
             commands,
+            local,
             mcp_tools,
         }
     }
@@ -95,11 +110,16 @@ impl Words {
         if words.iter().any(|word| HELP_FLAGS.contains(word)) {
             return false;
         }
-        match words.first() {
-            None => true,
-            Some(first) if VERSION_FLAGS.contains(first) => false,
-            Some(first) if first.starts_with("--") => true,
-            Some(first) => self.server_words.contains(*first),
+        let first = match words.first() {
+            None => return true,
+            Some(first) if VERSION_FLAGS.contains(first) => return false,
+            Some(first) if first.starts_with("--") => return true,
+            Some(first) => *first,
+        };
+        match self.capability(args) {
+            Err(_) => true,
+            Ok(Some(id)) if self.commands.contains(&id) => !self.local.contains(&id),
+            Ok(_) => self.server_words.contains(first),
         }
     }
 
@@ -140,7 +160,15 @@ impl Words {
             [] => self.default.clone(),
             ["list" | "watch", ..] => return Err(McpTool::Absent),
             ["call", id, ..] => Some(id.to_owned()),
+            [first, second, ..] if self.aliases.contains_key(&format!("{first} {second}")) => {
+                self.aliases.get(&format!("{first} {second}")).cloned()
+            }
             [first, ..] if self.aliases.contains_key(first) => self.aliases.get(first).cloned(),
+            [noun, middle, verb, ..]
+                if self.commands.contains(&format!("{noun}.{middle}.{verb}")) =>
+            {
+                Some(format!("{noun}.{middle}.{verb}"))
+            }
             [noun, verb, ..] => Some(format!("{noun}.{verb}")),
             _ => None,
         })
@@ -202,4 +230,46 @@ fn in_audience(spec: &Value, target: &str) -> bool {
     spec["audience"]
         .as_array()
         .is_some_and(|audience| audience.iter().any(|each| each == target))
+}
+
+/// The server for a command that calls none, such as `--help` or a command that runs in the process: nothing reaches
+/// it.
+pub fn not_called() -> std::sync::Arc<dyn Provider> {
+    std::sync::Arc::new(NotCalled)
+}
+
+struct NotCalled;
+
+fn not_called_failure(id: &str) -> CallFailure {
+    CallFailure::new(
+        Kind::Internal,
+        format!("{id} reached no server: this command line calls none"),
+    )
+}
+
+impl Provider for NotCalled {
+    fn capabilities<'a>(
+        &'a self,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<(String, Availability)>, CallFailure>> {
+        std::future::ready(Ok(Vec::new())).boxed()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        id: &'a str,
+        _input: Value,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Outcome> {
+        std::future::ready(Outcome::CallFailure(not_called_failure(id))).boxed()
+    }
+
+    fn subscribe<'a>(
+        &'a self,
+        id: &'a str,
+        _input: Value,
+        _options: SubscribeOptions,
+    ) -> BoxFuture<'a, Result<OccurrenceStream, CallFailure>> {
+        std::future::ready(Err(not_called_failure(id))).boxed()
+    }
 }

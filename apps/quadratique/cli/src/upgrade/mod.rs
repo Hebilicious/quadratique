@@ -21,18 +21,15 @@ mod target;
 use std::path::Path;
 use std::process::Stdio;
 
-use acid_cat_core::Kind;
-use acid_cat_core::cli::{CliIo, exit};
+use acid_cat_core::{CallFailure, Kind};
 use quadratique_server::store::{SCHEMA_VERSION, read_recorded, refuse_git_work_tree};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::background::{self, Home};
-use crate::commands::{self, print_json, report};
+use crate::commands::{self, refused};
 use release::{Release, Source, Version};
 use route::Route;
-
-pub const USAGE: &str = "upgrade [--check] [--allow-downgrade] | upgrade --skills: install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and prints that manager's command. It never downgrades unless given --allow-downgrade. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. --check: say the installed and the latest version and list the repositories, changing nothing. --skills: only list the repositories, for this build, without the network. Neither starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.";
 
 /// A release binary is about 23 MiB.
 const BINARY_LIMIT: u64 = 128 << 20;
@@ -46,53 +43,38 @@ const SCHEMA_RELEASES: &[(i64, &str)] = &[(1, "0.1.0"), (2, "0.2.0"), (3, "0.4.0
 /// The file at the binary's path: device, inode, size and modification time.
 type Identity = (u64, u64, u64, Option<std::time::SystemTime>);
 
-#[derive(Default)]
-struct Request {
+/// The input of `program.upgrade`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Request {
+    #[serde(default)]
     check: bool,
+    #[serde(default)]
     allow_downgrade: bool,
+    #[serde(default)]
     skills: bool,
 }
 
-fn request(words: &[&str]) -> Option<Request> {
-    let mut request = Request::default();
-    for word in words {
-        let flag = match *word {
-            "--check" => &mut request.check,
-            "--allow-downgrade" => &mut request.allow_downgrade,
-            "--skills" => &mut request.skills,
-            _ => return None,
-        };
-        if *flag {
-            return None;
-        }
-        *flag = true;
+pub async fn upgrade(request: Request) -> Result<Value, CallFailure> {
+    if request.skills && (request.check || request.allow_downgrade) {
+        return Err(refused(
+            Kind::InvalidInput,
+            "quadratique upgrade --skills takes neither --check nor --allow-downgrade.",
+        ));
     }
-    (!request.skills || !(request.check || request.allow_downgrade)).then_some(request)
-}
-
-pub async fn upgrade(words: &[&str], io: &mut CliIo) -> i32 {
-    let Some(request) = request(words) else {
-        return report(io, Kind::InvalidInput, format!("Give: quadratique {USAGE}"));
-    };
     #[cfg(unix)]
     if rustix::process::geteuid().is_root() {
-        return report(
-            io,
+        return Err(refused(
             Kind::InvalidInput,
             "quadratique upgrade does not run as root: run it as the user who installed Quadratique. Nothing was changed.",
-        );
+        ));
     }
     if request.skills {
-        print_json(io, &json!({ "skills": skills::report().await }));
-        return exit::VALUE;
+        return Ok(json!({ "skills": skills::report().await }));
     }
-    match run(&request).await {
-        Ok(answer) => {
-            print_json(io, &answer);
-            exit::VALUE
-        }
-        Err(failure) => report(io, Kind::Unavailable, failure),
-    }
+    run(&request)
+        .await
+        .map_err(|failure| refused(Kind::Unavailable, failure))
 }
 
 /// The file as it was when this upgrade started, to tell whether another upgrade replaced it.
@@ -518,7 +500,9 @@ async fn new_build_report(binary: &Path) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{SCHEMA_RELEASES, SCHEMA_VERSION, Version, known_schema, known_schema_in, request};
+    use super::{
+        Request, SCHEMA_RELEASES, SCHEMA_VERSION, Version, known_schema, known_schema_in, upgrade,
+    };
 
     #[test]
     fn a_newer_release_opens_this_build_s_schema_and_an_older_one_those_of_its_releases() {
@@ -550,11 +534,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn skills_stands_alone_and_a_flag_is_given_once() {
-        assert!(request(&["--check", "--allow-downgrade"]).is_some());
-        assert!(request(&["--skills", "--check"]).is_none());
-        assert!(request(&["--check", "--check"]).is_none());
-        assert!(request(&["--force"]).is_none());
+    #[tokio::test]
+    async fn skills_stands_alone() {
+        for (check, allow_downgrade) in [(true, false), (false, true)] {
+            let refused = upgrade(Request {
+                check,
+                allow_downgrade,
+                skills: true,
+            })
+            .await
+            .expect_err("--skills with another flag");
+            assert_eq!(refused.kind, acid_cat_core::Kind::InvalidInput);
+        }
     }
 }

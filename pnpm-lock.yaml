@@ -165,8 +165,8 @@ settings:
 catalogs:
   default:
     '@acid-cat/cli':
-      specifier: 0.19.0
-      version: 0.19.0
+      specifier: 0.20.0
+      version: 0.20.0
     '@acid-cat/core-effect':
       specifier: 0.19.0
       version: 0.19.0
@@ -224,7 +224,7 @@ importers:
     devDependencies:
       '@acid-cat/cli':
         specifier: 'catalog:'
-        version: 0.19.0(playwright@1.64.1)(redis@6.3.1)
+        version: 0.20.0(playwright@1.64.1)(redis@6.3.1)
 
   apps/quadratique/web:
     dependencies:
@@ -287,8 +287,12 @@ packages:
     resolution: {integrity: sha512-6IsmH6Zu7mOEqEQfRvNL+sNqjdPySNCH/LP0grp67FlmLF1eGWljYP0B8h3ToguONuxSckTWyyYbfafILo+Abg==}
     engines: {node: '>=24'}
 
-  '@acid-cat/cli@0.19.0':
-    resolution: {integrity: sha512-Am9+adxbJVeInb/eQs6yOvqbq5Agzs2zjEULosqM2v6LKhYr5F+9LcPQZ9N4lNeFKiAdwX9suWVY+5GcMLhfBw==}
+  '@acid-cat/catalog@0.20.0':
+    resolution: {integrity: sha512-ooFnIpnhVSgrwVAunYRBq0LdWFU8yviMxybd/KkaC+ua32/FpHnMKFNCrX4zHFpH6Dtlc6zidhpkWshRALy5rw==}
+    engines: {node: '>=24'}
+
+  '@acid-cat/cli@0.20.0':
+    resolution: {integrity: sha512-riheH9pRhvgqJncaq9yx7XVuFZ552hn44cGIGZfM7rSDhK+qLvk2RTzIatqgkqEjALG4bI1ncHf2ICHW5YRSbQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -313,6 +317,10 @@ packages:
 
   '@acid-cat/spec-ts@0.19.0':
     resolution: {integrity: sha512-H4HcbvDEb1kAJmP5gD5WRW5yz6G2YyYOuHRvsPSviUJiP3wMSOCPizH2GX6d4R0DsXn94ewWr/wPpMUS5K7krA==}
+    engines: {node: '>=24'}
+
+  '@acid-cat/spec-ts@0.20.0':
+    resolution: {integrity: sha512-ds+zWmgzdiA5uGBmD8b48tHgGPjAMTH53F0s+UbJGctBlkwk5sTW4qhNaH/V+R7C/Vis+Al7n329N6g5RjO/Mg==}
     engines: {node: '>=24'}
 
   '@babel/helper-string-parser@7.29.15':
@@ -1726,10 +1734,12 @@ snapshots:
 
   '@acid-cat/catalog@0.19.0': {}
 
-  '@acid-cat/cli@0.19.0(playwright@1.64.1)(redis@6.3.1)':
+  '@acid-cat/catalog@0.20.0': {}
+
+  '@acid-cat/cli@0.20.0(playwright@1.64.1)(redis@6.3.1)':
     dependencies:
-      '@acid-cat/catalog': 0.19.0
-      '@acid-cat/spec-ts': 0.19.0
+      '@acid-cat/catalog': 0.20.0
+      '@acid-cat/spec-ts': 0.20.0
       '@effect/platform-node': 4.1.5(effect@4.1.4)(redis@6.3.1)
       '@effect/platform-node-shared': 4.1.5(effect@4.1.4)
       '@modelcontextprotocol/client': 2.4.0
@@ -1754,6 +1764,8 @@ snapshots:
       '@acid-cat/spec-ts': 0.19.0
 
   '@acid-cat/spec-ts@0.19.0': {}
+
+  '@acid-cat/spec-ts@0.20.0': {}
 
   '@babel/helper-string-parser@7.29.15': {}
 

@@ -1335,7 +1335,7 @@ fn the_report_names_each_repository_s_state_and_its_errors_and_starts_no_server(
         let warning = entry["warnings"][0].as_str().unwrap();
         assert!(warning.contains(SKILL_PATH), "{warning}");
         assert!(
-            warning.contains("quadratique init --print SKILL.md"),
+            warning.contains("quadratique init print SKILL.md"),
             "{warning}"
         );
     }
