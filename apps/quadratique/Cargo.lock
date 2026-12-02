@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "acid-cat-core"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "005fe03deb5681ce84c299a2a03a91d9db6db1fb49c165caf2dc6d60be896ef1"
+checksum = "24275ce0bff5a926354412c522115222dde3927c629597df488119d3edcfeaff"
 dependencies = [
  "acid-cat-catalog",
  "base64",

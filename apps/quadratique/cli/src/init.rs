@@ -381,7 +381,10 @@ pub async fn init(request: WorkspaceInitInput) -> Result<Value, CallFailure> {
 /// writes nothing; when there is none it says why.
 async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFailure> {
     if !dry_run {
-        return crate::remote(crate::route::McpTool::Absent).await.map(Ok);
+        return crate::remote()
+            .await
+            .map(Ok)
+            .map_err(|error| error.for_a_command(&crate::route::McpTool::Absent));
     }
     let home = match commands::existing_home() {
         Ok(Some(home)) => home,

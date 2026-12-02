@@ -42,17 +42,42 @@ async fn main() {
     cli_main(app, Arc::new(()), options).await
 }
 
-pub(crate) async fn remote(mcp_tool: route::McpTool) -> Result<caller::Client, CallFailure> {
-    let caller = caller::detect(Binding::Cli)
-        .map_err(|error| CallFailure::new(Kind::InvalidInput, error.to_string()))?;
-    let home = commands::home().map_err(|error| {
-        CallFailure::new(
-            commands::home_refusal_kind(&error),
-            error.for_a_command(&mcp_tool),
-        )
-    })?;
+/// Why the command line could not reach the server, before it becomes the message of one call.
+pub(crate) enum RemoteError {
+    /// The caller's process could not be detected.
+    Caller(String),
+    /// The home was refused.
+    Home(background::LifeError),
+    /// The server could not be found or started.
+    Server(background::LifeError),
+    /// The client of the server could not be made.
+    Client(String),
+}
+
+impl RemoteError {
+    /// The call failure of a call that `mcp_tool` serves on MCP: a refusal of the home or the server names that tool,
+    /// which an agent in a sandbox calls instead.
+    pub(crate) fn for_a_command(&self, mcp_tool: &route::McpTool) -> CallFailure {
+        match self {
+            RemoteError::Caller(message) => CallFailure::new(Kind::InvalidInput, message.clone()),
+            RemoteError::Home(error) => CallFailure::new(
+                commands::home_refusal_kind(error),
+                error.for_a_command(mcp_tool),
+            ),
+            RemoteError::Server(error) => {
+                CallFailure::new(Kind::Unavailable, error.for_a_command(mcp_tool))
+            }
+            RemoteError::Client(message) => CallFailure::new(Kind::Internal, message.clone()),
+        }
+    }
+}
+
+pub(crate) async fn remote() -> Result<caller::Client, RemoteError> {
+    let caller =
+        caller::detect(Binding::Cli).map_err(|error| RemoteError::Caller(error.to_string()))?;
+    let home = commands::home().map_err(RemoteError::Home)?;
     let endpoint = background::ensure(&home)
         .await
-        .map_err(|error| CallFailure::new(Kind::Unavailable, error.for_a_command(&mcp_tool)))?;
-    caller::client(&caller, &endpoint).map_err(|message| CallFailure::new(Kind::Internal, message))
+        .map_err(RemoteError::Server)?;
+    caller::client(&caller, &endpoint).map_err(RemoteError::Client)
 }
