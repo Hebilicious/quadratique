@@ -249,6 +249,7 @@ pub struct IssueFilter {
     pub labels: Vec<String>,
     pub assignee: Option<String>,
     pub parent: Option<String>,
+    pub milestone: Option<String>,
     pub claim: Option<ClaimFilter>,
     pub tool: Option<String>,
     pub text: Option<String>,

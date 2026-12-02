@@ -2303,6 +2303,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "milestone": {
+            "description": "Only issues with this milestone.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
           "parent": {
             "$ref": "#/$defs/IssueId"
           },
