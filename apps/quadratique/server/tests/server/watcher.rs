@@ -287,7 +287,7 @@ async fn a_read_of_a_started_issue_asks_for_a_look_and_answers_while_git_still_s
         working_copy: WorkingCopy::default(),
     };
     let context = Context::watching(board.store.clone(), human, watcher.looks());
-    let session = Session::open(&app, "cli", Arc::new(context));
+    let session = Session::open(&app, "socket", Arc::new(context));
 
     let read = within(
         "a read shorter than the git limit",
@@ -335,7 +335,7 @@ async fn the_first_read_of_an_issue_after_its_merge_waits_for_its_look_and_answe
         working_copy: WorkingCopy::default(),
     };
     let context = Context::watching(board.store.clone(), human, watcher.looks());
-    let session = Session::open(&app, "cli", Arc::new(context));
+    let session = Session::open(&app, "socket", Arc::new(context));
 
     let read = session
         .invoke(

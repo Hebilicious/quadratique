@@ -445,7 +445,7 @@ mod tests {
             working_copy: WorkingCopy::default(),
         };
         let app = application().expect("the application");
-        let session = Session::open(&app, "cli", Arc::new(Context::new(store.clone(), human)));
+        let session = Session::open(&app, "socket", Arc::new(Context::new(store.clone(), human)));
         let created = session
             .invoke(
                 "project.create",

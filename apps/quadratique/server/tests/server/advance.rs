@@ -540,7 +540,7 @@ impl Ledger {
         let context = Context::watching(store.clone(), human, watcher.looks());
         let session = Session::open(
             &application().expect("the application"),
-            "cli",
+            "socket",
             Arc::new(context),
         );
         Ledger {

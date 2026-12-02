@@ -442,8 +442,8 @@ mod tests {
             assert!(is_deep_link(page), "{page}");
         }
         for other in [
-            "/cli",
-            "/cli/capabilities",
+            "/socket",
+            "/socket/capabilities",
             "/server",
             "/server/stop",
             "/session",

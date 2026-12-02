@@ -15,7 +15,9 @@ use acid_cat_core::Kind;
 use acid_cat_core::cli::{CliOptions, CliOutput, OutputForm, exit, run_cli_process};
 use quadratique_server::app::{CATALOG_JSON, Context, application};
 use quadratique_server::domain::Binding;
-use quadratique_server::server::TARGET;
+
+/// The target that the command line serves.
+const CLI_TARGET: &str = "cli";
 
 fn main() {
     let runtime = match tokio::runtime::Runtime::new() {
@@ -39,7 +41,7 @@ async fn run(args: Vec<String>) -> i32 {
         .output(CliOutput::new().switch(["--json"], OutputForm::Json));
     options.commands = commands::all();
     let catalog = serde_json::from_str(CATALOG_JSON).unwrap_or_default();
-    let words = route::Words::of(&catalog, TARGET);
+    let words = route::Words::of(&catalog, CLI_TARGET);
     if let Some(message) = words.human_words_on_several(&args) {
         eprintln!("{message}");
         return exit::INVALID_INPUT;
