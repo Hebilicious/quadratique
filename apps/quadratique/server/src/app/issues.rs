@@ -10,13 +10,14 @@ use super::catalog::capability;
 use super::cursor::Listing;
 use super::human_word::HumanWord;
 use super::lifecycle::apply;
+use super::links::add_link;
 use super::model::{
     self, Issue, IssueAnswer, IssueSummary, LandedCommit, Note, Relation, Source, Work,
 };
 use super::{Context, Refused, finish};
 use crate::domain::{
-    Assignee, Caller, Category, Confidence, Event, Link, Outcome, RelationChange, create_status,
-    decide_on_word, uses_human_word,
+    Assignee, Caller, Category, Confidence, Event, Link, Outcome, RelationChange, STACKED_ON,
+    create_status, decide_on_word, uses_human_word,
 };
 use crate::git::remote;
 use crate::git::repository::{GIT_LIMIT, Repository as GitRepository};
@@ -424,7 +425,8 @@ pub(super) struct CreateInput {
     #[serde(default)]
     labels: Vec<String>,
     parent: Option<String>,
-    origin: Option<String>,
+    discovered_from: Option<String>,
+    stacked_on: Option<String>,
     assignee: Option<Assignee>,
     milestone: Option<String>,
     due: Option<String>,
@@ -466,7 +468,12 @@ async fn create_issue(context: &Context, input: CreateInput) -> Result<Created, 
             let project = caller_project(tx, input.project.as_deref(), &caller)?;
             let workflow = model::workflow(&project.workflow)?;
             let status = create_status(&workflow, input.status.as_deref())?;
-            for linked in input.parent.iter().chain(&input.origin) {
+            for linked in input
+                .parent
+                .iter()
+                .chain(&input.discovered_from)
+                .chain(&input.stacked_on)
+            {
                 require_issue(tx, linked)?;
             }
             let created = tx.create_issue(&NewIssue {
@@ -493,8 +500,11 @@ async fn create_issue(context: &Context, input: CreateInput) -> Result<Created, 
                     created.id()
                 )));
             };
-            if let Some(origin) = &input.origin {
-                tx.add_relation(&id, "discovered-from", origin)?;
+            if let Some(found_in) = &input.discovered_from {
+                add_link(tx, &id, "discovered-from", found_in)?;
+            }
+            if let Some(base) = &input.stacked_on {
+                add_link(tx, &id, STACKED_ON, base)?;
             }
             Ok((true, id))
         })

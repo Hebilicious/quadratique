@@ -8,7 +8,7 @@ async fn a_repeated_client_key_gives_the_first_issue_and_a_different_input_confl
     let board = start().await;
     board.project("DEM").await;
     let worker = board.agent("finder");
-    let origin = board.issue("Port the tokenizer").await;
+    let found_in = board.issue("Port the tokenizer").await;
     let input = json!({
         "key": "finder-7f3a",
         "acceptance": "It is done.",
@@ -16,7 +16,7 @@ async fn a_repeated_client_key_gives_the_first_issue_and_a_different_input_confl
         "description": "Found while porting.",
         "labels": ["bug", "parser"],
         "priority": 2,
-        "origin": origin,
+        "discoveredFrom": found_in,
     });
 
     let first = board.ok(&worker, "issue.create", input.clone()).await;
@@ -24,7 +24,7 @@ async fn a_repeated_client_key_gives_the_first_issue_and_a_different_input_confl
     let id = first["issue"]["id"].as_str().expect("an id").to_owned();
     let relations = board.get(&id).await["relations"].clone();
     assert_eq!(relations[0]["kind"], "discovered-from");
-    assert_eq!(relations[0]["issue"], origin);
+    assert_eq!(relations[0]["issue"], found_in);
 
     board
         .ok(&worker, "issue.claim", json!({ "issue": id }))
@@ -39,6 +39,65 @@ async fn a_repeated_client_key_gives_the_first_issue_and_a_different_input_confl
     changed["title"] = json!("Tokenizer drops spaces");
     let failure = board.failure(&worker, "issue.create", changed).await;
     assert_eq!(failure, json!({ "_tag": "KeyConflict", "issue": id }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_with_stacked_on_adds_the_link_in_the_same_write() {
+    let board = start().await;
+    board.project("DEM").await;
+    let worker = board.agent("finder");
+    let base = board.issue("Parse the headers").await;
+
+    let created = board
+        .ok(
+            &worker,
+            "issue.create",
+            json!({ "acceptance": "It is done.", "title": "Parse the body", "stackedOn": base }),
+        )
+        .await;
+
+    let id = created["issue"]["id"].as_str().expect("an id");
+    let relations = board.get(id).await["relations"].clone();
+    assert_eq!(relations.as_array().map(Vec::len), Some(1), "{relations}");
+    assert_eq!(relations[0]["kind"], "stacked-on");
+    assert_eq!(relations[0]["issue"], base);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_whose_stacked_on_link_is_refused_creates_no_issue() {
+    let board = start().await;
+    board.project("DEM").await;
+    let worker = board.agent("finder");
+    let parent = board.issue("Export to CSV").await;
+    let count = |listed: serde_json::Value| listed["items"].as_array().map(Vec::len);
+    let before = count(board.ok(&worker, "issue.list", json!({})).await);
+
+    let cycle = board
+        .failure(
+            &worker,
+            "issue.create",
+            json!({
+                "acceptance": "It is done.",
+                "title": "Write the rows",
+                "parent": parent,
+                "stackedOn": parent,
+            }),
+        )
+        .await;
+    let unknown = board
+        .failure(
+            &worker,
+            "issue.create",
+            json!({ "acceptance": "It is done.", "title": "Write the rows", "stackedOn": "DEM-99" }),
+        )
+        .await;
+
+    assert_eq!(cycle["_tag"], "Cycle", "{cycle}");
+    assert_eq!(unknown["_tag"], "NotFound", "{unknown}");
+    assert_eq!(
+        count(board.ok(&worker, "issue.list", json!({})).await),
+        before
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
