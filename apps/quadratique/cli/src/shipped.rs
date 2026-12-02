@@ -44,12 +44,10 @@ mod tests {
     const SKILL: &str = include_str!("skill/SKILL.md");
     #[test]
     fn the_text_this_build_writes_is_listed() {
-        for (name, text, digests) in [("SKILL_MD", SKILL, SKILL_MD)] {
-            let digest = digest(text.as_bytes());
-            assert!(
-                digests.contains(&digest.as_str()),
-                "The skill text changed: add \"{digest}\" at the end of {name} in apps/quadratique/cli/src/shipped.rs, and keep the previous text in apps/quadratique/cli/tests/fixtures/skill/quadratique-<commit>/."
-            );
-        }
+        let digest = digest(SKILL.as_bytes());
+        assert!(
+            SKILL_MD.contains(&digest.as_str()),
+            "The skill text changed: add \"{digest}\" at the end of SKILL_MD in apps/quadratique/cli/src/shipped.rs, and keep the previous text in apps/quadratique/cli/tests/fixtures/skill/quadratique-<commit>/."
+        );
     }
 }
