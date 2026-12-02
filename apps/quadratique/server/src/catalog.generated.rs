@@ -34,6 +34,9 @@ pub type AsOf = serde_json::Value;
 pub type Assignee = serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BadCursor {}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BaseNotMerged {
     pub bases: Vec<IssueId>,
     pub issue: IssueId,
@@ -131,6 +134,9 @@ pub struct Held {
     pub claim: Claim,
     pub issue: IssueId,
 }
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HumanOnly {}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Issue {
@@ -268,6 +274,12 @@ pub enum Move {
 pub struct NameTaken {
     pub view: SavedViewId,
 }
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NoProject {}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NoWorkingCopy {}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NotClaimed {
@@ -986,11 +998,17 @@ pub enum FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlo
     NoCompletedStatus {
         project: ProjectKey,
     },
-    NoProject {},
+    NoProject(NoProject),
     NotFound(NotFound),
     TooManyBlocks {
         limit: i64,
     },
+}
+
+impl From<NoProject> for FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks {
+    fn from(failure: NoProject) -> Self {
+        FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks::NoProject(failure)
+    }
 }
 
 impl From<NotFound> for FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks {
@@ -1002,9 +1020,15 @@ impl From<NotFound> for FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFo
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
 pub enum FailureBadCursorOrNotFoundOrUnknownCommit {
-    BadCursor {},
+    BadCursor(BadCursor),
     NotFound(NotFound),
     UnknownCommit(UnknownCommit),
+}
+
+impl From<BadCursor> for FailureBadCursorOrNotFoundOrUnknownCommit {
+    fn from(failure: BadCursor) -> Self {
+        FailureBadCursorOrNotFoundOrUnknownCommit::BadCursor(failure)
+    }
 }
 
 impl From<NotFound> for FailureBadCursorOrNotFoundOrUnknownCommit {
@@ -1022,7 +1046,7 @@ impl From<UnknownCommit> for FailureBadCursorOrNotFoundOrUnknownCommit {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
 pub enum FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaultBranchOrRepositoryChangedOrScanFailedOrUnknownStatus {
-    NoProject {},
+    NoProject(NoProject),
     NotAfterMerge {
         status: Status,
         statuses: Vec<Status>,
@@ -1041,6 +1065,12 @@ pub enum FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaul
         problem: String,
     },
     UnknownStatus(UnknownStatus),
+}
+
+impl From<NoProject> for FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaultBranchOrRepositoryChangedOrScanFailedOrUnknownStatus {
+    fn from(failure: NoProject) -> Self {
+        FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaultBranchOrRepositoryChangedOrScanFailedOrUnknownStatus::NoProject(failure)
+    }
 }
 
 impl From<NotFound> for FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaultBranchOrRepositoryChangedOrScanFailedOrUnknownStatus {
@@ -1074,7 +1104,7 @@ pub enum FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReadyNotReadyRe
 pub enum FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReady {
     BaseNotMerged(BaseNotMerged),
     Held(Held),
-    NoWorkingCopy {},
+    NoWorkingCopy(NoWorkingCopy),
     NotFound(NotFound),
     NotReady {
         blockers: Vec<IssueId>,
@@ -1097,6 +1127,12 @@ impl From<Held> for FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotRead
     }
 }
 
+impl From<NoWorkingCopy> for FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReady {
+    fn from(failure: NoWorkingCopy) -> Self {
+        FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReady::NoWorkingCopy(failure)
+    }
+}
+
 impl From<NotFound> for FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReady {
     fn from(failure: NotFound) -> Self {
         FailureBaseNotMergedOrHeldOrNoWorkingCopyOrNotFoundOrNotReady::NotFound(failure)
@@ -1111,7 +1147,7 @@ pub enum FailureBaseNotMergedOrCycleOrKeyConflictOrNoProjectOrNotFoundOrUnknownS
     KeyConflict {
         issue: IssueId,
     },
-    NoProject {},
+    NoProject(NoProject),
     NotFound(NotFound),
     UnknownStatus(UnknownStatus),
 }
@@ -1125,6 +1161,12 @@ impl From<BaseNotMerged> for FailureBaseNotMergedOrCycleOrKeyConflictOrNoProject
 impl From<Cycle> for FailureBaseNotMergedOrCycleOrKeyConflictOrNoProjectOrNotFoundOrUnknownStatus {
     fn from(failure: Cycle) -> Self {
         FailureBaseNotMergedOrCycleOrKeyConflictOrNoProjectOrNotFoundOrUnknownStatus::Cycle(failure)
+    }
+}
+
+impl From<NoProject> for FailureBaseNotMergedOrCycleOrKeyConflictOrNoProjectOrNotFoundOrUnknownStatus {
+    fn from(failure: NoProject) -> Self {
+        FailureBaseNotMergedOrCycleOrKeyConflictOrNoProjectOrNotFoundOrUnknownStatus::NoProject(failure)
     }
 }
 
@@ -1145,7 +1187,7 @@ impl From<UnknownStatus> for FailureBaseNotMergedOrCycleOrKeyConflictOrNoProject
 pub enum FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved {
     BaseNotMerged(BaseNotMerged),
     Held(Held),
-    HumanOnly {},
+    HumanOnly(HumanOnly),
     NotClaimed(NotClaimed),
     NotFound(NotFound),
     Resolved(Resolved),
@@ -1160,6 +1202,12 @@ impl From<BaseNotMerged> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOr
 impl From<Held> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved {
     fn from(failure: Held) -> Self {
         FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved::Held(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved {
+    fn from(failure: HumanOnly) -> Self {
+        FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved::HumanOnly(failure)
     }
 }
 
@@ -1230,8 +1278,14 @@ impl From<NotFound> for FailureBaseNotMergedOrCycleOrNotFoundOrSelfLink {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
 pub enum FailureNoProjectOrNotFound {
-    NoProject {},
+    NoProject(NoProject),
     NotFound(NotFound),
+}
+
+impl From<NoProject> for FailureNoProjectOrNotFound {
+    fn from(failure: NoProject) -> Self {
+        FailureNoProjectOrNotFound::NoProject(failure)
+    }
 }
 
 impl From<NotFound> for FailureNoProjectOrNotFound {
@@ -1245,7 +1299,7 @@ impl From<NotFound> for FailureNoProjectOrNotFound {
 pub enum FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound {
     BaseNotMerged(BaseNotMerged),
     Held(Held),
-    HumanOnly {},
+    HumanOnly(HumanOnly),
     NotFound(NotFound),
 }
 
@@ -1261,6 +1315,12 @@ impl From<Held> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound {
     }
 }
 
+impl From<HumanOnly> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound {
+    fn from(failure: HumanOnly) -> Self {
+        FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound::HumanOnly(failure)
+    }
+}
+
 impl From<NotFound> for FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound {
     fn from(failure: NotFound) -> Self {
         FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound::NotFound(failure)
@@ -1273,7 +1333,7 @@ pub enum FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrStaleOrUnknownS
     BaseNotMerged(BaseNotMerged),
     Cycle(Cycle),
     Held(Held),
-    HumanOnly {},
+    HumanOnly(HumanOnly),
     NotFound(NotFound),
     Stale {
         revision: i64,
@@ -1296,6 +1356,12 @@ impl From<Cycle> for FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrSta
 impl From<Held> for FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrStaleOrUnknownStatus {
     fn from(failure: Held) -> Self {
         FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrStaleOrUnknownStatus::Held(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrStaleOrUnknownStatus {
+    fn from(failure: HumanOnly) -> Self {
+        FailureBaseNotMergedOrCycleOrHeldOrHumanOnlyOrNotFoundOrStaleOrUnknownStatus::HumanOnly(failure)
     }
 }
 
@@ -1354,14 +1420,14 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
     DuplicateStatus {
         status: Status,
     },
-    HumanOnly {},
+    HumanOnly(HumanOnly),
     InvalidMove {
         r#move: Move,
         problem: FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUseInvalidMoveProblem,
         status: Status,
     },
     MergedBeforeBase(MergedBeforeBase),
-    NoWorkingCopy {},
+    NoWorkingCopy(NoWorkingCopy),
     NotFound(NotFound),
     RepositoryBound(RepositoryBound),
     StatusInUse {
@@ -1370,9 +1436,21 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
     },
 }
 
+impl From<HumanOnly> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+    fn from(failure: HumanOnly) -> Self {
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::HumanOnly(failure)
+    }
+}
+
 impl From<MergedBeforeBase> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: MergedBeforeBase) -> Self {
         FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::MergedBeforeBase(failure)
+    }
+}
+
+impl From<NoWorkingCopy> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+    fn from(failure: NoWorkingCopy) -> Self {
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::NoWorkingCopy(failure)
     }
 }
 
@@ -1541,7 +1619,7 @@ pub fn findings_import<C>() -> acid_cat_core::Capability<C, FindingsImportInput,
                 "type": "object"
             })),
             ("NoProject", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoProject"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -1618,7 +1696,7 @@ pub fn history_query<C>() -> acid_cat_core::Capability<C, HistoryQueryInput, His
         }))
         .failure_schemas::<FailureBadCursorOrNotFoundOrUnknownCommit, &str>([
             ("BadCursor", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/BadCursor"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -1681,7 +1759,7 @@ pub fn issue_advance<C>() -> acid_cat_core::Capability<C, IssueAdvanceInput, Iss
         }))
         .failure_schemas::<FailureNoProjectOrNotAfterMergeOrNotFoundOrNotInRepositoryOrNotOnDefaultBranchOrRepositoryChangedOrScanFailedOrUnknownStatus, &str>([
             ("NoProject", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoProject"
             })),
             ("NotAfterMerge", serde_json::json!({
                 "properties": {
@@ -1793,7 +1871,7 @@ pub fn issue_claim<C>() -> acid_cat_core::Capability<C, IssueClaimInput, IssueAn
                 "$ref": "#/$defs/Held"
             })),
             ("NoWorkingCopy", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoWorkingCopy"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -1963,7 +2041,7 @@ pub fn issue_create<C>() -> acid_cat_core::Capability<C, IssueCreateInput, Issue
                 "type": "object"
             })),
             ("NoProject", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoProject"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -2024,7 +2102,7 @@ pub fn issue_finish<C>() -> acid_cat_core::Capability<C, IssueFinishInput, Issue
                 "$ref": "#/$defs/Held"
             })),
             ("HumanOnly", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/HumanOnly"
             })),
             ("NotClaimed", serde_json::json!({
                 "$ref": "#/$defs/NotClaimed"
@@ -2245,7 +2323,7 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
         }))
         .failure_schemas::<FailureBadCursorOrNotFoundOrUnknownCommit, &str>([
             ("BadCursor", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/BadCursor"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -2303,7 +2381,7 @@ pub fn issue_ready<C>() -> acid_cat_core::Capability<C, IssueReadyInput, IssueRe
         }))
         .failure_schemas::<FailureNoProjectOrNotFound, &str>([
             ("NoProject", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoProject"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -2360,7 +2438,7 @@ pub fn issue_release<C>() -> acid_cat_core::Capability<C, IssueReleaseInput, Iss
                 "$ref": "#/$defs/Held"
             })),
             ("HumanOnly", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/HumanOnly"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -2495,7 +2573,7 @@ pub fn issue_update<C>() -> acid_cat_core::Capability<C, IssueUpdateInput, Issue
                 "$ref": "#/$defs/Held"
             })),
             ("HumanOnly", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/HumanOnly"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -2607,7 +2685,7 @@ pub fn issues_finish<C>() -> acid_cat_core::Capability<C, IssuesFinishInput, Iss
                             {
                                 "allOf": [
                                     {
-                                        "type": "object"
+                                        "$ref": "#/$defs/HumanOnly"
                                     },
                                     {
                                         "properties": {
@@ -2869,7 +2947,7 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                 "type": "object"
             })),
             ("HumanOnly", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/HumanOnly"
             })),
             ("InvalidMove", serde_json::json!({
                 "properties": {
@@ -2900,7 +2978,7 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                 "$ref": "#/$defs/MergedBeforeBase"
             })),
             ("NoWorkingCopy", serde_json::json!({
-                "type": "object"
+                "$ref": "#/$defs/NoWorkingCopy"
             })),
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
@@ -3800,6 +3878,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 }
             ]
         }))
+        .r#type("BadCursor", serde_json::json!({
+            "type": "object"
+        }))
         .r#type("BaseNotMerged", serde_json::json!({
             "properties": {
                 "bases": {
@@ -4074,6 +4155,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "issue",
                 "claim"
             ],
+            "type": "object"
+        }))
+        .r#type("HumanOnly", serde_json::json!({
             "type": "object"
         }))
         .r#type("Issue", serde_json::json!({
@@ -4460,6 +4544,12 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "required": [
                 "view"
             ],
+            "type": "object"
+        }))
+        .r#type("NoProject", serde_json::json!({
+            "type": "object"
+        }))
+        .r#type("NoWorkingCopy", serde_json::json!({
             "type": "object"
         }))
         .r#type("NotClaimed", serde_json::json!({

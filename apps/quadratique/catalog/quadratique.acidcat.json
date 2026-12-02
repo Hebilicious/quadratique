@@ -205,6 +205,9 @@
         }
       ]
     },
+    "BadCursor": {
+      "type": "object"
+    },
     "BaseNotMerged": {
       "properties": {
         "bases": {
@@ -479,6 +482,9 @@
         "issue",
         "claim"
       ],
+      "type": "object"
+    },
+    "HumanOnly": {
       "type": "object"
     },
     "Issue": {
@@ -865,6 +871,12 @@
       "required": [
         "view"
       ],
+      "type": "object"
+    },
+    "NoProject": {
+      "type": "object"
+    },
+    "NoWorkingCopy": {
       "type": "object"
     },
     "NotClaimed": {
@@ -1448,7 +1460,7 @@
           "type": "object"
         },
         "NoProject": {
-          "type": "object"
+          "$ref": "#/$defs/NoProject"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -1528,7 +1540,7 @@
       },
       "failures": {
         "BadCursor": {
-          "type": "object"
+          "$ref": "#/$defs/BadCursor"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -1594,7 +1606,7 @@
       },
       "failures": {
         "NoProject": {
-          "type": "object"
+          "$ref": "#/$defs/NoProject"
         },
         "NotAfterMerge": {
           "properties": {
@@ -1709,7 +1721,7 @@
           "$ref": "#/$defs/Held"
         },
         "NoWorkingCopy": {
-          "type": "object"
+          "$ref": "#/$defs/NoWorkingCopy"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -1884,7 +1896,7 @@
           "type": "object"
         },
         "NoProject": {
-          "type": "object"
+          "$ref": "#/$defs/NoProject"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -1949,7 +1961,7 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "type": "object"
+          "$ref": "#/$defs/HumanOnly"
         },
         "NotClaimed": {
           "$ref": "#/$defs/NotClaimed"
@@ -2184,7 +2196,7 @@
       },
       "failures": {
         "BadCursor": {
-          "type": "object"
+          "$ref": "#/$defs/BadCursor"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2245,7 +2257,7 @@
       },
       "failures": {
         "NoProject": {
-          "type": "object"
+          "$ref": "#/$defs/NoProject"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2307,7 +2319,7 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "type": "object"
+          "$ref": "#/$defs/HumanOnly"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2447,7 +2459,7 @@
           "$ref": "#/$defs/Held"
         },
         "HumanOnly": {
-          "type": "object"
+          "$ref": "#/$defs/HumanOnly"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"
@@ -2561,7 +2573,7 @@
                 {
                   "allOf": [
                     {
-                      "type": "object"
+                      "$ref": "#/$defs/HumanOnly"
                     },
                     {
                       "properties": {
@@ -2834,7 +2846,7 @@
           "type": "object"
         },
         "HumanOnly": {
-          "type": "object"
+          "$ref": "#/$defs/HumanOnly"
         },
         "InvalidMove": {
           "properties": {
@@ -2865,7 +2877,7 @@
           "$ref": "#/$defs/MergedBeforeBase"
         },
         "NoWorkingCopy": {
-          "type": "object"
+          "$ref": "#/$defs/NoWorkingCopy"
         },
         "NotFound": {
           "$ref": "#/$defs/NotFound"

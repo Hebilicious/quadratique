@@ -16,7 +16,7 @@ fileGroups:
 
 tasks:
   write:
-    description: "Render quadratique.pkl to quadratique.acidcat.json, in canonical form."
+    description: "Render quadratique.pkl to quadratique.acidcat.json, in canonical form, and generate the declarations of the server and of the web app."
     script: |
       set -eu
       mkdir -p "$workspaceRoot/.tmp"
@@ -26,12 +26,13 @@ tasks:
       acid-cat format --write "$run/quadratique.acidcat.json"
       mv "$run/quadratique.acidcat.json" quadratique.acidcat.json
       acid-cat generate quadratique.acidcat.json --core rust --out ../server/src/catalog.generated.rs
+      acid-cat generate quadratique.acidcat.json --core effect --out ../web/src/core/catalog.generated.ts
     inputs: ["@group(source)", "package.json", "/.prototools"]
-    outputs: ["quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs"]
+    outputs: ["quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs", "/apps/quadratique/web/src/core/catalog.generated.ts"]
     toolchains: ["system", "node"]
 
   check:
-    description: "Fail when quadratique.acidcat.json is not what quadratique.pkl renders, when the server's generated declarations are not what it generates, or when acid-cat check --strict refuses it."
+    description: "Fail when quadratique.acidcat.json is not what quadratique.pkl renders, when the generated declarations of the server or of the web app are not what it generates, or when acid-cat check --strict refuses it."
     script: |
       set -eu
       mkdir -p "$workspaceRoot/.tmp"
@@ -44,7 +45,8 @@ tasks:
         exit 1
       fi
       acid-cat generate quadratique.acidcat.json --core rust --out ../server/src/catalog.generated.rs --check
+      acid-cat generate quadratique.acidcat.json --core effect --out ../web/src/core/catalog.generated.ts --check
       acid-cat check --strict quadratique.acidcat.json
-    inputs: ["@group(source)", "quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs", "package.json", "/.prototools"]
+    inputs: ["@group(source)", "quadratique.acidcat.json", "/apps/quadratique/server/src/catalog.generated.rs", "/apps/quadratique/web/src/core/catalog.generated.ts", "package.json", "/.prototools"]
     toolchains: ["system", "node"]
     tags: ["candidate"]

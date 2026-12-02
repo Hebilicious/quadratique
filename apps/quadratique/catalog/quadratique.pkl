@@ -91,11 +91,8 @@ local function failure(fields: Dynamic, names: Listing<String>): Dynamic = new {
   when (!names.isEmpty) { required { ...names } }
 }
 
-/// The failures that carry no data. Each capability declares them in place: a shared type has nothing to share.
-local dataless = Set("BadCursor", "HumanOnly", "NoProject", "NoWorkingCopy")
-
 local function failures(tags: Listing<String>): Mapping<String, Dynamic> = new {
-  for (tag in tags) { [tag] = if (dataless.contains(tag)) new Dynamic { type = "object" } else module.ref(tag) }
+  for (tag in tags) { [tag] = module.ref(tag) }
 }
 
 local function tagged(tag: String, value: String, fields: Dynamic, names: Listing<String>): Dynamic = new {
@@ -642,10 +639,13 @@ types {
     kind { type = "string"; enum { "issue"; "project"; "view" } }
     id = string(64, null)
   }, new Listing { "kind"; "id" })
+  ["NoProject"] = failure(new Dynamic {}, new Listing {})
+  ["NoWorkingCopy"] = failure(new Dynamic {}, new Listing {})
   ["Held"] = failure(new Dynamic {
     issue = module.ref("IssueId")
     claim = module.ref("Claim")
   }, new Listing { "issue"; "claim" })
+  ["HumanOnly"] = failure(new Dynamic {}, new Listing {})
   ["NotClaimed"] = failure(new Dynamic {
     issue = module.ref("IssueId")
   }, new Listing { "issue" })
@@ -676,6 +676,7 @@ types {
   ["RepositoryBound"] = failure(new Dynamic {
     project = module.ref("ProjectKey")
   }, new Listing { "project" })
+  ["BadCursor"] = failure(new Dynamic {}, new Listing {})
   ["NameTaken"] = failure(new Dynamic { view = module.ref("SavedViewId") }, new Listing { "view" })
 }
 

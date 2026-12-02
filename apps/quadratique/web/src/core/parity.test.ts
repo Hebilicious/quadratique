@@ -29,6 +29,16 @@ test("the page's core registers the shared catalog's targets, and every capabili
   );
 });
 
+test("the page's core declares each of its capabilities and events as the shared catalog does", () => {
+  const page = App.document(app);
+  for (const [id, capability] of Object.entries(page.capabilities)) {
+    expect({ id, capability }).toEqual({ id, capability: sharedCatalog.capabilities[id] });
+  }
+  for (const [id, event] of Object.entries(page.events ?? {})) {
+    expect({ id, event }).toEqual({ id, event: sharedCatalog.events?.[id] });
+  }
+});
+
 function server(answers: {
   readonly outcome: Outcome<unknown, unknown>;
   readonly occurrence: Occurrence;

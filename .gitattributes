@@ -3,3 +3,4 @@
 
 # acid-cat generate writes it from the catalog: reviews and language statistics skip it.
 apps/quadratique/server/src/catalog.generated.rs linguist-generated
+apps/quadratique/web/src/core/catalog.generated.ts linguist-generated
