@@ -35,8 +35,6 @@ const SEVERAL_ISSUES: &str = "Nothing was started. To act on these issues togeth
 const COMMAND_LINE_ONLY: &str = "Nothing was started. This command works only on the command line: \
      run it outside the sandbox, or ask the human to.";
 
-const NOT_A_COMMAND: &str = "Nothing was started. `quadratique --help` lists the commands.";
-
 fn plain(message: &str) -> bool {
     message.starts_with("Cannot reach the Quadratique server from here: ")
         && message.ends_with(". Nothing was started.")
@@ -70,9 +68,16 @@ fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_comman
         (&["history", "query"], "history.query"),
         (&["call", "issue.ready", "{}"], "issue.ready"),
     ];
-    let without_a_tool: [&[&str]; 9] = [
+    let without_a_tool: [&[&str]; 8] = [
         &["init"],
-        &["issue", "advance", "--issue", "DEM-1"],
+        &[
+            "issue",
+            "advance",
+            "--commit",
+            "0123456789abcdef0123456789abcdef01234567",
+            "--status",
+            "done",
+        ],
         &["token", "list"],
         &["project", "list"],
         &["project", "create", "--key", "NEW", "--name", "New"],
@@ -87,7 +92,6 @@ fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_comman
             "[]",
         ],
         &["call", "project.list", "{}"],
-        &["list"],
         &["watch", "issue.changed"],
     ];
     let not_commands: [&[&str]; 8] = [
@@ -149,16 +153,32 @@ fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_comman
             "{args:?}: {message}"
         );
     }
+    // The command line refuses these itself, before anything reaches the server.
     for args in not_commands {
         let refused = home.quadratique(&repository.root).args(args).run();
-        assert_eq!(refused.code, UNAVAILABLE, "{args:?}: {refused:?}");
-        let message = message_of(&refused);
         assert!(
-            message.starts_with("Cannot reach the Quadratique server from here: ")
-                && message.ends_with(NOT_A_COMMAND),
-            "{args:?}: {message}"
+            matches!(refused.code, 2 | 3),
+            "{args:?}: a usage error, not the server: {refused:?}"
+        );
+        assert!(
+            !refused.stderr.contains("Cannot reach"),
+            "{args:?}: {refused:?}"
         );
     }
+    // `list` reads each forwarded capability's availability from the server: with none, they are unavailable.
+    let listed = home.quadratique(&repository.root).args(["list"]).run();
+    assert_eq!(listed.code, 0, "{listed:?}");
+    let items: serde_json::Value = serde_json::from_str(&listed.stdout).expect("list is JSON");
+    let available = |id: &str| {
+        items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == id)
+            .map(|item| item["available"].clone())
+    };
+    assert_eq!(available("issue.ready"), Some(json!(false)), "{items}");
+    assert_eq!(available("server.status"), Some(json!(true)), "{items}");
     let ui = message_of(&home.quadratique(&repository.root).args(["ui"]).run());
     assert!(plain(&ui), "a person runs `ui`: {ui}");
 }

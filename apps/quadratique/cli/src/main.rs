@@ -2,6 +2,7 @@ mod agents_line;
 mod background;
 mod caller;
 mod commands;
+mod forward;
 mod init;
 mod mcp;
 mod process;
@@ -42,15 +43,7 @@ async fn run(args: Vec<String>) -> i32 {
         eprintln!("{message}");
         return exit::INVALID_INPUT;
     }
-    let server: Arc<dyn Provider> = if words.call_the_server(&args) {
-        match remote(words.mcp_tool(&args)).await {
-            Ok(client) => Arc::new(client.http()),
-            Err(failure) => return fail(failure),
-        }
-    } else {
-        route::not_called()
-    };
-    let app = match application(server) {
+    let app = match application(forward::server(route::McpTools::of(&catalog))) {
         Ok(app) => app,
         Err(problems) => return fail(CallFailure::new(Kind::Internal, problems.join("; "))),
     };

@@ -309,9 +309,6 @@ impl LifeError {
             McpTool::Absent => "Nothing was started. This command works only on the command line: \
                  run it outside the sandbox, or ask the human to."
                 .to_owned(),
-            McpTool::NotACommand => {
-                "Nothing was started. `quadratique --help` lists the commands.".to_owned()
-            }
         };
         cannot_reach(reason, &outcome)
     }
