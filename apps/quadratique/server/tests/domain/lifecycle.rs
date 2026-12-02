@@ -756,15 +756,20 @@ mod ref_watcher_merge {
     }
 
     #[test]
-    fn row_2_a_trailer_leaves_an_issue_whose_holder_is_still_at_work() {
+    fn row_2_a_trailer_lands_an_issue_whose_holder_is_still_at_work() {
         for board in boards() {
             let issue = claimed(board.issue(board.in_progress), claim_of(&agent()));
+            let Ok(Outcome::Changed(change)) =
+                decide(&trailer_landing(), &issue, &human(), &board.project)
+            else {
+                panic!("{}: the trailer lands the issue", board.label);
+            };
             assert_eq!(
-                decide(&trailer_landing(), &issue, &human(), &board.project),
-                Ok(Outcome::Unchanged),
+                change.status, board.project.workflow.moves.merge,
                 "{}",
                 board.label
             );
+            assert_eq!(change.claim, ClaimAfter::Ended, "{}", board.label);
         }
     }
 }

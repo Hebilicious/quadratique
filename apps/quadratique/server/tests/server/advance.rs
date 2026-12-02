@@ -314,7 +314,7 @@ async fn a_rebind_between_the_look_and_the_write_moves_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_squash_with_refs_before_the_holders_finish_waits_in_review_and_is_left() {
+async fn a_squash_with_refs_before_the_holders_finish_is_merged_and_advanced() {
     let space = Workspace::new(&AFTER_THE_MERGE).await;
     let issue = space
         .issue(json!({ "acceptance": "It is done.", "title": "Parse the headers" }))
@@ -344,10 +344,10 @@ async fn a_squash_with_refs_before_the_holders_finish_waits_in_review_and_is_lef
             json!({ "issue": issue, "evidence": "the tests pass" }),
         )
         .await;
-    assert_eq!(space.status(&issue).await, "in-review");
+    assert_eq!(space.status(&issue).await, "merged");
 
-    assert_eq!(space.advanced(&squash).await, (vec![], vec![issue.clone()]));
-    assert_eq!(space.status(&issue).await, "in-review");
+    assert_eq!(space.advanced(&squash).await, (vec![issue.clone()], vec![]));
+    assert_eq!(space.status(&issue).await, "deployed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -134,8 +134,7 @@ earlier build is recreated.
       the claim was taken reaches the landed work and differs from it), whatever the issue's
       status, before its `close` too. For an issue without a claim, it counts in any status.
     - a trailer landing: a commit on the default branch or its upstream says `Refs: <issue>`.
-      For a claimed issue it counts only in the workflow's `review` status; for an unclaimed
-      issue, in any status.
+      It counts in any status, before the `close` too.
 
     A resolved issue, or one at the `merge` status, ignores both. A landing that the guard
     refuses is held: the landing is recorded as for any landing, B stays where it is, and B is
@@ -170,7 +169,7 @@ the workflow's `claim` status is before its `merge` status; otherwise the claim 
 reason. "Merge or later" means the workflow's `merge` status or a later status that is not
 canceled.
 
-| A's stage | B claim, verified to start from A's branch (rule 8) | B claim, not so verified | A move of B to merge or later | Branch landing of B | Trailer landing of B (B in review, or unclaimed) |
+| A's stage | B claim, verified to start from A's branch (rule 8) | B claim, not so verified | A move of B to merge or later | Branch landing of B | Trailer landing of B |
 |---|---|---|---|---|---|
 | Before review | `NotReady` (`stacked`, A) | `NotReady` (`stacked`, A) | `BaseNotMerged` | held | held |
 | In review | claimed | `NotReady` (`stacked`, A) | `BaseNotMerged` | held | held |
@@ -220,7 +219,7 @@ session test in `cli/src/mcp.rs`.
 
 - **Use `blocks`.** It makes B wait until A is resolved, after the merge, which is the wait
   that this link removes.
-- **Hold B's landing by ignoring it, as for a trailer landing before `close`.** B would then
+- **Hold B's landing by ignoring it, as was once done for a trailer landing before `close`.** B would then
   stay in review after its bases merge, and someone would have to move it by hand. A held
   landing is known to be B's, so Quadratique moves B itself.
 - **At most one base for each issue.** The rules generalise to several bases without new
