@@ -705,7 +705,9 @@ local function finishInput(name: String): Dynamic = new {
   required { "issue"; "evidence" }
 }
 
-local finishFailures = failures(new Listing { "NotFound"; "Held"; "HumanOnly"; "BaseNotMerged"; "NotClaimed"; "Resolved" })
+local finishTags = new Listing { "NotFound"; "Held"; "HumanOnly"; "BaseNotMerged"; "NotClaimed"; "Resolved" }
+
+local finishFailures = failures(finishTags)
 
 local function finishSeveralInput(name: String): Dynamic = new {
   type = "object"
@@ -737,10 +739,20 @@ local function finishSeveralFailures(tag: String): Mapping<String, Dynamic> = ne
   [tag] = failure(new Dynamic {
     issue = module.ref("IssueId")
     failure {
-      type = "object"
-      description = "The failure of `issue.finish` on that issue."
-      properties { ["_tag"] { type = "string" } }
-      required { "_tag" }
+      description = "The failure of `issue.finish` on that issue, with its `_tag`."
+      oneOf {
+        for (name, schema in finishFailures) {
+          new Dynamic {
+            allOf {
+              schema
+              new Dynamic {
+                properties { ["_tag"] { ["const"] = name } }
+                required { "_tag" }
+              }
+            }
+          }
+        }
+      }
     }
   }, new Listing { "issue"; "failure" })
 }

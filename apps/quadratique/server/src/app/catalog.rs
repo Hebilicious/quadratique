@@ -1,11 +1,7 @@
 use std::sync::LazyLock;
 
-use acid_cat_core::Capability;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use super::Context;
 use crate::domain::Workflow;
 
 pub const CATALOG_JSON: &str = include_str!("quadratique.acidcat.json");
@@ -29,36 +25,6 @@ fn member<'a>(value: &'a Value, path: &str) -> &'a Value {
     value
         .pointer(path)
         .unwrap_or_else(|| panic!("the catalog has no {path}"))
-}
-
-fn text(value: &Value, path: &str) -> String {
-    member(value, path)
-        .as_str()
-        .unwrap_or_else(|| panic!("{path} of the catalog is not a string"))
-        .to_owned()
-}
-
-fn names(value: &Value, path: &str) -> Vec<String> {
-    member(value, path)
-        .as_array()
-        .unwrap_or_else(|| panic!("{path} of the catalog is not a list"))
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
-}
-
-fn entries(value: &Value, path: &str) -> Vec<(String, Value)> {
-    value
-        .pointer(path)
-        .and_then(Value::as_object)
-        .map(|object| {
-            object
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 pub fn default_workflow() -> Result<Workflow, String> {
@@ -94,24 +60,4 @@ pub fn input_refusal(capability: &str, input: &Value) -> Option<String> {
 
 pub fn types() -> Value {
     member(&CATALOG, "/$defs").clone()
-}
-
-type Declared<I, O> = Capability<Context, I, O, Value, I>;
-
-fn declared(id: &str) -> (Capability<Context>, Value) {
-    let spec = member(&CATALOG, &format!("/capabilities/{id}")).clone();
-    let mut capability =
-        Capability::new(id, text(&spec, "/description")).audience(names(&spec, "/audience"));
-    if spec.get("readOnly") == Some(&Value::Bool(true)) {
-        capability = capability.read_only();
-    }
-    (capability, spec)
-}
-
-pub fn capability<I: DeserializeOwned, O: Serialize>(id: &str) -> Declared<I, O> {
-    let (capability, spec) = declared(id);
-    capability
-        .input_schema::<I>(member(&spec, "/input").clone())
-        .output_schema::<O>(member(&spec, "/output").clone())
-        .failure_schemas::<Value, _>(entries(&spec, "/failures"))
 }
