@@ -369,12 +369,12 @@ A kept file is also a warning. The answer then starts with a `warnings` list tha
 kept file and the command that prints this build's text of it, for example:
 
 ```json
-{"warnings":[".agents/skills/quadratique/SKILL.md was kept: a person changed it, so it lacks this build's text. Merge that text into it: quadratique init --print SKILL.md"],"files":{...}}
+{"warnings":[".agents/skills/quadratique/SKILL.md was kept: a person changed it, so it lacks this build's text. Merge that text into it: quadratique init print SKILL.md"],"files":{...}}
 ```
 
-`quadratique init --print SKILL.md` writes this build's `SKILL.md` to standard output as it is, not
+`quadratique init print SKILL.md` writes this build's `SKILL.md` to standard output as it is, not
 wrapped in JSON, so that you or an agent can compare it with the kept file and merge the two.
-`--print AGENTS.md` gives the line. `--print` needs
+`init print AGENTS.md` gives the line. `init print` needs
 no repository and no server and writes nothing, so it works in a sandbox that cannot reach the
 server. Any other name is refused with the list of names it knows.
 
@@ -794,7 +794,7 @@ checkout of each project's repository, as `quadratique init --dry-run` does. It 
   there (`cd <repository> && quadratique init`, see "Update a repository's skill after an
   upgrade");
 - `kept`: each repository with a skill file that a person changed, with a warning that names the
-  file and the command that prints this build's text of it (`quadratique init --print SKILL.md`),
+  file and the command that prints this build's text of it (`quadratique init print SKILL.md`),
   for an agent to merge with the custom instructions;
 - `noSkill`: the repositories whose main checkout holds no skill. When a worktree or another
   branch holds it, run `quadratique init --dry-run` there;

@@ -1,8 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use acid_cat_core::cli::{CliIo, exit};
-use acid_cat_core::{Kind, Outcome};
+use acid_cat_core::{CallFailure, Kind, Outcome};
 use quadratique_server::app::input_refusal;
 use quadratique_server::domain::Binding;
 use quadratique_server::git::{default_branch, environment};
@@ -11,10 +10,8 @@ use serde_json::{Map, Value, json};
 use crate::agents_line;
 use crate::background;
 use crate::caller;
-use crate::commands::{self, print_json, report};
+use crate::commands::{self, refused};
 use crate::shipped;
-
-pub const USAGE: &str = "init [--key <KEY>] [--name <name>] [--default-branch <branch>] [--dry-run] | init --print <SKILL.md|AGENTS.md>: set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from --key, else from the folder's name; default branch from --default-branch, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it. --dry-run writes nothing, starts no server, and answers what init would do. --print writes this build's text of one file (AGENTS.md: its line) to standard output as it is, to merge into a kept file; it needs no repository and no server. Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it prints the commit to run.";
 
 struct SkillFile {
     path: &'static str,
@@ -33,14 +30,18 @@ const COMMIT_MESSAGE: &str = "Use Quadratique for issues";
 const LINK_DEPTH: usize = 40;
 const KEPT: &str = "different: yours is kept";
 
-struct Request {
+/// The input of `workspace.init`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct Request {
     key: Option<String>,
     name: Option<String>,
     default_branch: Option<String>,
+    #[serde(default)]
     dry_run: bool,
 }
 
-/// The texts `init --print` gives, by the name an agent passes.
+/// The texts `init print` gives, by the name an agent passes.
 fn printable() -> [(&'static str, String); 2] {
     [
         ("SKILL.md", SKILL_FILES[0].text.to_owned()),
@@ -48,30 +49,21 @@ fn printable() -> [(&'static str, String); 2] {
     ]
 }
 
-/// Writes the build's text raw, so that an agent can merge it with a file a person changed. It
-/// needs no repository and no server, and writes nothing.
-fn print_text(name: &str, io: &mut CliIo) -> i32 {
+/// The build's text of one setup file, which the command line writes as it is, so that an agent can merge it with a
+/// file a person changed. It needs no repository and no server, and writes nothing.
+pub fn text(name: &str) -> Result<String, CallFailure> {
     let texts = printable();
-    let Some((_, text)) = texts.iter().find(|(known, _)| *known == name) else {
-        let known: Vec<&str> = texts.iter().map(|(known, _)| *known).collect();
-        return report(
-            io,
-            Kind::InvalidInput,
-            format!("init --print knows {}, not {name:?}.", known.join(", ")),
-        );
-    };
-    let mut stdout = std::io::stdout().lock();
-    match stdout
-        .write_all(text.as_bytes())
-        .and_then(|()| stdout.flush())
-    {
-        Ok(()) => exit::VALUE,
-        Err(error) => report(
-            io,
-            Kind::Internal,
-            format!("Writing the text failed: {error}"),
-        ),
-    }
+    let known: Vec<&str> = texts.iter().map(|(known, _)| *known).collect();
+    texts
+        .into_iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, text)| text)
+        .ok_or_else(|| {
+            refused(
+                Kind::InvalidInput,
+                format!("init print knows {}, not {name:?}.", known.join(", ")),
+            )
+        })
 }
 
 fn file_name(shown: &str) -> &str {
@@ -85,7 +77,7 @@ fn file_name(shown: &str) -> &str {
 /// command that prints the build's text to merge into it.
 fn kept_warning(shown: &str) -> String {
     format!(
-        "{shown} was kept: a person changed it, so it lacks this build's text. Merge that text into it: quadratique init --print {}",
+        "{shown} was kept: a person changed it, so it lacks this build's text. Merge that text into it: quadratique init print {}",
         file_name(shown)
     )
 }
@@ -96,33 +88,6 @@ fn changed_meanwhile(shown: &str) -> String {
 
 fn blocked_warning(shown: &str, reason: &str) -> String {
     format!("{shown} cannot be written: {reason}. init stops there until that is fixed.")
-}
-
-fn request(words: &[&str]) -> Option<Request> {
-    let mut request = Request {
-        key: None,
-        name: None,
-        default_branch: None,
-        dry_run: false,
-    };
-    let mut rest = words.iter();
-    while let Some(word) = rest.next() {
-        let slot = match *word {
-            "--dry-run" if !request.dry_run => {
-                request.dry_run = true;
-                continue;
-            }
-            "--key" => &mut request.key,
-            "--name" => &mut request.name,
-            "--default-branch" => &mut request.default_branch,
-            _ => return None,
-        };
-        if slot.is_some() {
-            return None;
-        }
-        *slot = Some((*rest.next()?).to_owned());
-    }
-    Some(request)
 }
 
 fn key_of(folder: &str) -> Option<String> {
@@ -418,19 +383,13 @@ struct Plan {
     dry_run: bool,
 }
 
-pub async fn init(words: &[&str], io: &mut CliIo) -> i32 {
-    if let ["--print", name] = words {
-        return print_text(name, io);
-    }
-    match check(words, io).await {
-        Ok(plan) => apply(plan, io).await,
-        Err(code) => code,
-    }
+pub async fn init(request: Request) -> Result<Value, CallFailure> {
+    apply(check(request).await?).await
 }
 
 /// The server to ask about projects. A dry run asks only a server that already runs, so that it
 /// writes nothing; when there is none it says why.
-async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, i32> {
+async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFailure> {
     if !dry_run {
         return crate::remote(crate::route::McpTool::Absent).await.map(Ok);
     }
@@ -448,7 +407,7 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, i32> {
         Err(why) => return Ok(Err(why)),
     };
     let caller = caller::detect(Binding::Cli)
-        .map_err(|error| report_code(Kind::InvalidInput, error.to_string()))?;
+        .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?;
     Ok(caller::client(&caller, &endpoint))
 }
 
@@ -480,35 +439,23 @@ async fn running_server(_home: &background::Home) -> Result<background::Endpoint
     Err(background::LifeError::Unsupported.to_string())
 }
 
-fn report_code(kind: Kind, message: String) -> i32 {
-    commands::report_to(&mut |line| eprintln!("{line}"), kind, message)
-}
-
-async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
-    let Some(request) = request(words) else {
-        return Err(report(
-            io,
-            Kind::InvalidInput,
-            format!("Give: quadratique {USAGE}"),
-        ));
-    };
+async fn check(request: Request) -> Result<Plan, CallFailure> {
     let caller = match caller::detect(Binding::Cli) {
         Ok(caller) => caller,
-        Err(error) => return Err(report(io, Kind::InvalidInput, error.to_string())),
+        Err(error) => return Err(refused(Kind::InvalidInput, error.to_string())),
     };
     let (Some(repository), Some(root)) = (
         caller.working_copy.repository.clone(),
         caller.working_copy.worktree.clone().map(PathBuf::from),
     ) else {
-        return Err(report(
-            io,
+        return Err(refused(
             Kind::InvalidInput,
             "quadratique init runs inside a git repository.",
         ));
     };
     let root = match root.canonicalize() {
         Ok(root) => root,
-        Err(error) => return Err(report(io, Kind::Internal, error.to_string())),
+        Err(error) => return Err(refused(Kind::Internal, error.to_string())),
     };
     let folder = Path::new(&repository)
         .parent()
@@ -527,8 +474,7 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
     let (skills, agents) = match planned {
         Ok(planned) => planned,
         Err(refusal) => {
-            return Err(report(
-                io,
+            return Err(refused(
                 Kind::InvalidInput,
                 format!("{refusal} Nothing was changed."),
             ));
@@ -541,8 +487,7 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
         .collect();
     for (index, (shown, target)) in targets.iter().enumerate() {
         if let Some((other, _)) = targets[..index].iter().find(|(_, other)| other == target) {
-            return Err(report(
-                io,
+            return Err(refused(
                 Kind::InvalidInput,
                 format!(
                     "{other} and {shown} both lead to {}: quadratique init writes them as separate files. Nothing was changed.",
@@ -566,11 +511,14 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
     };
     let projects = match client.invoke("project.list", &json!({})).await {
         Outcome::Value(value) => value,
+        // project.list declares no failure.
         Outcome::Failure(failure) => {
-            print_json(io, &failure);
-            return Err(exit::FAILURE);
+            return Err(refused(
+                Kind::Internal,
+                format!("project.list failed: {failure}"),
+            ));
         }
-        Outcome::CallFailure(failure) => return Err(report(io, failure.kind, failure.message)),
+        Outcome::CallFailure(failure) => return Err(failure),
     };
     let bound = projects["items"]
         .as_array()
@@ -582,8 +530,7 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
         Some(project) => ProjectStep::Bound(project),
         None => {
             let Some(key) = request.key.or_else(|| key_of(&folder)) else {
-                return Err(report(
-                    io,
+                return Err(refused(
                     Kind::InvalidInput,
                     format!(
                         "The folder's name {folder:?} gives no project key: give --key ABC. Nothing was changed."
@@ -596,8 +543,7 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
                 .flatten()
                 .find(|project| project["key"] == json!(key));
             if let Some(project) = taken {
-                return Err(report(
-                    io,
+                return Err(refused(
                     Kind::InvalidInput,
                     format!(
                         "The key {key} is taken by the project of {}: give another --key. Nothing was changed.",
@@ -620,8 +566,7 @@ async fn check(words: &[&str], io: &mut CliIo) -> Result<Plan, i32> {
             let name = request.name.unwrap_or_else(|| folder.clone());
             let input = json!({ "key": key, "name": name, "defaultBranch": default_branch });
             if let Some(refusal) = input_refusal("project.create", &input) {
-                return Err(report(
-                    io,
+                return Err(refused(
                     Kind::InvalidInput,
                     format!("The project cannot be created: {refusal}. Nothing was changed."),
                 ));
@@ -651,14 +596,13 @@ struct Progress {
 }
 
 impl Progress {
-    fn failed(&self, io: &mut CliIo, step: &str, error: String) -> i32 {
+    fn failed(&self, step: &str, error: String) -> CallFailure {
         let before = if self.done.is_empty() {
             "Nothing was changed".to_owned()
         } else {
             format!("Done before it: {}", self.done.join("; "))
         };
-        report(
-            io,
+        refused(
             Kind::Internal,
             format!(
                 "{step} failed: {error}. {before}. Run quadratique init again once that is fixed: it does only what is left."
@@ -667,19 +611,19 @@ impl Progress {
     }
 }
 
-async fn apply(plan: Plan, io: &mut CliIo) -> i32 {
+async fn apply(plan: Plan) -> Result<Value, CallFailure> {
     let mut progress = Progress::default();
     let skill_words = match write_skills(&plan, &mut progress) {
         Ok(words) => words,
-        Err((step, error)) => return progress.failed(io, &step, error),
+        Err((step, error)) => return Err(progress.failed(&step, error)),
     };
     let project = match create_project(&plan, &mut progress).await {
         Ok(project) => project,
-        Err((step, error)) => return progress.failed(io, &step, error),
+        Err((step, error)) => return Err(progress.failed(&step, error)),
     };
     let agents_word = match add_agents_line(&plan, &mut progress) {
         Ok(word) => word,
-        Err((step, error)) => return progress.failed(io, &step, error),
+        Err((step, error)) => return Err(progress.failed(&step, error)),
     };
 
     let mut files: Map<String, Value> = skill_words
@@ -726,8 +670,7 @@ async fn apply(plan: Plan, io: &mut CliIo) -> i32 {
             "{git} add -- {paths} && {git} commit -m \"{COMMIT_MESSAGE}\" -- {paths}"
         ));
     }
-    print_json(io, &answer);
-    exit::VALUE
+    Ok(answer)
 }
 
 type StepFailure = (String, String);

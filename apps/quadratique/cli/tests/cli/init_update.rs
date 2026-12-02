@@ -191,7 +191,7 @@ fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_repor
         assert_eq!(warnings.len(), 1, "{said}");
         assert!(
             warnings[0].starts_with(&format!("{SKILL_PATH} was kept"))
-                && warnings[0].ends_with("quadratique init --print SKILL.md"),
+                && warnings[0].ends_with("quadratique init print SKILL.md"),
             "{said}"
         );
         assert_eq!(

@@ -1165,16 +1165,17 @@ async fn read_answer(mut stream: impl AsyncRead + Unpin) -> Result<(String, Stri
 
 pub async fn run(paths: &Paths, address: SocketAddr) -> Result<(), ServerError> {
     let server = start(paths, address).await?;
-    until_stopped(server).await;
+    until_stopped(server, std::future::pending()).await;
     Ok(())
 }
 
-/// Serves until SIGINT, SIGTERM or an answered `POST /server/stop`, then lets open connections finish within
+/// Serves until SIGINT, SIGTERM, an answered `POST /server/stop` or `cancelled`, then lets open connections finish within
 /// [`DRAIN`] and shuts the server down.
-pub async fn until_stopped(server: Server) {
+pub async fn until_stopped(server: Server, cancelled: impl Future<Output = ()>) {
     tokio::select! {
         () = stopped() => {}
         () = server.stop_requested() => {}
+        () = cancelled => {}
     }
     server.shutdown_draining(DRAIN).await;
 }

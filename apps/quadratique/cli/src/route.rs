@@ -2,9 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-const GENERIC_COMMANDS: [&str; 3] = ["call", "list", "watch"];
 const HELP_FLAGS: [&str; 2] = ["--help", "-h"];
-const VERSION_FLAGS: [&str; 2] = ["--version", "-v"];
 const OUTPUT_FLAG: &str = "--json";
 
 /// The capabilities that 0.2 renamed, by their old name. The old names still answer, until the
@@ -25,19 +23,54 @@ pub const RENAMED_POINTER: &str =
     "quadratique: `close` is now `finish`; `close` goes away in the release after 0.2.";
 
 pub struct Words {
-    server_words: BTreeSet<String>,
     aliases: BTreeMap<String, String>,
     default: Option<String>,
-    commands: BTreeSet<String>,
-    mcp_tools: BTreeSet<String>,
 }
 
+/// The MCP tool that an agent in a sandbox calls in place of a command that cannot reach the server.
 pub enum McpTool {
     Offered(String),
     /// A command-line call over several issues, whose MCP tool takes one issue.
     OnePerIssue(String),
     Absent,
-    NotACommand,
+}
+
+/// The MCP tools of the catalog, to name one in place of a forwarded call.
+pub struct McpTools(BTreeSet<String>);
+
+impl McpTools {
+    pub fn of(catalog: &Value) -> McpTools {
+        McpTools(
+            catalog
+                .get("capabilities")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(_, spec)| in_audience(spec, "mcp"))
+                .map(|(id, _)| id.clone())
+                .collect(),
+        )
+    }
+
+    /// The tool for a call of the capability `id` with `input`.
+    pub fn for_call(&self, id: &str, input: &Value) -> McpTool {
+        let id = new_name(id);
+        if self.0.contains(&id) {
+            return McpTool::Offered(id);
+        }
+        let one = one_issue(&id);
+        if !self.0.contains(&one) {
+            return McpTool::Absent;
+        }
+        let several = input["issue"]
+            .as_array()
+            .is_some_and(|issues| issues.len() > 1);
+        if several {
+            McpTool::OnePerIssue(one)
+        } else {
+            McpTool::Offered(one)
+        }
+    }
 }
 
 impl Words {
@@ -57,57 +90,12 @@ impl Words {
                 .cloned()
                 .unwrap_or_else(|| word.to_owned())
         });
-        let capabilities = || {
-            catalog
-                .get("capabilities")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flatten()
-        };
-        let commands: BTreeSet<String> = capabilities()
-            .filter(|(_, spec)| in_audience(spec, target))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let first_words: Vec<String> = commands
-            .iter()
-            .filter_map(|id| id.split('.').next().map(str::to_owned))
-            .collect();
-        let mcp_tools = capabilities()
-            .filter(|(_, spec)| in_audience(spec, "mcp"))
-            .map(|(id, _)| id.clone())
-            .collect();
-        Words {
-            server_words: GENERIC_COMMANDS
-                .iter()
-                .map(|word| (*word).to_owned())
-                .chain(aliases.keys().cloned())
-                .chain(first_words)
-                .collect(),
-            aliases,
-            default,
-            commands,
-            mcp_tools,
-        }
-    }
-
-    pub fn call_the_server(&self, args: &[String]) -> bool {
-        let words = command_words(args);
-        if words.iter().any(|word| HELP_FLAGS.contains(word)) {
-            return false;
-        }
-        match words.first() {
-            None => true,
-            Some(first) if VERSION_FLAGS.contains(first) => false,
-            Some(first) if first.starts_with("--") => true,
-            Some(first) => self.server_words.contains(*first),
-        }
+        Words { aliases, default }
     }
 
     /// Whether the command calls a capability by the name it had before 0.2.
     pub fn renamed(&self, args: &[String]) -> bool {
         self.capability(args)
-            .ok()
-            .flatten()
             .is_some_and(|id| RENAMED.iter().any(|(old, _)| *old == id))
     }
 
@@ -119,7 +107,7 @@ impl Words {
         if words.iter().any(|word| HELP_FLAGS.contains(word)) {
             return None;
         }
-        let called = self.capability(args).ok().flatten()?;
+        let called = self.capability(args)?;
         if !SEVERAL.contains(&called.as_str()) {
             return None;
         }
@@ -133,35 +121,16 @@ impl Words {
         ))
     }
 
-    /// The capability that the command calls; `Err` for a command that calls none.
-    fn capability(&self, args: &[String]) -> Result<Option<String>, McpTool> {
+    /// The capability that the command calls, if any.
+    fn capability(&self, args: &[String]) -> Option<String> {
         let words = command_words(args);
-        Ok(match words[..] {
+        match words[..] {
             [] => self.default.clone(),
-            ["list" | "watch", ..] => return Err(McpTool::Absent),
+            ["list" | "watch", ..] => None,
             ["call", id, ..] => Some(id.to_owned()),
             [first, ..] if self.aliases.contains_key(first) => self.aliases.get(first).cloned(),
             [noun, verb, ..] => Some(format!("{noun}.{verb}")),
             _ => None,
-        })
-    }
-
-    pub fn mcp_tool(&self, args: &[String]) -> McpTool {
-        let capability = match self.capability(args) {
-            Ok(capability) => capability.map(|id| new_name(&id)),
-            Err(answer) => return answer,
-        };
-        match capability {
-            Some(id) if self.mcp_tools.contains(&id) => McpTool::Offered(id),
-            Some(id) if self.mcp_tools.contains(&one_issue(&id)) => {
-                if issue_flags(args) > 1 {
-                    McpTool::OnePerIssue(one_issue(&id))
-                } else {
-                    McpTool::Offered(one_issue(&id))
-                }
-            }
-            Some(id) if self.commands.contains(&id) => McpTool::Absent,
-            _ => McpTool::NotACommand,
         }
     }
 }
@@ -181,12 +150,6 @@ fn one_issue(id: &str) -> String {
         Some(verb) => format!("issue.{verb}"),
         None => id.to_owned(),
     }
-}
-
-fn issue_flags(args: &[String]) -> usize {
-    args.iter()
-        .filter(|arg| *arg == "--issue" || arg.starts_with("--issue="))
-        .count()
 }
 
 fn command_words(args: &[String]) -> Vec<&str> {

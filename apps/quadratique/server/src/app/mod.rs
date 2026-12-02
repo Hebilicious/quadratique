@@ -4,6 +4,7 @@ mod board;
 mod caller;
 mod catalog;
 mod changed;
+mod command_line;
 mod cursor;
 mod findings;
 mod history;
@@ -24,7 +25,7 @@ use acid_cat_core::{Application, Defect, RunError, RunResult};
 use serde_json::{Value, json};
 
 use crate::credentials::Credentials;
-use crate::domain::{Actor, Caller, Failure, WorkingCopy};
+use crate::domain::{Caller, Failure};
 use crate::git::watcher::Looks;
 use crate::store::{AsOf, Author, Call, Kind, Store, StoreError, Tx, View, Written};
 use model::IssueSummary;
@@ -36,6 +37,14 @@ pub use caller::{
     encode_header,
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
+
+/// The catalog's declarations, for the command line.
+pub mod declared {
+    pub use super::catalog::{
+        app, command, command_with_output, command_without_input, command_without_input_or_output,
+        declarations, runs_in_the_command_line,
+    };
+}
 
 type IssueReader<R> = fn(&View<'_>, &str, &Caller) -> Result<R, Refused>;
 
@@ -60,18 +69,6 @@ impl Context {
         Context {
             looks: Some(looks),
             ..Context::new(store, caller)
-        }
-    }
-
-    pub fn remote() -> Context {
-        Context {
-            store: None,
-            caller: Caller {
-                actor: Actor::without_header(),
-                working_copy: WorkingCopy::default(),
-            },
-            looks: None,
-            credentials: None,
         }
     }
 
@@ -206,6 +203,10 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(views::delete())
         .event(changed::event())
         .event(views::event())
+        .forward_rest(
+            catalog::declarations(catalog::runs_in_the_command_line),
+            |_| command_line::provider(),
+        )
         .build()
 }
 
