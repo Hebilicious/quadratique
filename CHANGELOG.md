@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/Hebilicious/quadratique/compare/v0.4.0...v0.5.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* `quadratique init --print <file>` is now `quadratique init print <file>`: a document output needs its own capability. Every other command line stays as it was.
+
+### Features
+
+* the server serves the command line's routes as the target socket ([#76](https://github.com/Hebilicious/quadratique/issues/76)) ([317115e](https://github.com/Hebilicious/quadratique/commit/317115e064fb101eeba02e2dc933f5c1edad01f7))
+
+
+### Bug Fixes
+
+* NotFinished declares its failure as one of the failures of issue.finish ([#83](https://github.com/Hebilicious/quadratique/issues/83)) ([d1e5876](https://github.com/Hebilicious/quadratique/commit/d1e5876928afe874997ef94d9a247fe3676265ef))
+
+
+### Miscellaneous Chores
+
+* depend on acid-cat-core 0.10.0, with the command line's own commands in the catalog ([#77](https://github.com/Hebilicious/quadratique/issues/77)) ([49b8111](https://github.com/Hebilicious/quadratique/commit/49b81114fe3aee6214ed73eea0c429f5c33f0615))
+
 ## [0.4.0](https://github.com/Hebilicious/quadratique/compare/v0.3.0...v0.4.0) (2026-12-02)
 
 
