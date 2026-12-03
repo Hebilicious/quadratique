@@ -238,6 +238,11 @@ impl Process {
         self.child().id()
     }
 
+    /// Standard input, taken from the process: dropping it closes it.
+    pub fn stdin_handle(&mut self) -> ChildStdin {
+        self.child().stdin.take().expect("a piped standard input")
+    }
+
     pub fn close_stdin(&mut self) {
         drop(self.child().stdin.take());
     }

@@ -1,6 +1,6 @@
 mod actor;
 mod failure;
-mod findings;
+mod import;
 mod issue;
 mod lifecycle;
 mod project;
@@ -11,9 +11,8 @@ mod workflow;
 
 pub use actor::{Actor, ActorError, ActorKind, ActorName, Binding, FIXED_ACTOR_NAMES};
 pub use failure::{Failure, MoveProblem, NotReadyReason};
-pub use findings::{
-    Finding, Link, MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE, Sourced, Step, TooManyBlocks,
-    decision_blocks, step,
+pub use import::{
+    ImportedIssue, ImportedRelation, Link, MAX_RELATIONS_ADDED_IN_ONE_IMPORT, Step, step,
 };
 pub use issue::{Assignee, Caller, Claim, HolderKey, Issue, IssueId, Project, WorkingCopy};
 pub use lifecycle::{

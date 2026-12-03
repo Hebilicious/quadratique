@@ -109,7 +109,7 @@ pub(super) struct ListInput {
     ready: Option<bool>,
     parent: Option<String>,
     milestone: Option<String>,
-    tool: Option<String>,
+    source: Option<String>,
     text: Option<String>,
     as_of: Option<String>,
     #[serde(default = "list_limit")]
@@ -166,7 +166,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         "claim": input.claim,
         "ready": input.ready,
         "parent": input.parent,
-        "tool": input.tool,
+        "source": input.source,
         "text": input.text,
         "asOf": input.as_of,
         "caller": caller_matters.then(|| json!({
@@ -192,7 +192,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
                 parent: input.parent,
                 milestone: input.milestone,
                 claim,
-                tool: input.tool,
+                source: input.source,
                 text: input.text,
             };
             let board = Board::load(view)?;
@@ -404,7 +404,7 @@ pub(super) fn whole_issue(view: &View<'_>, id: &str, caller: &Caller) -> Result<
         due: record.due,
         source: view.source(&record.id)?.map(Source::of),
         links: view
-            .finding_links(&record.id)?
+            .imported_links(&record.id)?
             .into_iter()
             .map(|link| Link {
                 kind: link.kind,

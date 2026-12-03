@@ -2,7 +2,7 @@ use super::engine::{Cells, execute, text_param};
 use super::error::{Kind, StoreError};
 use super::json::{canonical, canonical_opt};
 use super::types::{
-    FindingLink, IssueCreated, IssueFields, NewIssue, Project, ProjectChanges, Workflow,
+    ImportedLink, IssueCreated, IssueFields, NewIssue, Project, ProjectChanges, Workflow,
 };
 use super::view::View;
 use doltlite::Value;
@@ -416,36 +416,34 @@ impl<'c> Tx<'c> {
         kind: &str,
         target: &str,
     ) -> Result<bool, StoreError> {
-        if kind == "blocks" {
-            self.execute(
-                "DELETE FROM finding_blocks WHERE source = ? AND target = ?",
-                &[source.into(), target.into()],
-            )?;
-        }
+        self.execute(
+            "DELETE FROM imported_relations WHERE source = ? AND kind = ? AND target = ?",
+            &[source.into(), kind.into(), target.into()],
+        )?;
         Ok(self.execute(
             "DELETE FROM relations WHERE source = ? AND kind = ? AND target = ?",
             &[source.into(), kind.into(), target.into()],
         )? == 1)
     }
 
-    pub fn add_finding_block(&mut self, source: &str, target: &str) -> Result<bool, StoreError> {
-        if !self.add_relation(source, "blocks", target)? {
+    /// Adds a relation that an import made, and records it as the import's: a later import may remove it.
+    pub fn add_imported_relation(
+        &mut self,
+        source: &str,
+        kind: &str,
+        target: &str,
+    ) -> Result<bool, StoreError> {
+        if !self.add_relation(source, kind, target)? {
             return Ok(false);
         }
         self.execute(
-            "INSERT INTO finding_blocks (source, target) VALUES (?, ?)",
-            &[source.into(), target.into()],
+            "INSERT INTO imported_relations (source, kind, target) VALUES (?, ?, ?)",
+            &[source.into(), kind.into(), target.into()],
         )?;
         Ok(true)
     }
 
-    pub fn set_source(
-        &mut self,
-        id: &str,
-        tool: &str,
-        key: &str,
-        decision: bool,
-    ) -> Result<bool, StoreError> {
+    pub fn set_source(&mut self, id: &str, name: &str, key: &str) -> Result<bool, StoreError> {
         let project =
             self.issue(id)?
                 .map(|issue| issue.project)
@@ -454,15 +452,9 @@ impl<'c> Tx<'c> {
                     id: id.to_owned(),
                 })?;
         let changed = self.execute(
-            "INSERT INTO sources (issue, project, tool, key, decision) VALUES (?1, ?2, ?3, ?4, ?5) \
-             ON CONFLICT (issue) DO UPDATE SET decision = ?5 WHERE decision IS NOT ?5",
-            &[
-                id.into(),
-                project.as_str().into(),
-                tool.into(),
-                key.into(),
-                Value::from(i64::from(decision)),
-            ],
+            "INSERT INTO sources (issue, project, name, key) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (issue) DO NOTHING",
+            &[id.into(), project.as_str().into(), name.into(), key.into()],
         )? > 0;
         if changed {
             self.revised.insert(id.to_owned());
@@ -482,21 +474,21 @@ impl<'c> Tx<'c> {
         Ok(())
     }
 
-    pub fn set_finding_links(
+    pub fn set_imported_links(
         &mut self,
         id: &str,
-        links: &[FindingLink],
+        links: &[ImportedLink],
     ) -> Result<bool, StoreError> {
         self.require_issue(id)?;
-        let wanted: BTreeSet<&FindingLink> = links.iter().collect();
-        let current = self.finding_links(id)?;
+        let wanted: BTreeSet<&ImportedLink> = links.iter().collect();
+        let current = self.imported_links(id)?;
         if wanted == current.iter().collect::<BTreeSet<_>>() {
             return Ok(false);
         }
-        self.execute("DELETE FROM finding_links WHERE issue = ?", &[id.into()])?;
+        self.execute("DELETE FROM imported_links WHERE issue = ?", &[id.into()])?;
         for link in wanted {
             self.execute(
-                "INSERT INTO finding_links (issue, kind, id) VALUES (?, ?, ?)",
+                "INSERT INTO imported_links (issue, kind, id) VALUES (?, ?, ?)",
                 &[
                     id.into(),
                     link.kind.as_str().into(),

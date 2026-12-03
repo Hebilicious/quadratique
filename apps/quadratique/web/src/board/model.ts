@@ -94,7 +94,7 @@ export const NoteSchema = Schema.Struct({
 export type Note = typeof NoteSchema.Type;
 
 export const SourceSchema = Schema.Struct({
-  tool: Schema.String,
+  name: Schema.String,
   key: Schema.String,
 });
 export type Source = typeof SourceSchema.Type;

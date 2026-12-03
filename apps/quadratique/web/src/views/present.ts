@@ -172,7 +172,7 @@ const OPERATIONS: Readonly<Record<string, string>> = {
   "issue.close": "finished with evidence",
   "issue.link": "changed the relations of",
   "git.merged": "saw merged the work of",
-  "findings.import": "imported a tool's findings into",
+  "issue.import": "imported from another system",
   "project.create": "created the project",
   "project.update": "changed the project",
 };
@@ -198,7 +198,6 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   relations: "Relation",
   source: "Source",
   links: "Links",
-  decision: "Decision",
   name: "Name",
   workflow: "Workflow",
 };

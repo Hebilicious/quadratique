@@ -645,26 +645,34 @@ Neither wait has a limit. Each git command, in that look and in the checks after
 after 10 seconds. Only processes of your own account reach this
 command; the MCP server of agents does not offer it.
 
-## Import findings from a tool
+## Import issues from another system
 
-A tool that reports findings, such as a linter or a checker, records each run with one
-`findings import` call. Each finding becomes an issue whose source is the tool and the finding's
-`key`. The next complete run finishes the issue of a finding that is gone:
+Another system, such as a linter, a scanner or an error tracker, keeps its issues in Quadratique
+with `issue import`. Each issue it gives has a `key` in that system, its source. Importing again
+updates the issue of each key instead of creating another, and a complete import finishes the
+issues whose key is gone:
 
 ```sh
-quadratique findings import --tool linter --findings "$(cat findings.json)" --project ABC
+quadratique issue import --source linter --issues - --project ABC < issues.json
 ```
 
-Here `findings.json` is a file that your tool writes.
+Here `issues.json` is a file that the other system writes; a pipe from it works the same way.
+`--issues -` reads the issues from standard input. They can also be the value itself
+(`--issues '[...]'`), but Linux limits one argument to 128 KiB, so a large import gives
+"argument list too long" there.
 
-`--findings` takes a JSON array. Each finding has a `key`, a `title` and a `description`, and
-can have an `assignee`, a `priority`, `labels`, `links` and `decision`. The type `Finding` in
+`--issues` takes a JSON array. Each issue has a `key` and a `title`, and can have a
+`description`, an `assignee`, a `priority`, `labels`, `links` (references, such as files) and
+`relations`. A relation names another key of the same source, `{ "kind": "blocks", "key": "K2" }`,
+of kind `blocks`, `related` or `duplicate`; it is the relation that `issue link` makes, and the
+import adds and removes only the relations it made, never one made by hand. The type `ImportedIssue` in
 [`catalog/quadratique.pkl`](catalog/quadratique.pkl) describes every field, and
-[`server/tests/fixtures/findings/review.json`](server/tests/fixtures/findings/review.json) is an
-example run. A run checks the whole project, so it finishes the issues of the findings it lacks.
-For a run that checked only part of the project, pass `--complete=false`: it finishes nothing.
+[`server/tests/fixtures/import/review.json`](server/tests/fixtures/import/review.json) is an
+example. An import holds every issue of the source for the project, so it finishes the issues it
+lacks. For an import that holds only some of them, pass `--complete=false`: it finishes nothing.
+`quadratique issue list --source linter` lists the issues of a source.
 Without `--project`, the project is the one bound to the repository. Only the command line and the web
-app can import findings; the MCP server of agents does not offer it.
+app can import issues; the MCP server of agents does not offer it.
 
 ## Upgrade
 

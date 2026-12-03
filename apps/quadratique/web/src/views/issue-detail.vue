@@ -322,10 +322,10 @@ function follow(event: MouseEvent): void {
       <section v-if="issue.source !== undefined" class="side-section" aria-label="Source">
         <h3 class="field-label">Source</h3>
         <p class="source-line">
-          <span class="source-tool">{{ issue.source.tool }}</span>
+          <span class="source-name">{{ issue.source.name }}</span>
           <code class="wrap">{{ issue.source.key }}</code>
         </p>
-        <p class="muted">The next complete run of {{ issue.source.tool }} finishes it when the finding is gone.</p>
+        <p class="muted">The next complete import from {{ issue.source.name }} finishes it when it is gone.</p>
         <ul v-if="issue.links.length > 0" class="links source-links" aria-label="Links">
           <li v-for="link in issue.links" :key="`${link.kind} ${link.id}`">
             <span class="muted">{{ link.kind }}</span>

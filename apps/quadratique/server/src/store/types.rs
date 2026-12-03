@@ -251,7 +251,7 @@ pub struct IssueFilter {
     pub parent: Option<String>,
     pub milestone: Option<String>,
     pub claim: Option<ClaimFilter>,
-    pub tool: Option<String>,
+    pub source: Option<String>,
     pub text: Option<String>,
 }
 
@@ -331,15 +331,14 @@ pub struct Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceRecord {
     pub issue: String,
-    pub tool: String,
+    pub name: String,
     pub key: String,
-    pub decision: bool,
     pub category: Option<String>,
     pub finished_evidence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FindingLink {
+pub struct ImportedLink {
     pub kind: String,
     pub id: String,
 }

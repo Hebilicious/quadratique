@@ -351,64 +351,6 @@ export const $defs = {
     ],
     "type": "object"
   },
-  "Finding": {
-    "additionalProperties": false,
-    "description": "One finding of a tool's run. A member that the finding leaves out leaves that member of its issue as it is, except `decision`, which each run states anew.",
-    "properties": {
-      "assignee": {
-        "$ref": "#/$defs/Assignee"
-      },
-      "decision": {
-        "default": false,
-        "description": "A person must decide. While its issue is open, it blocks every other open issue of the same tool and project that is no decision and shares a link of kind `fact` with it; links of other kinds never block. Each run states it anew: a finding that leaves it out is no decision, and its blocks go.",
-        "type": "boolean"
-      },
-      "description": {
-        "maxLength": 20000,
-        "minLength": 1,
-        "type": "string"
-      },
-      "key": {
-        "$ref": "#/$defs/FindingKey"
-      },
-      "labels": {
-        "description": "Replaces every label of the issue.",
-        "items": {
-          "$ref": "#/$defs/Label"
-        },
-        "maxItems": 20,
-        "type": "array"
-      },
-      "links": {
-        "description": "Replaces every link of the issue. Only links of kind `fact` make a decision block.",
-        "items": {
-          "$ref": "#/$defs/Link"
-        },
-        "maxItems": 50,
-        "type": "array"
-      },
-      "priority": {
-        "$ref": "#/$defs/Priority"
-      },
-      "title": {
-        "maxLength": 200,
-        "minLength": 1,
-        "type": "string"
-      }
-    },
-    "required": [
-      "key",
-      "title",
-      "description"
-    ],
-    "type": "object"
-  },
-  "FindingKey": {
-    "description": "The finding's key in its tool, the same from run to run.",
-    "maxLength": 200,
-    "minLength": 1,
-    "type": "string"
-  },
   "GitCommit": {
     "description": "A git commit, by its whole hash: 40 lowercase hexadecimal digits, or 64 in a SHA-256 repository.",
     "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
@@ -430,6 +372,82 @@ export const $defs = {
     "type": "object"
   },
   "HumanOnly": {
+    "type": "object"
+  },
+  "ImportedIssue": {
+    "additionalProperties": false,
+    "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is.",
+    "properties": {
+      "assignee": {
+        "$ref": "#/$defs/Assignee"
+      },
+      "description": {
+        "maxLength": 20000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "key": {
+        "$ref": "#/$defs/SourceKey"
+      },
+      "labels": {
+        "description": "Replaces every label of the issue.",
+        "items": {
+          "$ref": "#/$defs/Label"
+        },
+        "maxItems": 20,
+        "type": "array"
+      },
+      "links": {
+        "description": "Replaces every link of the issue.",
+        "items": {
+          "$ref": "#/$defs/Link"
+        },
+        "maxItems": 50,
+        "type": "array"
+      },
+      "priority": {
+        "$ref": "#/$defs/Priority"
+      },
+      "relations": {
+        "description": "Replaces every relation from this issue that an import made; a relation made by hand stays.",
+        "items": {
+          "$ref": "#/$defs/ImportedRelation"
+        },
+        "maxItems": 50,
+        "type": "array"
+      },
+      "title": {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "key",
+      "title"
+    ],
+    "type": "object"
+  },
+  "ImportedRelation": {
+    "additionalProperties": false,
+    "description": "`issue <kind> key`: a relation from the imported issue to the issue of another key of the same source, as `issue.link` makes it.",
+    "properties": {
+      "key": {
+        "$ref": "#/$defs/SourceKey"
+      },
+      "kind": {
+        "enum": [
+          "blocks",
+          "related",
+          "duplicate"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "key"
+    ],
     "type": "object"
   },
   "Issue": {
@@ -494,7 +512,7 @@ export const $defs = {
         "type": "array"
       },
       "links": {
-        "description": "What the finding is about. Empty for an issue made by hand.",
+        "description": "What the imported issue is about. Empty for an issue made by hand.",
         "items": {
           "$ref": "#/$defs/Link"
         },
@@ -763,7 +781,7 @@ export const $defs = {
   },
   "Link": {
     "additionalProperties": false,
-    "description": "A fact (`fact`), a file (`file`), or another kind that the tool names.",
+    "description": "A reference: what the issue is about, such as a file (`file`), in a kind that the source names. It changes nothing else.",
     "properties": {
       "id": {
         "maxLength": 500,
@@ -1090,24 +1108,36 @@ export const $defs = {
   },
   "Source": {
     "additionalProperties": false,
-    "description": "The tool's finding that this issue is; absent for an issue made by hand. The tool's next complete run finishes the issue when the finding is gone.",
+    "description": "Where an imported issue comes from: its source and its key there; absent for an issue made by hand. The next complete import of the source finishes the issue when its key is gone.",
     "properties": {
       "key": {
         "maxLength": 200,
         "minLength": 1,
         "type": "string"
       },
-      "tool": {
+      "name": {
         "maxLength": 32,
         "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
         "type": "string"
       }
     },
     "required": [
-      "tool",
+      "name",
       "key"
     ],
     "type": "object"
+  },
+  "SourceKey": {
+    "description": "The issue's key in its source, the same from import to import.",
+    "maxLength": 200,
+    "minLength": 1,
+    "type": "string"
+  },
+  "SourceName": {
+    "description": "The system that imported issues come from, such as `linter`, `scanner` or `errors`.",
+    "maxLength": 32,
+    "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+    "type": "string"
   },
   "Status": {
     "description": "A status of the project's workflow, by its key, such as `in-review`. Rules read its category, its place in the workflow's `statuses` and the workflow's `moves`, never its key.",
@@ -1131,12 +1161,6 @@ export const $defs = {
       "most"
     ],
     "type": "object"
-  },
-  "ToolName": {
-    "description": "A tool that reports findings, such as `linter`.",
-    "maxLength": 32,
-    "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
-    "type": "string"
   },
   "UnknownCommit": {
     "properties": {
@@ -1681,75 +1705,80 @@ function checkStatus(value: unknown, path: Path, issues: Issues): boolean {
   return issues.length === count;
 }
 
-function checkFinding(value: unknown, path: Path, issues: Issues): boolean {
+function checkImportedIssue(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
   if (isJsonObject(value)) {
     if (!Object.hasOwn(value, "key")) report(issues, path, "must have the property \"key\"");
     if (!Object.hasOwn(value, "title")) report(issues, path, "must have the property \"title\"");
-    if (!Object.hasOwn(value, "description")) report(issues, path, "must have the property \"description\"");
     if (Object.hasOwn(value, "assignee")) {
       const value1 = value["assignee"];
       checkAssignee(value1, [...path, "assignee"], issues);
     }
-    if (Object.hasOwn(value, "decision")) {
-      const value2 = value["decision"];
-      if (!(typeof value2 === "boolean")) report(issues, [...path, "decision"], "must be a boolean");
-    }
     if (Object.hasOwn(value, "description")) {
-      const value3 = value["description"];
-      if (!(typeof value3 === "string")) report(issues, [...path, "description"], "must be a string");
-      if (typeof value3 === "string") {
-        if (Array.from(value3).length < 1) report(issues, [...path, "description"], "must have at least 1 characters");
-        if (Array.from(value3).length > 20000) report(issues, [...path, "description"], "must have at most 20000 characters");
+      const value2 = value["description"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "description"], "must be a string");
+      if (typeof value2 === "string") {
+        if (Array.from(value2).length < 1) report(issues, [...path, "description"], "must have at least 1 characters");
+        if (Array.from(value2).length > 20000) report(issues, [...path, "description"], "must have at most 20000 characters");
       }
     }
     if (Object.hasOwn(value, "key")) {
-      const value4 = value["key"];
-      checkFindingKey(value4, [...path, "key"], issues);
+      const value3 = value["key"];
+      checkSourceKey(value3, [...path, "key"], issues);
     }
     if (Object.hasOwn(value, "labels")) {
-      const value5 = value["labels"];
-      if (!Array.isArray(value5)) report(issues, [...path, "labels"], "must be an array");
-      if (Array.isArray(value5)) {
-        if (value5.length > 20) report(issues, [...path, "labels"], "must have at most 20 items");
-        for (const [index6, item7] of value5.entries()) {
-          checkLabel(item7, [...path, "labels", index6], issues);
+      const value4 = value["labels"];
+      if (!Array.isArray(value4)) report(issues, [...path, "labels"], "must be an array");
+      if (Array.isArray(value4)) {
+        if (value4.length > 20) report(issues, [...path, "labels"], "must have at most 20 items");
+        for (const [index5, item6] of value4.entries()) {
+          checkLabel(item6, [...path, "labels", index5], issues);
         }
       }
     }
     if (Object.hasOwn(value, "links")) {
-      const value8 = value["links"];
-      if (!Array.isArray(value8)) report(issues, [...path, "links"], "must be an array");
-      if (Array.isArray(value8)) {
-        if (value8.length > 50) report(issues, [...path, "links"], "must have at most 50 items");
-        for (const [index9, item10] of value8.entries()) {
-          checkLink(item10, [...path, "links", index9], issues);
+      const value7 = value["links"];
+      if (!Array.isArray(value7)) report(issues, [...path, "links"], "must be an array");
+      if (Array.isArray(value7)) {
+        if (value7.length > 50) report(issues, [...path, "links"], "must have at most 50 items");
+        for (const [index8, item9] of value7.entries()) {
+          checkLink(item9, [...path, "links", index8], issues);
         }
       }
     }
     if (Object.hasOwn(value, "priority")) {
-      const value11 = value["priority"];
-      checkPriority(value11, [...path, "priority"], issues);
+      const value10 = value["priority"];
+      checkPriority(value10, [...path, "priority"], issues);
     }
-    if (Object.hasOwn(value, "title")) {
-      const value12 = value["title"];
-      if (!(typeof value12 === "string")) report(issues, [...path, "title"], "must be a string");
-      if (typeof value12 === "string") {
-        if (Array.from(value12).length < 1) report(issues, [...path, "title"], "must have at least 1 characters");
-        if (Array.from(value12).length > 200) report(issues, [...path, "title"], "must have at most 200 characters");
+    if (Object.hasOwn(value, "relations")) {
+      const value11 = value["relations"];
+      if (!Array.isArray(value11)) report(issues, [...path, "relations"], "must be an array");
+      if (Array.isArray(value11)) {
+        if (value11.length > 50) report(issues, [...path, "relations"], "must have at most 50 items");
+        for (const [index12, item13] of value11.entries()) {
+          checkImportedRelation(item13, [...path, "relations", index12], issues);
+        }
       }
     }
-    for (const key13 of Object.keys(value)) {
-      if (!(["assignee","decision","description","key","labels","links","priority","title"].includes(key13))) {
-        report(issues, [...path, key13], "must not be present");
+    if (Object.hasOwn(value, "title")) {
+      const value14 = value["title"];
+      if (!(typeof value14 === "string")) report(issues, [...path, "title"], "must be a string");
+      if (typeof value14 === "string") {
+        if (Array.from(value14).length < 1) report(issues, [...path, "title"], "must have at least 1 characters");
+        if (Array.from(value14).length > 200) report(issues, [...path, "title"], "must have at most 200 characters");
+      }
+    }
+    for (const key15 of Object.keys(value)) {
+      if (!(["assignee","description","key","labels","links","priority","relations","title"].includes(key15))) {
+        report(issues, [...path, key15], "must not be present");
       }
     }
   }
   return issues.length === count;
 }
 
-function checkFindingKey(value: unknown, path: Path, issues: Issues): boolean {
+function checkSourceKey(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!(typeof value === "string")) report(issues, path, "must be a string");
   if (typeof value === "string") {
@@ -1783,6 +1812,30 @@ function checkLink(value: unknown, path: Path, issues: Issues): boolean {
     }
     for (const key3 of Object.keys(value)) {
       if (!(["id","kind"].includes(key3))) {
+        report(issues, [...path, key3], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkImportedRelation(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "kind")) report(issues, path, "must have the property \"kind\"");
+    if (!Object.hasOwn(value, "key")) report(issues, path, "must have the property \"key\"");
+    if (Object.hasOwn(value, "key")) {
+      const value1 = value["key"];
+      checkSourceKey(value1, [...path, "key"], issues);
+    }
+    if (Object.hasOwn(value, "kind")) {
+      const value2 = value["kind"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "kind"], "must be a string");
+      if (!equalsOneOf(value2, ["blocks","related","duplicate"])) report(issues, [...path, "kind"], "must be one of \"blocks\", \"related\", \"duplicate\"");
+    }
+    for (const key3 of Object.keys(value)) {
+      if (!(["key","kind"].includes(key3))) {
         report(issues, [...path, key3], "must not be present");
       }
     }
@@ -2084,7 +2137,7 @@ function checkSource(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
   if (isJsonObject(value)) {
-    if (!Object.hasOwn(value, "tool")) report(issues, path, "must have the property \"tool\"");
+    if (!Object.hasOwn(value, "name")) report(issues, path, "must have the property \"name\"");
     if (!Object.hasOwn(value, "key")) report(issues, path, "must have the property \"key\"");
     if (Object.hasOwn(value, "key")) {
       const value1 = value["key"];
@@ -2094,16 +2147,16 @@ function checkSource(value: unknown, path: Path, issues: Issues): boolean {
         if (Array.from(value1).length > 200) report(issues, [...path, "key"], "must have at most 200 characters");
       }
     }
-    if (Object.hasOwn(value, "tool")) {
-      const value2 = value["tool"];
-      if (!(typeof value2 === "string")) report(issues, [...path, "tool"], "must be a string");
+    if (Object.hasOwn(value, "name")) {
+      const value2 = value["name"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "name"], "must be a string");
       if (typeof value2 === "string") {
-        if (Array.from(value2).length > 32) report(issues, [...path, "tool"], "must have at most 32 characters");
-        if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value2)) report(issues, [...path, "tool"], "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
+        if (Array.from(value2).length > 32) report(issues, [...path, "name"], "must have at most 32 characters");
+        if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value2)) report(issues, [...path, "name"], "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
       }
     }
     for (const key3 of Object.keys(value)) {
-      if (!(["key","tool"].includes(key3))) {
+      if (!(["key","name"].includes(key3))) {
         report(issues, [...path, key3], "must not be present");
       }
     }
@@ -2365,53 +2418,6 @@ function checkWorkflowStatus(value: unknown, path: Path, issues: Issues): boolea
         report(issues, [...path, key4], "must not be present");
       }
     }
-  }
-  return issues.length === count;
-}
-
-function checkFindingsImportInput(value: unknown, path: Path, issues: Issues): boolean {
-  const count = issues.length;
-  if (!isJsonObject(value)) report(issues, path, "must be an object");
-  if (isJsonObject(value)) {
-    if (!Object.hasOwn(value, "tool")) report(issues, path, "must have the property \"tool\"");
-    if (!Object.hasOwn(value, "findings")) report(issues, path, "must have the property \"findings\"");
-    if (Object.hasOwn(value, "complete")) {
-      const value1 = value["complete"];
-      if (!(typeof value1 === "boolean")) report(issues, [...path, "complete"], "must be a boolean");
-    }
-    if (Object.hasOwn(value, "findings")) {
-      const value2 = value["findings"];
-      if (!Array.isArray(value2)) report(issues, [...path, "findings"], "must be an array");
-      if (Array.isArray(value2)) {
-        if (value2.length > 2000) report(issues, [...path, "findings"], "must have at most 2000 items");
-        for (const [index3, item4] of value2.entries()) {
-          checkFinding(item4, [...path, "findings", index3], issues);
-        }
-      }
-    }
-    if (Object.hasOwn(value, "project")) {
-      const value5 = value["project"];
-      checkProjectKey(value5, [...path, "project"], issues);
-    }
-    if (Object.hasOwn(value, "tool")) {
-      const value6 = value["tool"];
-      checkToolName(value6, [...path, "tool"], issues);
-    }
-    for (const key7 of Object.keys(value)) {
-      if (!(["complete","findings","project","tool"].includes(key7))) {
-        report(issues, [...path, key7], "must not be present");
-      }
-    }
-  }
-  return issues.length === count;
-}
-
-function checkToolName(value: unknown, path: Path, issues: Issues): boolean {
-  const count = issues.length;
-  if (!(typeof value === "string")) report(issues, path, "must be a string");
-  if (typeof value === "string") {
-    if (Array.from(value).length > 32) report(issues, path, "must have at most 32 characters");
-    if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value)) report(issues, path, "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
   }
   return issues.length === count;
 }
@@ -2742,6 +2748,53 @@ function checkIssueGetInput(value: unknown, path: Path, issues: Issues): boolean
   return issues.length === count;
 }
 
+function checkIssueImportInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "source")) report(issues, path, "must have the property \"source\"");
+    if (!Object.hasOwn(value, "issues")) report(issues, path, "must have the property \"issues\"");
+    if (Object.hasOwn(value, "complete")) {
+      const value1 = value["complete"];
+      if (!(typeof value1 === "boolean")) report(issues, [...path, "complete"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "issues")) {
+      const value2 = value["issues"];
+      if (!Array.isArray(value2)) report(issues, [...path, "issues"], "must be an array");
+      if (Array.isArray(value2)) {
+        if (value2.length > 2000) report(issues, [...path, "issues"], "must have at most 2000 items");
+        for (const [index3, item4] of value2.entries()) {
+          checkImportedIssue(item4, [...path, "issues", index3], issues);
+        }
+      }
+    }
+    if (Object.hasOwn(value, "project")) {
+      const value5 = value["project"];
+      checkProjectKey(value5, [...path, "project"], issues);
+    }
+    if (Object.hasOwn(value, "source")) {
+      const value6 = value["source"];
+      checkSourceName(value6, [...path, "source"], issues);
+    }
+    for (const key7 of Object.keys(value)) {
+      if (!(["complete","issues","project","source"].includes(key7))) {
+        report(issues, [...path, key7], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkSourceName(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (Array.from(value).length > 32) report(issues, path, "must have at most 32 characters");
+    if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value)) report(issues, path, "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
+  }
+  return issues.length === count;
+}
+
 function checkIssueLinkInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -2870,30 +2923,30 @@ function checkIssueListInput(value: unknown, path: Path, issues: Issues): boolea
       const value15 = value["ready"];
       if (!(typeof value15 === "boolean")) report(issues, [...path, "ready"], "must be a boolean");
     }
+    if (Object.hasOwn(value, "source")) {
+      const value16 = value["source"];
+      checkSourceName(value16, [...path, "source"], issues);
+    }
     if (Object.hasOwn(value, "status")) {
-      const value16 = value["status"];
-      if (!Array.isArray(value16)) report(issues, [...path, "status"], "must be an array");
-      if (Array.isArray(value16)) {
-        if (value16.length > 20) report(issues, [...path, "status"], "must have at most 20 items");
-        for (const [index17, item18] of value16.entries()) {
-          checkStatus(item18, [...path, "status", index17], issues);
+      const value17 = value["status"];
+      if (!Array.isArray(value17)) report(issues, [...path, "status"], "must be an array");
+      if (Array.isArray(value17)) {
+        if (value17.length > 20) report(issues, [...path, "status"], "must have at most 20 items");
+        for (const [index18, item19] of value17.entries()) {
+          checkStatus(item19, [...path, "status", index18], issues);
         }
       }
     }
     if (Object.hasOwn(value, "text")) {
-      const value19 = value["text"];
-      if (!(typeof value19 === "string")) report(issues, [...path, "text"], "must be a string");
-      if (typeof value19 === "string") {
-        if (Array.from(value19).length < 1) report(issues, [...path, "text"], "must have at least 1 characters");
-        if (Array.from(value19).length > 200) report(issues, [...path, "text"], "must have at most 200 characters");
+      const value20 = value["text"];
+      if (!(typeof value20 === "string")) report(issues, [...path, "text"], "must be a string");
+      if (typeof value20 === "string") {
+        if (Array.from(value20).length < 1) report(issues, [...path, "text"], "must have at least 1 characters");
+        if (Array.from(value20).length > 200) report(issues, [...path, "text"], "must have at most 200 characters");
       }
     }
-    if (Object.hasOwn(value, "tool")) {
-      const value20 = value["tool"];
-      checkToolName(value20, [...path, "tool"], issues);
-    }
     for (const key21 of Object.keys(value)) {
-      if (!(["asOf","assignee","category","claim","cursor","labels","limit","milestone","parent","project","ready","status","text","tool"].includes(key21))) {
+      if (!(["asOf","assignee","category","claim","cursor","labels","limit","milestone","parent","project","ready","source","status","text"].includes(key21))) {
         report(issues, [...path, key21], "must not be present");
       }
     }
@@ -3789,18 +3842,6 @@ export const Extra = app.withJsonSchema(
   { "$ref":"#/$defs/Extra", $defs },
 );
 
-export type FindingKey = string;
-export const FindingKey = app.withJsonSchema(
-  Schema.String.annotate({ "description": "The finding's key in its tool, the same from run to run." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points", "identifier": "FindingKey" })),
-  { "$ref":"#/$defs/FindingKey", $defs },
-);
-
-export type Link = { readonly "id": string, readonly "kind": string };
-export const Link = app.withJsonSchema(
-  checked(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" })), "kind": Schema.String.check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "description": "A fact (`fact`), a file (`file`), or another kind that the tool names.", "identifier": "Link" }), checkLink),
-  { "$ref":"#/$defs/Link", $defs },
-);
-
 export type GitCommit = string;
 export const GitCommit = app.withJsonSchema(
   Schema.String.annotate({ "description": "A git commit, by its whole hash: 40 lowercase hexadecimal digits, or 64 in a SHA-256 repository." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9a-f]{40}|[0-9a-f]{64})$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9a-f]{40}|[0-9a-f]{64})$", "identifier": "GitCommit" })),
@@ -3813,15 +3854,27 @@ export const HumanOnly = app.withJsonSchema(
   { "$ref":"#/$defs/HumanOnly", $defs },
 );
 
+export type SourceKey = string;
+export const SourceKey = app.withJsonSchema(
+  Schema.String.annotate({ "description": "The issue's key in its source, the same from import to import." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points", "identifier": "SourceKey" })),
+  { "$ref":"#/$defs/SourceKey", $defs },
+);
+
+export type Link = { readonly "id": string, readonly "kind": string };
+export const Link = app.withJsonSchema(
+  checked(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" })), "kind": Schema.String.check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "description": "A reference: what the issue is about, such as a file (`file`), in a kind that the source names. It changes nothing else.", "identifier": "Link" }), checkLink),
+  { "$ref":"#/$defs/Link", $defs },
+);
+
 export type RelationKind = "blocks" | "related" | "duplicate" | "discovered-from" | "stacked-on";
 export const RelationKind = app.withJsonSchema(
   Schema.Literals(["blocks", "related", "duplicate", "discovered-from", "stacked-on"]).annotate({ "description": "`A blocks B`: B is not ready while A is unresolved. `A duplicate B`: A tracks the same work as B. `A discovered-from B`: A was found while working on B. `A stacked-on B`: A's branch starts from B's branch; A is ready once B is in review, for a caller whose branch contains B's, or once B is merged, and A moves to the `merge` status only after B. Only `blocks` and `stacked-on` affect readiness.", "identifier": "RelationKind" }),
   { "$ref":"#/$defs/RelationKind", $defs },
 );
 
-export type Source = { readonly "key": string, readonly "tool": string };
+export type Source = { readonly "key": string, readonly "name": string };
 export const Source = app.withJsonSchema(
-  checked(Schema.Struct({ "key": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "tool": Schema.String.check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "description": "The tool's finding that this issue is; absent for an issue made by hand. The tool's next complete run finishes the issue when the finding is gone.", "identifier": "Source" }), checkSource),
+  checked(Schema.Struct({ "key": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "name": Schema.String.check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "description": "Where an imported issue comes from: its source and its key there; absent for an issue made by hand. The next complete import of the source finishes the issue when its key is gone.", "identifier": "Source" }), checkSource),
   { "$ref":"#/$defs/Source", $defs },
 );
 
@@ -3873,6 +3926,12 @@ export const SavedViewRevision = app.withJsonSchema(
   { "$ref":"#/$defs/SavedViewRevision", $defs },
 );
 
+export type SourceName = string;
+export const SourceName = app.withJsonSchema(
+  Schema.String.annotate({ "description": "The system that imported issues come from, such as `linter`, `scanner` or `errors`." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "identifier": "SourceName" })),
+  { "$ref":"#/$defs/SourceName", $defs },
+);
+
 export type Time = string;
 export const Time = app.withJsonSchema(
   Schema.String.annotate({ "description": "A moment in UTC, to the second, such as `2030-01-15T09:30:00Z`." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "identifier": "Time" })),
@@ -3883,12 +3942,6 @@ export type TooManyViews = { readonly "most": 100 } & { readonly [x: string]: Sc
 export const TooManyViews = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "most": Schema.Literal(100) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "TooManyViews" }),
   { "$ref":"#/$defs/TooManyViews", $defs },
-);
-
-export type ToolName = string;
-export const ToolName = app.withJsonSchema(
-  Schema.String.annotate({ "description": "A tool that reports findings, such as `linter`." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "identifier": "ToolName" })),
-  { "$ref":"#/$defs/ToolName", $defs },
 );
 
 export type UnknownCommit = { readonly "commit": string } & { readonly [x: string]: Schema.Json };
@@ -3975,6 +4028,12 @@ export const LandedCommit = app.withJsonSchema(
   { "$ref":"#/$defs/LandedCommit", $defs },
 );
 
+export type ImportedRelation = { readonly "key": SourceKey, readonly "kind": "blocks" | "related" | "duplicate" };
+export const ImportedRelation = app.withJsonSchema(
+  checked(Schema.Struct({ "key": SourceKey, "kind": Schema.Literals(["blocks", "related", "duplicate"]) }).annotate({ "description": "`issue <kind> key`: a relation from the imported issue to the issue of another key of the same source, as `issue.link` makes it.", "identifier": "ImportedRelation" }), checkImportedRelation),
+  { "$ref":"#/$defs/ImportedRelation", $defs },
+);
+
 export type Relation = { readonly "category": Category, readonly "direction": "outgoing" | "incoming", readonly "issue": IssueId, readonly "kind": RelationKind, readonly "status": Status, readonly "title": string } & { readonly [x: string]: Schema.Json };
 export const Relation = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "category": Category, "direction": Schema.Literals(["outgoing", "incoming"]).annotate({ "description": "`outgoing`: this issue is A in `A <kind> B`. `incoming`: this issue is B." }), "issue": IssueId, "kind": RelationKind, "status": Status, "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "Relation" }),
@@ -4005,12 +4064,6 @@ export const Claim = app.withJsonSchema(
   { "$ref":"#/$defs/Claim", $defs },
 );
 
-export type Finding = { readonly "assignee"?: Assignee, readonly "decision"?: boolean, readonly "description": string, readonly "key": FindingKey, readonly "labels"?: ReadonlyArray<Label>, readonly "links"?: ReadonlyArray<Link>, readonly "priority"?: Priority, readonly "title": string };
-export const Finding = app.withJsonSchema(
-  checked(Schema.Struct({ "assignee": Schema.optionalKey(Assignee), "decision": Schema.optionalKey(Schema.Boolean.annotate({ "description": "A person must decide. While its issue is open, it blocks every other open issue of the same tool and project that is no decision and shares a link of kind `fact` with it; links of other kinds never block. Each run states it anew: a finding that leaves it out is no decision, and its blocks go.", "default": false })), "description": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" })), "key": FindingKey, "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Replaces every label of the issue." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" }))), "links": Schema.optionalKey(Schema.Array(Link).annotate({ "description": "Replaces every link of the issue. Only links of kind `fact` make a decision block." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" }))), "priority": Schema.optionalKey(Priority), "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })) }).annotate({ "description": "One finding of a tool's run. A member that the finding leaves out leaves that member of its issue as it is, except `decision`, which each run states anew.", "identifier": "Finding" }), checkFinding),
-  { "$ref":"#/$defs/Finding", $defs },
-);
-
 export type Workflow = { readonly "moves": { readonly "claim": Status, readonly "merge": Status, readonly "release": Status, readonly "review": Status }, readonly "statuses": ReadonlyArray<WorkflowStatus> };
 export const Workflow = app.withJsonSchema(
   checked(Schema.Struct({ "moves": Schema.Struct({ "claim": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.claim`." }), "merge": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }), "release": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category unstarted. Used by `issue.release`." }), "review": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.finish`: the work is finished and waits for its merge." }) }), "statuses": Schema.Array(WorkflowStatus).annotate({ "description": "In board order, each key once." }).check(Schema.isMinLength(3).annotate({ "expected": "a value with a length of at least 3" })).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }).annotate({ "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, and the `merge` status is neither the `claim` nor the `review` status (`InvalidMove` otherwise). `project.create` gives the default.", "default": { "moves": { "claim": "in-progress", "merge": "merged", "release": "todo", "review": "in-review" }, "statuses": [{ "category": "backlog", "key": "backlog", "name": "Backlog" }, { "category": "unstarted", "key": "todo", "name": "Todo" }, { "category": "started", "key": "in-progress", "name": "In progress" }, { "category": "started", "key": "in-review", "name": "In review" }, { "category": "started", "key": "merged", "name": "Merged" }, { "category": "completed", "key": "done", "name": "Done" }, { "category": "canceled", "key": "canceled", "name": "Canceled" }] }, "identifier": "Workflow" }), checkWorkflow),
@@ -4021,6 +4074,12 @@ export type Work = { readonly "branch"?: string, readonly "commits": ReadonlyArr
 export const Work = app.withJsonSchema(
   checked(Schema.Struct({ "branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it." })), "commits": Schema.Array(LandedCommit).annotate({ "description": "The commits on the default branch that landed the issue: a branch's tip, or a commit whose `Refs` trailer names it." }), "pullRequest": Schema.optionalKey(Schema.String.annotate({ "description": "`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch." }).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/github\\.com\\/", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/github\\.com\\/" }))) }).annotate({ "description": "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge.", "identifier": "Work" }), checkWork),
   { "$ref":"#/$defs/Work", $defs },
+);
+
+export type ImportedIssue = { readonly "assignee"?: Assignee, readonly "description"?: string, readonly "key": SourceKey, readonly "labels"?: ReadonlyArray<Label>, readonly "links"?: ReadonlyArray<Link>, readonly "priority"?: Priority, readonly "relations"?: ReadonlyArray<ImportedRelation>, readonly "title": string };
+export const ImportedIssue = app.withJsonSchema(
+  checked(Schema.Struct({ "assignee": Schema.optionalKey(Assignee), "description": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "key": SourceKey, "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Replaces every label of the issue." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" }))), "links": Schema.optionalKey(Schema.Array(Link).annotate({ "description": "Replaces every link of the issue." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" }))), "priority": Schema.optionalKey(Priority), "relations": Schema.optionalKey(Schema.Array(ImportedRelation).annotate({ "description": "Replaces every relation from this issue that an import made; a relation made by hand stays." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" }))), "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })) }).annotate({ "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is.", "identifier": "ImportedIssue" }), checkImportedIssue),
+  { "$ref":"#/$defs/ImportedIssue", $defs },
 );
 
 export type SavedViews = { readonly "items": ReadonlyArray<SavedView>, readonly "revision": SavedViewRevision } & { readonly [x: string]: Schema.Json };
@@ -4049,7 +4108,7 @@ export const Project = app.withJsonSchema(
 
 export type Issue = { readonly "acceptance"?: string, readonly "assignee"?: Assignee, readonly "blockedBy": ReadonlyArray<IssueId>, readonly "category": Category, readonly "children": ReadonlyArray<IssueId>, readonly "claim"?: Claim, readonly "createdAt": string, readonly "createdBy": Actor, readonly "description"?: string, readonly "due"?: Date, readonly "evidence"?: string, readonly "id": IssueId, readonly "labels": ReadonlyArray<Label>, readonly "links": ReadonlyArray<Link>, readonly "milestone"?: string, readonly "notReady"?: ReadonlyArray<NotReadyReason>, readonly "notes": ReadonlyArray<Note>, readonly "order": number, readonly "parent"?: IssueId, readonly "priority": Priority, readonly "project": ProjectKey, readonly "ready": boolean, readonly "relations": ReadonlyArray<Relation>, readonly "revision": number, readonly "source"?: Source, readonly "status": Status, readonly "title": string, readonly "updatedAt": string, readonly "work"?: Work } & { readonly [x: string]: Schema.Json };
 export const Issue = app.withJsonSchema(
-  checked(Schema.StructWithRest(Schema.Struct({ "acceptance": Schema.optionalKey(Schema.String.annotate({ "description": "The acceptance criteria." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "assignee": Schema.optionalKey(Assignee), "blockedBy": Schema.Array(IssueId).annotate({ "description": "The unresolved issues that keep this one from being ready: its blockers, its unresolved children, the blockers of its ancestors, and the issues it is stacked on that give it the reason `stacked`." }), "category": Category, "children": Schema.Array(IssueId), "claim": Schema.optionalKey(Claim), "createdAt": Schema.String.annotate({ "format": "date-time" }), "createdBy": Actor, "description": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "due": Schema.optionalKey(Date), "evidence": Schema.optionalKey(Schema.String.annotate({ "description": "What was checked, from `issue.finish`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "id": IssueId, "labels": Schema.Array(Label).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "links": Schema.Array(Link).annotate({ "description": "What the finding is about. Empty for an issue made by hand." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" })), "milestone": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "notReady": Schema.optionalKey(Schema.Array(NotReadyReason).annotate({ "description": "Why the issue is not ready; absent when it is." }).check(Schema.isMaxLength(7).annotate({ "expected": "a value with a length of at most 7" }))), "notes": Schema.Array(Note).annotate({ "description": "The last 50 notes, oldest first. A note is never changed or removed; `history.query` with `issue` gives every note." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" })), "order": Schema.Number.annotate({ "description": "The position of the issue in lists and boards. Lower comes first." }).check(Schema.isFinite().annotate({ "expected": "a finite number" })), "parent": Schema.optionalKey(IssueId), "priority": Priority, "project": ProjectKey, "ready": Schema.Boolean.annotate({ "description": "Computed, never stored. True when the category is unstarted, nobody holds a claim, every blocker and every child is resolved, no ancestor has an unresolved blocker, every issue it is stacked on is in review and the caller works from its branch, or is merged, and the issue is assigned to nobody or to the caller: the human, or the caller's role. A blocker that cannot be read counts as unresolved." }), "relations": Schema.Array(Relation), "revision": Schema.Number.annotate({ "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "source": Schema.optionalKey(Source), "status": Status, "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "updatedAt": Schema.String.annotate({ "format": "date-time" }), "work": Schema.optionalKey(Work) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "Issue" }), checkIssue),
+  checked(Schema.StructWithRest(Schema.Struct({ "acceptance": Schema.optionalKey(Schema.String.annotate({ "description": "The acceptance criteria." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "assignee": Schema.optionalKey(Assignee), "blockedBy": Schema.Array(IssueId).annotate({ "description": "The unresolved issues that keep this one from being ready: its blockers, its unresolved children, the blockers of its ancestors, and the issues it is stacked on that give it the reason `stacked`." }), "category": Category, "children": Schema.Array(IssueId), "claim": Schema.optionalKey(Claim), "createdAt": Schema.String.annotate({ "format": "date-time" }), "createdBy": Actor, "description": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "due": Schema.optionalKey(Date), "evidence": Schema.optionalKey(Schema.String.annotate({ "description": "What was checked, from `issue.finish`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(20000).annotate({ "expected": "a string with at most 20000 code points" }))), "id": IssueId, "labels": Schema.Array(Label).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "links": Schema.Array(Link).annotate({ "description": "What the imported issue is about. Empty for an issue made by hand." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" })), "milestone": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "notReady": Schema.optionalKey(Schema.Array(NotReadyReason).annotate({ "description": "Why the issue is not ready; absent when it is." }).check(Schema.isMaxLength(7).annotate({ "expected": "a value with a length of at most 7" }))), "notes": Schema.Array(Note).annotate({ "description": "The last 50 notes, oldest first. A note is never changed or removed; `history.query` with `issue` gives every note." }).check(Schema.isMaxLength(50).annotate({ "expected": "a value with a length of at most 50" })), "order": Schema.Number.annotate({ "description": "The position of the issue in lists and boards. Lower comes first." }).check(Schema.isFinite().annotate({ "expected": "a finite number" })), "parent": Schema.optionalKey(IssueId), "priority": Priority, "project": ProjectKey, "ready": Schema.Boolean.annotate({ "description": "Computed, never stored. True when the category is unstarted, nobody holds a claim, every blocker and every child is resolved, no ancestor has an unresolved blocker, every issue it is stacked on is in review and the caller works from its branch, or is merged, and the issue is assigned to nobody or to the caller: the human, or the caller's role. A blocker that cannot be read counts as unresolved." }), "relations": Schema.Array(Relation), "revision": Schema.Number.annotate({ "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "source": Schema.optionalKey(Source), "status": Status, "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "updatedAt": Schema.String.annotate({ "format": "date-time" }), "work": Schema.optionalKey(Work) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "Issue" }), checkIssue),
   { "$ref":"#/$defs/Issue", $defs },
 );
 
@@ -4071,48 +4130,6 @@ export const IssueAnswer = app.withJsonSchema(
   { "$ref":"#/$defs/IssueAnswer", $defs },
 );
 
-export const FindingsImportInput = app.withJsonSchema(
-  checked(Schema.Struct({ "complete": Schema.optionalKey(Schema.Boolean.annotate({ "description": "The run checked the whole project, so a finding it lacks is gone.", "default": true })), "findings": Schema.Array(Finding).annotate({ "description": "Every finding of the run." }).check(Schema.isMaxLength(2000).annotate({ "expected": "a value with a length of at most 2000" })), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "The project. Default: the project bound to the repository of the caller's working directory; with none, the call fails with `NoProject`: give `project`, or bind the repository with `project.create` or `project.update`." })), "tool": ToolName }).annotate({ "title": "FindingsImportInput" }), checkFindingsImportInput),
-  { "additionalProperties":false,"properties":{"complete":{"default":true,"description":"The run checked the whole project, so a finding it lacks is gone.","type":"boolean"},"findings":{"description":"Every finding of the run.","items":{"$ref":"#/$defs/Finding"},"maxItems":2000,"type":"array"},"project":{"$ref":"#/$defs/ProjectKey","description":"The project. Default: the project bound to the repository of the caller's working directory; with none, the call fails with `NoProject`: give `project`, or bind the repository with `project.create` or `project.update`."},"tool":{"$ref":"#/$defs/ToolName"}},"required":["tool","findings"],"title":"FindingsImportInput","type":"object", $defs },
-);
-export type FindingsImportInput = typeof FindingsImportInput.Type;
-
-export const FindingsImportOutput = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "created": IssueIds, "finished": IssueIds, "left": Schema.suspend((): Schema.Codec<IssueIds> => IssueIds).annotate({ "description": "The issues of the tool's findings that the import itself did not change: of findings in the run, unchanged or canceled; of findings the complete run lacks, those it could not finish because an issue they are stacked on is not merged. A move that a released held landing makes in the same write does not take an issue out of this list." }), "reopened": IssueIds, "updated": IssueIds }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "FindingsImported" }),
-  { "properties":{"created":{"$ref":"#/$defs/IssueIds"},"finished":{"$ref":"#/$defs/IssueIds"},"left":{"$ref":"#/$defs/IssueIds","description":"The issues of the tool's findings that the import itself did not change: of findings in the run, unchanged or canceled; of findings the complete run lacks, those it could not finish because an issue they are stacked on is not merged. A move that a released held landing makes in the same write does not take an issue out of this list."},"reopened":{"$ref":"#/$defs/IssueIds"},"updated":{"$ref":"#/$defs/IssueIds"}},"required":["created","updated","reopened","finished","left"],"title":"FindingsImported","type":"object", $defs },
-);
-export type FindingsImportOutput = typeof FindingsImportOutput.Type;
-
-export const FailureDuplicateKey = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "key": FindingKey, "_tag": Schema.Literal("DuplicateKey") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"key":{"$ref":"#/$defs/FindingKey"}},"required":["key"],"type":"object", $defs },
-);
-export type FailureDuplicateKey = typeof FailureDuplicateKey.Type;
-
-export const FailureNoCompletedStatus = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "project": ProjectKey, "_tag": Schema.Literal("NoCompletedStatus") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"project":{"$ref":"#/$defs/ProjectKey"}},"required":["project"],"type":"object", $defs },
-);
-export type FailureNoCompletedStatus = typeof FailureNoCompletedStatus.Type;
-
-export const FailureNoProject = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("NoProject") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "$ref":"#/$defs/NoProject", $defs },
-);
-export type FailureNoProject = typeof FailureNoProject.Type;
-
-export const FailureNotFound = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "$ref":"#/$defs/NotFound", $defs },
-);
-export type FailureNotFound = typeof FailureNotFound.Type;
-
-export const FailureTooManyBlocks = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "limit": Schema.Int.check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "_tag": Schema.Literal("TooManyBlocks") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"limit":{"minimum":1,"type":"integer"}},"required":["limit"],"type":"object", $defs },
-);
-export type FailureTooManyBlocks = typeof FailureTooManyBlocks.Type;
-
 export const HistoryQueryInput = app.withJsonSchema(
   checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "issue": Schema.optionalKey(IssueId), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Default: every project." })) }).annotate({ "title": "HistoryQueryInput" }), checkHistoryQueryInput),
   { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"issue":{"$ref":"#/$defs/IssueId"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"project":{"$ref":"#/$defs/ProjectKey","description":"Default: every project."}},"title":"HistoryQueryInput","type":"object", $defs },
@@ -4131,6 +4148,12 @@ export const FailureBadCursor = app.withJsonSchema(
 );
 export type FailureBadCursor = typeof FailureBadCursor.Type;
 
+export const FailureNotFound = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "$ref":"#/$defs/NotFound", $defs },
+);
+export type FailureNotFound = typeof FailureNotFound.Type;
+
 export const FailureUnknownCommit = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "commit": Schema.String.check(Schema.isPattern(new globalThis.RegExp("^[0-9a-f]{7,64}$", "u")).annotate({ "expected": "a string matching the RegExp ^[0-9a-f]{7,64}$" })), "_tag": Schema.Literal("UnknownCommit") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "$ref":"#/$defs/UnknownCommit", $defs },
@@ -4148,6 +4171,12 @@ export const IssueAdvanceOutput = app.withJsonSchema(
   { "properties":{"left":{"$ref":"#/$defs/IssueIds","description":"The unresolved issues before `status`, with a landing in the project, that the call did not move: before the `merge` status, not movable by the caller, or with a landing that `commit` lacks. Empty when every such issue moved."},"moved":{"$ref":"#/$defs/IssueIds","description":"The issues the call moved to `status`."}},"required":["moved","left"],"title":"IssuesAdvanced","type":"object", $defs },
 );
 export type IssueAdvanceOutput = typeof IssueAdvanceOutput.Type;
+
+export const FailureNoProject = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("NoProject") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "$ref":"#/$defs/NoProject", $defs },
+);
+export type FailureNoProject = typeof FailureNoProject.Type;
 
 export const FailureNotAfterMerge = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "status": Status, "statuses": Schema.Array(Status).annotate({ "description": "The statuses after the workflow's `merge` status that are not of the canceled category." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "_tag": Schema.Literal("NotAfterMerge") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
@@ -4269,6 +4298,48 @@ export const IssueGetInput = app.withJsonSchema(
 );
 export type IssueGetInput = typeof IssueGetInput.Type;
 
+export const IssueImportInput = app.withJsonSchema(
+  checked(Schema.Struct({ "complete": Schema.optionalKey(Schema.Boolean.annotate({ "description": "The import holds every issue of the source for the project, so an issue it lacks is gone.", "default": true })), "issues": Schema.Array(ImportedIssue).annotate({ "description": "Every issue of the source." }).check(Schema.isMaxLength(2000).annotate({ "expected": "a value with a length of at most 2000" })), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "The project. Default: the project bound to the repository of the caller's working directory; with none, the call fails with `NoProject`: give `project`, or bind the repository with `project.create` or `project.update`." })), "source": SourceName }).annotate({ "title": "IssueImportInput" }), checkIssueImportInput),
+  { "additionalProperties":false,"properties":{"complete":{"default":true,"description":"The import holds every issue of the source for the project, so an issue it lacks is gone.","type":"boolean"},"issues":{"description":"Every issue of the source.","items":{"$ref":"#/$defs/ImportedIssue"},"maxItems":2000,"type":"array"},"project":{"$ref":"#/$defs/ProjectKey","description":"The project. Default: the project bound to the repository of the caller's working directory; with none, the call fails with `NoProject`: give `project`, or bind the repository with `project.create` or `project.update`."},"source":{"$ref":"#/$defs/SourceName"}},"required":["source","issues"],"title":"IssueImportInput","type":"object", $defs },
+);
+export type IssueImportInput = typeof IssueImportInput.Type;
+
+export const IssueImportOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "created": IssueIds, "finished": IssueIds, "left": Schema.suspend((): Schema.Codec<IssueIds> => IssueIds).annotate({ "description": "The issues of the source that the import itself did not change: of issues in the import, unchanged or canceled; of issues the complete import lacks, those it could not finish because an issue they are stacked on is not merged. A move that a released held landing makes in the same write does not take an issue out of this list." }), "reopened": IssueIds, "updated": IssueIds }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "IssuesImported" }),
+  { "properties":{"created":{"$ref":"#/$defs/IssueIds"},"finished":{"$ref":"#/$defs/IssueIds"},"left":{"$ref":"#/$defs/IssueIds","description":"The issues of the source that the import itself did not change: of issues in the import, unchanged or canceled; of issues the complete import lacks, those it could not finish because an issue they are stacked on is not merged. A move that a released held landing makes in the same write does not take an issue out of this list."},"reopened":{"$ref":"#/$defs/IssueIds"},"updated":{"$ref":"#/$defs/IssueIds"}},"required":["created","updated","reopened","finished","left"],"title":"IssuesImported","type":"object", $defs },
+);
+export type IssueImportOutput = typeof IssueImportOutput.Type;
+
+export const FailureDuplicateKey = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "key": SourceKey, "_tag": Schema.Literal("DuplicateKey") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"key":{"$ref":"#/$defs/SourceKey"}},"required":["key"],"type":"object", $defs },
+);
+export type FailureDuplicateKey = typeof FailureDuplicateKey.Type;
+
+export const FailureNoCompletedStatus = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "project": ProjectKey, "_tag": Schema.Literal("NoCompletedStatus") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"project":{"$ref":"#/$defs/ProjectKey"}},"required":["project"],"type":"object", $defs },
+);
+export type FailureNoCompletedStatus = typeof FailureNoCompletedStatus.Type;
+
+export const FailureSelfLink = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "key": SourceKey, "_tag": Schema.Literal("SelfLink") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"key":{"$ref":"#/$defs/SourceKey"}},"required":["key"],"type":"object", $defs },
+);
+export type FailureSelfLink = typeof FailureSelfLink.Type;
+
+export const FailureTooManyRelations = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "limit": Schema.Int.check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "_tag": Schema.Literal("TooManyRelations") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"limit":{"minimum":1,"type":"integer"}},"required":["limit"],"type":"object", $defs },
+);
+export type FailureTooManyRelations = typeof FailureTooManyRelations.Type;
+
+export const FailureUnknownKey = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "key": SourceKey, "_tag": Schema.Literal("UnknownKey") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"key":{"$ref":"#/$defs/SourceKey"}},"required":["key"],"type":"object", $defs },
+);
+export type FailureUnknownKey = typeof FailureUnknownKey.Type;
+
 export const IssueLinkInput = app.withJsonSchema(
   checked(Schema.Struct({ "issue": IssueId, "kind": RelationKind, "remove": Schema.optionalKey(Schema.Boolean.annotate({ "default": false })), "target": IssueId }).annotate({ "title": "IssueLinkInput" }), checkIssueLinkInput),
   { "additionalProperties":false,"properties":{"issue":{"$ref":"#/$defs/IssueId"},"kind":{"$ref":"#/$defs/RelationKind"},"remove":{"default":false,"type":"boolean"},"target":{"$ref":"#/$defs/IssueId"}},"required":["issue","kind","target"],"title":"IssueLinkInput","type":"object", $defs },
@@ -4281,15 +4352,15 @@ export const IssueLinkOutput = app.withJsonSchema(
 );
 export type IssueLinkOutput = typeof IssueLinkOutput.Type;
 
-export const FailureSelfLink = app.withJsonSchema(
+export const FailureSelfLink2 = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("SelfLink") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "type":"object", $defs },
 );
-export type FailureSelfLink = typeof FailureSelfLink.Type;
+export type FailureSelfLink2 = typeof FailureSelfLink2.Type;
 
 export const IssueListInput = app.withJsonSchema(
-  checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "assignee": Schema.optionalKey(Assignee), "category": Schema.optionalKey(Schema.Array(Category).check(Schema.isMaxLength(5).annotate({ "expected": "a value with a length of at most 5" }))), "claim": Schema.optionalKey(Schema.Literals(["mine", "any", "none"]).annotate({ "description": "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed." })), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Only issues with every one of these labels." }).check(Schema.isMaxLength(10).annotate({ "expected": "a value with a length of at most 10" }))), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "milestone": Schema.optionalKey(Schema.String.annotate({ "description": "Only issues with this milestone." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "parent": Schema.optionalKey(IssueId), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Default: every project." })), "ready": Schema.optionalKey(Schema.Boolean), "status": Schema.optionalKey(Schema.Array(Status).annotate({ "description": "A status that no listed project has matches nothing." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" }))), "text": Schema.optionalKey(Schema.String.annotate({ "description": "Words that the title or the description contains." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))), "tool": Schema.optionalKey(Schema.suspend((): Schema.Codec<ToolName> => ToolName).annotate({ "description": "Only issues from this tool's findings." })) }).annotate({ "title": "IssueListInput" }), checkIssueListInput),
-  { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"assignee":{"$ref":"#/$defs/Assignee"},"category":{"items":{"$ref":"#/$defs/Category"},"maxItems":5,"type":"array"},"claim":{"description":"`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed.","enum":["mine","any","none"],"type":"string"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"labels":{"description":"Only issues with every one of these labels.","items":{"$ref":"#/$defs/Label"},"maxItems":10,"type":"array"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"milestone":{"description":"Only issues with this milestone.","maxLength":64,"minLength":1,"type":"string"},"parent":{"$ref":"#/$defs/IssueId"},"project":{"$ref":"#/$defs/ProjectKey","description":"Default: every project."},"ready":{"type":"boolean"},"status":{"description":"A status that no listed project has matches nothing.","items":{"$ref":"#/$defs/Status"},"maxItems":20,"type":"array"},"text":{"description":"Words that the title or the description contains.","maxLength":200,"minLength":1,"type":"string"},"tool":{"$ref":"#/$defs/ToolName","description":"Only issues from this tool's findings."}},"title":"IssueListInput","type":"object", $defs },
+  checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "assignee": Schema.optionalKey(Assignee), "category": Schema.optionalKey(Schema.Array(Category).check(Schema.isMaxLength(5).annotate({ "expected": "a value with a length of at most 5" }))), "claim": Schema.optionalKey(Schema.Literals(["mine", "any", "none"]).annotate({ "description": "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed." })), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Only issues with every one of these labels." }).check(Schema.isMaxLength(10).annotate({ "expected": "a value with a length of at most 10" }))), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "milestone": Schema.optionalKey(Schema.String.annotate({ "description": "Only issues with this milestone." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "parent": Schema.optionalKey(IssueId), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Default: every project." })), "ready": Schema.optionalKey(Schema.Boolean), "source": Schema.optionalKey(Schema.suspend((): Schema.Codec<SourceName> => SourceName).annotate({ "description": "Only issues imported from this source." })), "status": Schema.optionalKey(Schema.Array(Status).annotate({ "description": "A status that no listed project has matches nothing." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" }))), "text": Schema.optionalKey(Schema.String.annotate({ "description": "Words that the title or the description contains." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))) }).annotate({ "title": "IssueListInput" }), checkIssueListInput),
+  { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"assignee":{"$ref":"#/$defs/Assignee"},"category":{"items":{"$ref":"#/$defs/Category"},"maxItems":5,"type":"array"},"claim":{"description":"`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed.","enum":["mine","any","none"],"type":"string"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"labels":{"description":"Only issues with every one of these labels.","items":{"$ref":"#/$defs/Label"},"maxItems":10,"type":"array"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"milestone":{"description":"Only issues with this milestone.","maxLength":64,"minLength":1,"type":"string"},"parent":{"$ref":"#/$defs/IssueId"},"project":{"$ref":"#/$defs/ProjectKey","description":"Default: every project."},"ready":{"type":"boolean"},"source":{"$ref":"#/$defs/SourceName","description":"Only issues imported from this source."},"status":{"description":"A status that no listed project has matches nothing.","items":{"$ref":"#/$defs/Status"},"maxItems":20,"type":"array"},"text":{"description":"Words that the title or the description contains.","maxLength":200,"minLength":1,"type":"string"}},"title":"IssueListInput","type":"object", $defs },
 );
 export type IssueListInput = typeof IssueListInput.Type;
 
@@ -4605,15 +4676,6 @@ export const ViewChangedPayload = app.withJsonSchema(
 );
 export type ViewChangedPayload = typeof ViewChangedPayload.Type;
 
-export const findingsImport = {
-  id: "findings.import",
-  "description": "Record one run of a tool for one project: each finding becomes an issue with the source `tool` and the finding's `key`, and (project, tool, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the finding gives where they differ, and nothing else; an issue of the completed category, the finding came back: it returns to the first unstarted status, and loses the evidence that the import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled the finding. When `complete`, each open issue of the tool and project whose key the run lacks moves to the workflow's first status of the completed category, with evidence that names the run, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the run finishes releases the held landings stacked on it; a run that is not complete finishes nothing. Each open `decision` blocks the other open issues of the tool and project that are no decision and share a link of kind `fact` with it, and no other kind of link blocks; the import adds and removes the `blocks` relations that it made so, and never one made by hand, nor one that would make issues wait on each other. `TooManyBlocks` when the run implies more than `limit` such relations, and nothing changes. `DuplicateKey` when two findings have one key. The same run imported again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
-  "audience": ["cli","socket","web"],
-  input: FindingsImportInput,
-  output: FindingsImportOutput,
-  failures: [FailureDuplicateKey, FailureNoCompletedStatus, FailureNoProject, FailureNotFound, FailureTooManyBlocks],
-} as const;
-
 export const historyQuery = {
   id: "history.query",
   "description": "List the changes to one issue, to one project, or to the whole board, newest first, from `asOf` back: who made each, with which operation and reason, from which branch and worktree, and the exact field changes. A commit that changed several issues gives one change for each. Changes nothing.",
@@ -4670,13 +4732,22 @@ export const issueGet = {
   failures: [FailureNotFound, FailureUnknownCommit],
 } as const;
 
+export const issueImport = {
+  id: "issue.import",
+  "description": "Import the issues of one source, such as a linter, a scanner or an error tracker, into one project: each becomes an issue with the source `source` and its `key`, and (project, source, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the import gives where they differ, and nothing else; an issue of the completed category, it came back: it returns to the first unstarted status, and loses the evidence that an import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled it. When `complete`, each open issue of the source and project whose key the import lacks moves to the workflow's first status of the completed category, with evidence that names the import, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the import finishes releases the held landings stacked on it; an import that is not complete finishes nothing. An issue that gives `relations` and is not canceled gets exactly those of the relations that imports made from it: the import adds the new ones and removes the others, and never touches a relation made by hand. Each names another key of the source, in this import or imported before (`UnknownKey` otherwise, `SelfLink` for its own key); a new `blocks` fails with `Cycle` when issues would wait on each other, and `TooManyRelations` when the import adds more than `limit` relations. A failure changes nothing. `DuplicateKey` when two issues have one key. The same import again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
+  "audience": ["cli","socket","web"],
+  input: IssueImportInput,
+  output: IssueImportOutput,
+  failures: [FailureCycle, FailureDuplicateKey, FailureNoCompletedStatus, FailureNoProject, FailureNotFound, FailureSelfLink, FailureTooManyRelations, FailureUnknownKey],
+} as const;
+
 export const issueLink = {
   id: "issue.link",
   "description": "Add the relation `issue <kind> target`, or remove it with `remove`. Adding a relation that exists, or removing one that does not, changes nothing. `SelfLink` when the issue is the target. A `blocks` or a `stacked-on` fails with `Cycle` when issues would wait on each other through blockers, children, ancestors and the issues they are stacked on. A new `stacked-on` fails with `BaseNotMerged` when `issue` is at the workflow's `merge` status or a later status that is not canceled, and `target` is not merged (a canceled `target` is not merged). An issue waits on its unresolved children, on its blockers and on the blockers of its ancestors, so a parent cannot block its own child. Removing a relation is how an issue stops waiting on one that stays open. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
   "audience": ["cli","mcp","socket","web","webmcp"],
   input: IssueLinkInput,
   output: IssueLinkOutput,
-  failures: [FailureBaseNotMerged, FailureCycle, FailureNotFound, FailureSelfLink],
+  failures: [FailureBaseNotMerged, FailureCycle, FailureNotFound, FailureSelfLink2],
 } as const;
 
 export const issueList = {
@@ -4918,7 +4989,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [findingsImport, historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectUpdate, serverRun, serverSignOut, serverStatus, serverStop, serverStrictOff, serverStrictOn, serverUi, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceInit, workspaceInitText, workspaceInstructions],
+  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectUpdate, serverRun, serverSignOut, serverStatus, serverStop, serverStrictOff, serverStrictOn, serverUi, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceInit, workspaceInitText, workspaceInstructions],
   events: [issueChanged, viewChanged],
 } as const;
 

@@ -22,6 +22,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "no imports of a browser's saved views",
         sql: "DROP TABLE saved_view_imports",
     },
+    Migration {
+        name: "imported issues: sources name their system, and an import sets relations",
+        sql: include_str!("imported_issues.sql"),
+    },
 ];
 
 pub(crate) enum Version {

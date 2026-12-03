@@ -21,8 +21,6 @@ mod creation;
 mod ended_holder;
 #[path = "server/failures.rs"]
 mod failures;
-#[path = "server/findings.rs"]
-mod findings;
 #[path = "server/finish_several.rs"]
 mod finish_several;
 #[path = "server/git.rs"]
@@ -33,6 +31,8 @@ mod history;
 mod human;
 #[path = "server/human_word.rs"]
 mod human_word;
+#[path = "server/import.rs"]
+mod import;
 #[path = "server/instructions.rs"]
 mod instructions;
 #[path = "server/links.rs"]

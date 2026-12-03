@@ -192,10 +192,6 @@ impl Board {
         Ok(self.graph.check_all(changes)?)
     }
 
-    pub(crate) fn apply(&mut self, change: RelationChange) {
-        self.graph.apply(change);
-    }
-
     pub(crate) fn summary(
         &self,
         record: &IssueRecord,

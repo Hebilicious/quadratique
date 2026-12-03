@@ -207,8 +207,8 @@ def after_deploy(sb: Sandbox, repo: Path, issue: str) -> dict:
 
 
 def import_findings(sb: Sandbox, repo: Path, path: Path) -> dict:
-    q(sb, repo, "findings", "import", "--tool", "linter", "--findings", path.read_text(), "--project", "TAL")
-    return {"commands": [f"quadratique findings import --tool linter --findings \"$(cat {path.name})\" --project TAL"],
+    q(sb, repo, "issue", "import", "--source", "linter", "--issues", path.read_text(), "--project", "TAL")
+    return {"commands": [f"quadratique issue import --source linter --issues - --project TAL < {path.name}"],
             "outcome": "import"}
 
 

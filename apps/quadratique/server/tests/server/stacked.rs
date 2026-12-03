@@ -936,8 +936,8 @@ async fn import(stack: &Stack, findings: Value) -> Value {
         .board
         .ok(
             &stack.human(),
-            "findings.import",
-            json!({ "tool": "linter", "findings": findings }),
+            "issue.import",
+            json!({ "source": "linter", "issues": findings }),
         )
         .await
 }

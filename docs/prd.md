@@ -147,7 +147,7 @@ Default workflow for a code project:
 | `issue.release` | no | Give a claim back |
 | `issue.link` | no | Add or remove a relation |
 | `issue.finish` | no | Finish with evidence (what was checked); named `issue.close` before 0.2 |
-| `findings.import` | no | Record a tool's run: each finding becomes an issue; a complete run finishes the issues whose finding is gone |
+| `issue.import` | no | Import the issues of another system (a linter, a checker, a scanner, an error tracker): each key becomes an issue; a complete import finishes the issues whose key is gone |
 | `issue.advance` | no | On the machine that runs the server: move to a later status every issue that landed up to a commit of the default branch and waits after the merge (for a deploy script) |
 | `history.query` | yes | Changes to an issue or the board, as of a time or commit, with authors |
 | `workspace.instructions` | yes | The command reference for agents, and who the caller is |
@@ -169,22 +169,23 @@ Default workflow for a code project:
   (`git rev-parse --git-common-dir`, `--abbrev-ref HEAD`).
 - Every command takes `--json`.
 
-## 10. Findings importer
+## 10. Issue import
 
-A tool that emits findings as JSON can feed Quadratique. The importer turns each finding into
-an issue with structured links (for example fact IDs or files), and closes it when the next run
-no longer reports it.
+Another system that emits issues as JSON, such as a checker and its findings, can feed
+Quadratique with `issue.import`. The import turns each of its issues into an issue with
+links (for example fact IDs or files) and relations, and closes it when the next complete import
+no longer holds it.
 
-| Finding | Issue | Closes when |
+| Imported | Issue | Closes when |
 |---|---|---|
-| A finding | One issue per finding key, with the tool as its source | A complete run no longer reports it |
-| A decision | A decision for the human, blocking every issue of the same tool that shares a `fact` link with it | The next run no longer reports it |
-| A finding that comes back | Its issue returns to the first unstarted status | As above |
-| A finding the human overruled | Its canceled issue stays canceled | – |
+| An issue of the source | One issue per key, with the source's name | A complete import no longer holds it |
+| A decision only a person can make | An issue assigned to the human; the source names the keys it blocks in `relations` | A complete import no longer holds it |
+| An issue that comes back | Its issue returns to the first unstarted status | As above |
+| An issue the human overruled | Its canceled issue stays canceled | – |
 
-Effects: agents never work over an undecided fact (it blocks them); the human sees only
-decisions; a change that a checker verifies is `merged` when it lands and done when the checker
-reports nothing for it.
+Effects: agents never work over an undecided question (its issue blocks them); the human sees
+only decisions; a change that a checker verifies is `merged` when it lands and done when the
+checker reports nothing for it.
 
 ## 11. Web UI
 
