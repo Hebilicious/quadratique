@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.0](https://github.com/Hebilicious/quadratique/compare/v0.6.0...v0.7.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* the capability findings.import is issue.import, and `quadratique findings import --tool <name> --findings <json>` is `quadratique issue import --source <name> --issues <json>`; `--issues -` reads the issues from standard input. issue.list takes source instead of tool (`quadratique issue list --source linter`), and an issue's source is { name, key } instead of { tool, key }. An imported issue no longer takes decision: assign it to the human and name the keys it blocks in relations, [{ kind: blocks | related | duplicate, key }]. description is optional, and links are plain references. TooManyBlocks is TooManyRelations. A store opened by this release migrates to schema version 4, which an earlier release refuses.
+
+### Features
+
+* findings import is issue import, with relations by key, read from standard input ([4d5f1d5](https://github.com/Hebilicious/quadratique/commit/4d5f1d5983b8b4f1414d6e8432649b40508dbc93))
+
 ## [0.6.0](https://github.com/Hebilicious/quadratique/compare/v0.5.0...v0.6.0) (2026-12-03)
 
 
