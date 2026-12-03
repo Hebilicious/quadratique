@@ -214,7 +214,7 @@ window.addEventListener("storage", (event) => {
   const token = tokens.saved();
   pairing.send(token === undefined ? { type: "cleared" } : { type: "stored", token });
 });
-// A link of quadratique ui opened in a tab that shows this address already changes only the fragment.
+// A link of quadratique server pair opened in a tab that shows this address already changes only the fragment.
 window.addEventListener("hashchange", () => {
   const next = takeCode(window);
   if (next !== undefined) {

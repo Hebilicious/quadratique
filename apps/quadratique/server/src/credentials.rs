@@ -88,7 +88,7 @@ impl Default for Disk {
             sync_folder: |folder| File::open(folder)?.sync_all(),
             report: Arc::new(|folder, error| {
                 eprintln!(
-                    "quadratique serve: {} is written, but its folder {} could not be synced ({error}); a crash now may lose the change",
+                    "quadratique server: {} is written, but its folder {} could not be synced ({error}); a crash now may lose the change",
                     CREDENTIALS_FILE,
                     folder.display()
                 );

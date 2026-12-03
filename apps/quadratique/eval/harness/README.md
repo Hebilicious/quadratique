@@ -22,7 +22,7 @@ The runs live in `~/.cache/quadratique-eval/runs/` (or `$QEVAL_RUNS`), outside e
 
 | Tracker | Version | Setup (its quickstart) | Agents use |
 |---|---|---|---|
-| Quadratique | built from this source tree | `quadratique init --key TAL --name tally`, which writes the skill to `.agents/skills/quadratique/SKILL.md`, adds the line to `AGENTS.md` and creates the project | the `quadratique` CLI |
+| Quadratique | built from this source tree | `quadratique server start`, then `quadratique init --key TAL --name tally`, which writes the skill to `.agents/skills/quadratique/SKILL.md`, adds the line to `AGENTS.md` and creates the project | the `quadratique` CLI |
 | lific | v2.11.1, Linux x86_64 release | `lific init --no-service --auth-mode login-free --name Human`, `lific bind TAL --create`, `lific connect --client claude-code --scope project --stdio --yes`, `lific agents-md --project TAL` | its MCP tools |
 | Beads | v1.3.4, Linux amd64 release | `bd init` | the `bd` CLI |
 
@@ -65,7 +65,9 @@ a boundary the operating system enforces. What holds, and what does not:
 - Every process the harness starts runs in its own process group with one owner
   (`qeval/processes.py`): its group ends with it, a read from it has a hang guard, and a setup
   that fails part-way stops the tracker's server. A process that leaves its group on purpose
-  escapes that owner: Quadratique's server does, and the adapter stops it with
+  escapes that owner: Quadratique's server does. The adapter starts it with
+  `quadratique server start` before any other command (no command starts it by itself), and
+  `qeval reanalyze` starts it again on the run's data; the adapter stops it with
   `quadratique server stop`; a stop that fails fails the run.
 - Quadratique's data folder is the one place outside the run folder while a sandbox runs: a private
   folder with an unpredictable name (`mkdtemp`) in the system's temporary folder, because the

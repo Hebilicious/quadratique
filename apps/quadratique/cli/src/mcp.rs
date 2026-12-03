@@ -272,7 +272,7 @@ fn application(upstream: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<
                     "foreground is for a terminal or a supervisor, never for an agent: call server.start without it",
                 ));
             }
-            commands::started(commands::start(input, CancellationToken::new()).await)
+            commands::answered_or_failed(commands::start(input, CancellationToken::new()).await)
         }))
         .forward_rest(catalog::declarations(), move |_| upstream.clone())
         .build()

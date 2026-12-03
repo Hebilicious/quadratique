@@ -1,5 +1,4 @@
-import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { watch } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,9 +18,11 @@ const BUILT_APP = fileURLToPath(new URL("../dist", import.meta.url));
 
 export type Who = "human" | "agent";
 
-interface Owned {
-  readonly child: ChildProcess;
-  readonly exited: Promise<void>;
+/** The server this workspace started: where its links open, and the link of its start until a page uses it. */
+interface Running {
+  readonly pid: number;
+  readonly url: string;
+  readonly link?: string;
 }
 
 const gitEnvironment = (root: string) => ({
@@ -34,7 +35,7 @@ const gitEnvironment = (root: string) => ({
 export class Workspace {
   readonly home: string;
   readonly repository: string;
-  private server: Owned | undefined;
+  private running: Running | undefined;
   address = "";
 
   constructor(readonly root: string) {
@@ -56,58 +57,62 @@ export class Workspace {
     return path;
   }
 
-  /** Starts `quadratique serve` on `port`, 0 letting the system choose; `"kept"` starts it as a person does, on the
-   * port the home kept. The web app listens at the start once a browser was let in; before that, `quadratique ui` opens
-   * it, as a person's first visit does. */
-  async start(port: number | "kept" = 0): Promise<string> {
-    if (this.server !== undefined) {
+  /**
+   * Starts the server as a person does, with `quadratique server start --ui <port>`: `0` lets the system choose the
+   * port, and the same port again restarts it at the address an open page knows. With `origin`, the web app also answers
+   * under that address, and its links open there. Returns the numeric address of the web app.
+   */
+  async start(port = 0, origin?: string): Promise<string> {
+    if (this.running !== undefined) {
       throw new Error("The workspace's server already runs");
     }
-    const args = port === "kept" ? ["serve"] : ["serve", "--port", String(port)];
-    const child = spawn(BINARY, args, {
-      cwd: this.root,
-      env: this.environment("human"),
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    const exited = new Promise<void>((resolve) => {
-      child.once("exit", () => {
-        resolve();
-      });
-    });
-    this.server = { child, exited };
-    let log = "";
-    child.stderr?.on("data", (chunk: Buffer) => {
-      log += chunk.toString();
-    });
-    try {
-      const web = await this.served(child, exited);
-      this.address = web ?? new URL(this.ui().url).host;
-      return this.address;
-    } catch (error) {
-      throw new Error(`quadratique serve did not start: ${String(error)}\n${log}`, {
-        cause: error,
-      });
+    const answer = this.quadratique(
+      "human",
+      this.root,
+      "server",
+      "start",
+      "--ui",
+      String(port),
+      ...(origin === undefined ? [] : ["--origin", origin]),
+    );
+    if (
+      typeof answer !== "object" ||
+      answer === null ||
+      !("pid" in answer) ||
+      !("web" in answer) ||
+      !("url" in answer) ||
+      !("link" in answer) ||
+      typeof answer.pid !== "number" ||
+      typeof answer.web !== "string" ||
+      typeof answer.url !== "string" ||
+      typeof answer.link !== "string"
+    ) {
+      throw new Error(
+        `quadratique server start gave no pid, web, url and link: ${JSON.stringify(answer)}`,
+      );
     }
+    this.running = { pid: answer.pid, url: answer.url, link: answer.link };
+    this.address = new URL(answer.web).host;
+    return this.address;
   }
 
+  /** Stops the server with `quadratique server stop`, which answers once the server has let go of the home. */
   async stop(): Promise<void> {
-    const owned = this.server;
-    if (owned === undefined) {
+    const running = this.running;
+    if (running === undefined) {
       return;
     }
-    this.server = undefined;
-    if (owned.child.exitCode !== null || owned.child.signalCode !== null) {
-      return;
-    }
-    owned.child.kill("SIGTERM");
-    const ended = await Promise.race([
-      owned.exited.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), HANG_GUARD_MS)),
-    ]);
-    if (!ended) {
-      owned.child.kill("SIGKILL");
-      await owned.exited;
-      throw new Error(`quadratique serve (pid ${String(owned.child.pid)}) ignored SIGTERM`);
+    this.running = undefined;
+    const result = spawnSync(BINARY, ["server", "stop"], {
+      cwd: this.root,
+      encoding: "utf8",
+      env: this.environment("human"),
+      timeout: HANG_GUARD_MS,
+    });
+    if (result.status !== 0) {
+      // A server left running would outlive the journey and its home: it ends here, and the journey fails.
+      spawnSync("kill", ["-KILL", String(running.pid)]);
+      throw new Error(`quadratique server stop exited ${String(result.status)}: ${result.stderr}`);
     }
   }
 
@@ -127,14 +132,17 @@ export class Workspace {
     return String(answered.revision);
   }
 
-  /** The address of `path` with a one-time code from `quadratique ui`, as a person's first visit opens it. */
+  /**
+   * The address of `path` with a one-time code, as a person's first visit opens it: the link that `server start` gave,
+   * the first time, and then a link of `quadratique server pair`.
+   */
   url(path = "/"): string {
-    const answer = this.ui();
-    const code = new URL(answer.link).hash;
+    const link = new URL(this.link());
+    const code = link.hash;
     if (!code.startsWith("#pair=")) {
-      throw new Error("quadratique ui gave a link without a code");
+      throw new Error("The pairing link has no code");
     }
-    const url = new URL(path, answer.url);
+    const url = new URL(path, link);
     // The page's own fragment, such as `#finish`, follows the code.
     url.hash = url.hash === "" ? code : `${code}&${url.hash.slice(1)}`;
     return url.href;
@@ -142,22 +150,38 @@ export class Workspace {
 
   /** The address of `path` with no code, as a bookmark keeps it. */
   bookmark(path = "/"): string {
-    return new URL(path, this.ui().url).href;
+    if (this.running === undefined) {
+      throw new Error("The workspace's server does not run");
+    }
+    return new URL(path, this.running.url).href;
   }
 
-  ui(): { readonly url: string; readonly link: string } {
-    const answer = this.quadratique("human", this.repository, "ui");
+  /** A link with a one-time code: the one of the start while it is unused, else a new one of `quadratique server pair`. */
+  private link(): string {
+    const running = this.running;
+    if (running === undefined) {
+      throw new Error("The workspace's server does not run");
+    }
+    if (running.link !== undefined) {
+      const link = running.link;
+      this.running = { pid: running.pid, url: running.url };
+      return link;
+    }
+    return this.pair();
+  }
+
+  /** The link of `quadratique server pair`. */
+  pair(): string {
+    const answer = this.quadratique("human", this.repository, "server", "pair");
     if (
       typeof answer !== "object" ||
       answer === null ||
-      !("url" in answer) ||
       !("link" in answer) ||
-      typeof answer.url !== "string" ||
       typeof answer.link !== "string"
     ) {
-      throw new Error("quadratique ui gave no url and link");
+      throw new Error("quadratique server pair gave no link");
     }
-    return { url: answer.url, link: answer.link };
+    return answer.link;
   }
 
   quadratique(who: Who, directory: string, ...args: string[]): unknown {
@@ -218,69 +242,6 @@ export class Workspace {
       USER: "tester",
       ...(who === "agent" ? { CLAUDECODE: "1" } : {}),
     };
-  }
-
-  /** `quadratique server status` once it names the server that `child` runs: the address of its web app, which is
-   * missing while the web app does not listen. It looks again at each change in the home, where the server binds its
-   * socket. */
-  private async served(child: ChildProcess, exited: Promise<void>): Promise<string | undefined> {
-    const status = async (): Promise<{ readonly pid?: unknown; readonly web?: unknown }> =>
-      await new Promise((resolve, reject) => {
-        execFile(
-          BINARY,
-          ["server", "status"],
-          { cwd: this.root, env: this.environment("human"), timeout: HANG_GUARD_MS },
-          (error, stdout) => {
-            if (error === null) {
-              // BOUNDARY: the command line writes JSON; only the pid and the web app's address are read.
-              resolve(JSON.parse(stdout));
-            } else {
-              reject(error);
-            }
-          },
-        );
-      });
-    const watcher = watch(this.home);
-    try {
-      return await new Promise<string | undefined>((resolve, reject) => {
-        let checking = false;
-        let again = false;
-        const timer = setTimeout(() => {
-          reject(new Error("the server did not answer within the hang guard"));
-        }, HANG_GUARD_MS);
-        const check = () => {
-          if (checking) {
-            again = true;
-            return;
-          }
-          checking = true;
-          void status().then(
-            (answer) => {
-              checking = false;
-              if (answer.pid === child.pid) {
-                clearTimeout(timer);
-                resolve(typeof answer.web === "string" ? new URL(answer.web).host : undefined);
-              } else if (again) {
-                again = false;
-                check();
-              }
-            },
-            (error: unknown) => {
-              clearTimeout(timer);
-              reject(error);
-            },
-          );
-        };
-        watcher.on("change", check);
-        void exited.then(() => {
-          clearTimeout(timer);
-          reject(new Error(`it exited with ${String(child.exitCode ?? child.signalCode)}`));
-        });
-        check();
-      });
-    } finally {
-      watcher.close();
-    }
   }
 
   async dispose(): Promise<void> {

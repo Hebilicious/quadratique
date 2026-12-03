@@ -4,7 +4,11 @@ Date: 2026-11-25 (revised after the design review of the same day, and on 2026-1
 its open questions and three corrections)
 
 Status: proposed. Supersedes [0003](0003-the-caller-check-on-macos-and-windows.md), and replaces
-the Linux kernel check that 0003 kept.
+the Linux kernel check that 0003 kept. Partly superseded by
+[0005](0005-explicit-start-and-a-proxy-origin.md): the on-demand start, `serve` and its
+take-over, the kept port, strict mode, and the numeric `Host` as the only name of the web app.
+The socket, the home policy, the stop by generation, the pairing and the token per data folder
+stand.
 
 > **Note (QUA-108, 2026-12-02).** The parts of this record about release 0.1 and the other builds
 > before the socket (the legacy row, its detection through `server.json` and its proven stop) and
@@ -51,6 +55,9 @@ first recommendation, which was a bearer per server start and a kept port as an 
    tokens, codes or ports is asked of the person.
 8. The stricter behaviour, a fresh address and a new bearer at each server start, is one opt-in
    setting, for a machine whose other accounts are not trusted (§4, "Port policy").
+
+   (Superseded by [0005](0005-explicit-start-and-a-proxy-origin.md): no kept port and no strict
+   mode; `server start --ui <port>` names the port.)
 9. AcidCat gets the native Unix-socket mode: the owner opened
    [acidcat#235](https://github.com/Hebilicious/acidcat/pull/235), which adds
    `HttpClient::unix_socket(path)` to its Rust client.
@@ -142,6 +149,9 @@ carries a **control protocol version** (`control: 1`), apart from the catalog in
 control protocol covers `GET /server` and `POST /server/stop`. Every build keeps answering every
 control version it has ever served, so a command line of any build can stop any newer server that
 still lists its version, and an older command line can stop a newer server.
+
+(The on-demand start, `serve` and `serve --take-over` in this section are superseded by
+[0005](0005-explicit-start-and-a-proxy-origin.md): only `server start` starts a server.)
 
 **Handoff rule.** Every start holds `start.lock`: an on-demand start (the spawner holds it for its
 child until the child is ready, or until the child exits), `quadratique serve`, and `serve
@@ -277,6 +287,9 @@ gets `403`, which closes the `localhost` → `[::1]` squat (`web.rs` `Origin::ho
 | Page start | Before the app mounts, the first module (`web/src/main.ts`) reads `#pair`, clears it with `history.replaceState`, and redeems it. Subscriptions and the WebMCP registration start only after pairing has succeeded. |
 | Storage | The bearer goes in `localStorage` at the origin (the owner's "save the token"). By default it keeps working across restarts; in strict mode, for that server start. |
 | `401` and stale credentials | On a `401` from any target, the page drops the stored bearer, empties its per-target client cache (`web/src/core/server.ts:12`), ends its subscriptions, unregisters its WebMCP tools, and shows "Run `quadratique ui --open`". Another tab that pairs fires a `storage` event, and open tabs rebuild their clients with the new bearer. |
+
+(The port policy, the strict column of the threat analysis, and the numeric `Host` as the only
+name are superseded by [0005](0005-explicit-start-and-a-proxy-origin.md).)
 
 **Port policy.** By default the server **keeps its port** (owner, 2026-11-26). It asks for the
 port it had last, which it keeps in `server.port` in the data folder, and takes one the system

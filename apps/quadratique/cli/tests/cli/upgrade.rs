@@ -433,14 +433,21 @@ impl Installed {
         .unwrap();
     }
 
+    /// Starts the home's server in the background from the installed file, with `flags`, and
+    /// gives the answer of `server start`.
+    fn start_server(&self, releases: &Releases, flags: &[&str]) -> Value {
+        self.quadratique(releases)
+            .args(["server", "start"])
+            .args(flags)
+            .run()
+            .ok()
+    }
+
     /// Starts the home's server from the installed file, then replaces the file by another copy
     /// as a run that was killed after its rename would, so that the server runs the replaced
     /// file. Returns the server's pid.
     fn server_of_an_earlier_build(&self, releases: &Releases) -> u32 {
-        self.quadratique(releases)
-            .args(["project", "list"])
-            .run()
-            .ok();
+        self.start_server(releases, &[]);
         let servers = self.home.servers();
         assert_eq!(servers.len(), 1, "{servers:?}");
         self.record_replaced();
@@ -494,7 +501,7 @@ fn upgrade_installs_the_latest_release_verified_by_the_api_s_digest_and_the_new_
     assert_eq!(answer["binary"], json!(installed.binary), "{answer}");
     assert_eq!(
         answer["server"],
-        "no server runs for this home; the next quadratique command starts this build",
+        "no server runs for this home; run `quadratique server start` to start this build",
         "{answer}"
     );
     assert_eq!(answer["skills"], json!({ "madeBy": LATEST }), "{answer}");
@@ -723,11 +730,7 @@ fn a_binary_that_mise_installed_is_left_to_mise_and_an_unclear_marker_to_the_per
         "{answer}"
     );
     assert_eq!(installed.bytes(), before);
-    installed
-        .quadratique(&releases)
-        .args(["project", "list"])
-        .run()
-        .ok();
+    installed.start_server(&releases, &[]);
     let with_a_server = installed.upgrade(&releases, &[]).ok();
     assert_eq!(
         with_a_server["then"],
@@ -954,10 +957,10 @@ fn an_interrupted_upgrade_is_finished_by_the_next_run_which_stops_the_generation
 
     assert_eq!(answer["upToDate"], true, "{answer}");
     assert_eq!(
-        answer["server"],
-        format!(
-            "stopped the server of the earlier build (pid {earlier}, generation {generation}); the next quadratique command starts this build"
-        ),
+        answer["warnings"],
+        json!([format!(
+            "stopped the server of the earlier build (pid {earlier}, generation {generation}). Run `quadratique server start` to start this build with the same settings"
+        )]),
         "{answer}"
     );
     await_exit(earlier);
@@ -968,18 +971,15 @@ fn an_interrupted_upgrade_is_finished_by_the_next_run_which_stops_the_generation
 }
 
 /// The server was started from the installed file, which the upgrade replaces: the generation
-/// read before the rename is stopped after it, and no service manager is asked anything.
+/// read before the rename is stopped after it, no service manager is asked anything, and no
+/// server is started. The warning gives the command that starts the new build.
 #[test]
 fn a_server_that_runs_the_replaced_file_is_stopped_by_the_generation_seen_before_the_rename() {
     let releases = Releases::start();
     let installed = Installed::file();
     let binary = new_binary(LATEST);
     releases.publish(LATEST, assets(LATEST, &binary));
-    installed
-        .quadratique(&releases)
-        .args(["project", "list"])
-        .run()
-        .ok();
+    installed.start_server(&releases, &[]);
     let servers = installed.home.servers();
     assert_eq!(servers.len(), 1, "{servers:?}");
     let generation = generation_of(&installed, &releases);
@@ -988,14 +988,14 @@ fn a_server_that_runs_the_replaced_file_is_stopped_by_the_generation_seen_before
 
     assert_eq!(answer["to"], LATEST, "{answer}");
     assert_eq!(
-        answer["server"],
-        format!(
-            "stopped the server of the earlier build (pid {}, generation {generation}); the next quadratique command starts this build",
+        answer["warnings"],
+        json!([format!(
+            "stopped the server of the earlier build (pid {}, generation {generation}). Run `quadratique server start` to start this build with the same settings",
             servers[0]
-        ),
+        )]),
         "{answer}"
     );
-    assert!(answer.get("warnings").is_none(), "{answer}");
+    assert!(answer.get("server").is_none(), "{answer}");
     assert_eq!(installed.bytes(), binary);
     await_exit(servers[0]);
     assert!(installed.home.servers().is_empty());
@@ -1019,7 +1019,7 @@ fn a_server_that_runs_another_file_is_left_running_with_a_message() {
     installed
         .home
         .quadratique_at(&other, installed.home.path())
-        .args(["project", "list"])
+        .args(["server", "start"])
         .run()
         .ok();
     let servers = installed.home.servers();
@@ -1040,33 +1040,64 @@ fn a_server_that_runs_another_file_is_left_running_with_a_message() {
     assert_eq!(installed.home.servers(), servers);
 }
 
-/// A server started with `quadratique serve` from the replaced file is stopped, and the answer
-/// says to restart it the way it was started.
+/// A server that runs in the foreground from the replaced file, as a unit or a terminal runs
+/// it, is stopped, and the warning says to restart it the way it was started.
 #[test]
-fn a_server_started_with_serve_is_stopped_and_the_person_reads_how_to_restart_it() {
+fn a_server_in_the_foreground_is_stopped_and_the_person_reads_how_to_restart_it() {
     let releases = Releases::start();
     let installed = Installed::file();
     releases.publish(LATEST, assets(LATEST, &new_binary(LATEST)));
-    let mut serve = installed
+    let mut foreground = installed
         .home
         .quadratique_at(&installed.binary, installed.home.path())
-        .args(["serve"])
+        .args(["server", "start", "--foreground"])
         .spawn();
-    installed.home.await_served_by(serve.id());
+    installed.home.await_served_by(foreground.id());
     let generation = generation_of(&installed, &releases);
 
     let answer = installed.upgrade(&releases, &[]).ok();
 
     let warning = answer["warnings"][0].as_str().unwrap_or_default();
     assert!(
-        warning.contains("stopped the server of the earlier build")
-            && warning.contains(&generation)
-            && warning
-                .contains("started with `quadratique serve`: restart it the way you started it"),
+        warning.starts_with(&format!(
+            "stopped the server of the earlier build (pid {}, generation {generation}). It ran in the foreground: restart it the way you started it",
+            foreground.id()
+        )) && warning.contains("`systemctl --user restart quadratique.service`")
+            && warning.contains("a terminal: `quadratique server start --foreground`"),
         "{answer}"
     );
-    let served = serve.finish();
+    let served = foreground.finish();
     assert_eq!(served.code, 0, "{served:?}");
+    assert!(installed.home.servers().is_empty());
+}
+
+/// A server that `server start` ran in the background from the replaced file, with a web app
+/// and an origin, is stopped, and the warning gives the command that starts the new build with
+/// the same settings: the port it served, not the 0 it was asked for.
+#[test]
+fn a_server_in_the_background_is_stopped_and_the_warning_gives_its_start_command_with_its_flags() {
+    let releases = Releases::start();
+    let installed = Installed::file();
+    releases.publish(LATEST, assets(LATEST, &new_binary(LATEST)));
+    let started = installed.start_server(
+        &releases,
+        &["--ui", "0", "--origin", "http://quadratique.localhost"],
+    );
+    let port = started["ui"].as_u64().expect("the port it serves");
+    let pid = started["pid"].as_u64().expect("its pid") as u32;
+    let generation = generation_of(&installed, &releases);
+
+    let answer = installed.upgrade(&releases, &[]).ok();
+
+    assert_eq!(
+        answer["warnings"],
+        json!([format!(
+            "stopped the server of the earlier build (pid {pid}, generation {generation}). Run `quadratique server start --ui {port} --origin http://quadratique.localhost` to start this build with the same settings"
+        )]),
+        "{answer}"
+    );
+    await_exit(pid);
+    assert!(installed.home.servers().is_empty());
 }
 
 const OTHER_GENERATION: &str = "fedcba9876543210fedcba9876543210";
@@ -1105,7 +1136,7 @@ impl FakeServer {
             "control": 2,
             "controls": [2],
             "executable": { "path": installed.binary, "device": meta.dev(), "inode": meta.ino() },
-            "started": "on-demand",
+            "started": "background",
         })
         .to_string();
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -1217,10 +1248,10 @@ fn a_server_that_becomes_ready_while_the_upgrade_waits_for_start_lock_is_seen_an
     assert_eq!(installed.bytes(), binary);
     assert_eq!(fake.asked(), [GENERATION], "{answer}");
     assert_eq!(
-        answer["server"],
-        format!(
-            "stopped the server of the earlier build (pid 4242, generation {GENERATION}); the next quadratique command starts this build"
-        ),
+        answer["warnings"],
+        json!([format!(
+            "stopped the server of the earlier build (pid 4242, generation {GENERATION}). Run `quadratique server start` to start this build with the same settings"
+        )]),
         "{answer}"
     );
 }
@@ -1272,6 +1303,7 @@ fn the_report_names_each_repository_s_state_and_its_errors_and_starts_no_server(
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/skill");
     let earlier = std::fs::read_to_string(fixtures.join("quadratique-acbb941/SKILL.md")).unwrap();
     let repositories: Vec<Repository> = (0..5).map(|_| Repository::new()).collect();
+    installed.start_server(&releases, &[]);
     for (repository, key) in repositories
         .iter()
         .zip(["OLD", "NEW", "MINE", "LOCKED", "GONE"])
@@ -1411,6 +1443,7 @@ fn while_a_server_runs_the_report_comes_from_it_and_not_from_the_store_file() {
     let releases = Releases::start();
     let installed = Installed::file();
     let repository = Repository::new();
+    installed.start_server(&releases, &[]);
     installed
         .home
         .quadratique_at(&installed.binary, &repository.root)

@@ -30,7 +30,14 @@ def qj(sb: Sandbox, cwd: Path, *args: str, env: dict | None = None) -> dict:
 
 
 def setup(sb: Sandbox, repo: Path) -> None:
+    # No command starts the server by itself: a person starts it first.
+    q(sb, repo, "server", "start", record=True)
     q(sb, repo, "init", "--key", "TAL", "--name", "tally", record=True)
+
+
+def start(sb: Sandbox, repo: Path) -> None:
+    """Starts the server on the data of a run that is read again."""
+    q(sb, repo, "server", "start")
 
 
 def seed(sb: Sandbox, repo: Path) -> dict[str, str]:

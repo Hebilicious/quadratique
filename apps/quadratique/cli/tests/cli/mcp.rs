@@ -466,3 +466,58 @@ fn repeating_a_claim_whose_reply_was_lost_moves_the_session_and_changes_nothing_
     agent.process.close_stdin();
     assert_eq!(agent.process.finish().code, 0);
 }
+
+/// No server runs when the harness starts `quadratique mcp`: the session starts anyway, a forwarded tool names the tool
+/// that starts the server, and once the agent calls `server.start` the same tool works. An agent never runs the server
+/// in the foreground.
+#[test]
+fn quadratique_mcp_with_no_server_starts_and_its_server_start_tool_starts_the_server() {
+    let home = Home::new();
+    let repository = Repository::new();
+    let mut agent = Client::start(
+        home.quadratique(&repository.root)
+            .args(["mcp"])
+            .spawn_interactive(),
+    );
+
+    let listed = agent.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("the tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        names.contains(&"server.start") && names.contains(&"workspace.instructions"),
+        "{listed}"
+    );
+    let unavailable = agent.refusal("workspace.instructions", json!({}));
+    let foreground = agent.refusal("server.start", json!({ "foreground": true }));
+    let servers_after_the_refusal = home.servers();
+    let started = agent.tool("server.start", json!({}));
+    let instructions = agent.tool("workspace.instructions", json!({}));
+
+    let unavailable: Value = serde_json::from_str(&unavailable).expect("a JSON refusal");
+    assert_eq!(
+        unavailable,
+        json!({
+            "kind": "unavailable",
+            "message": "No Quadratique server runs. Call the Quadratique MCP tool `server.start` with no input, then call this tool again.",
+        })
+    );
+    let foreground: Value = serde_json::from_str(&foreground).expect("a JSON refusal");
+    assert_eq!(foreground["kind"], "invalid-input", "{foreground}");
+    assert_eq!(servers_after_the_refusal, Vec::<u32>::new());
+    assert_eq!(started["started"], true, "{started}");
+    assert_eq!(
+        home.servers(),
+        vec![started["pid"].as_u64().expect("a pid") as u32]
+    );
+    assert_eq!(
+        instructions["worktree"],
+        text(&repository.root),
+        "{instructions}"
+    );
+
+    assert_eq!(agent.finish().code, 0);
+}

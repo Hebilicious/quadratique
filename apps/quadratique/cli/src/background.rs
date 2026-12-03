@@ -864,7 +864,7 @@ fn not_ready_by_the_deadline(
     }
 }
 
-/// `start.lock`, held: no command starts a server while its holder starts, stops or hands off one. It carries the
+/// `start.lock`, held: no command starts a server while its holder starts or stops one. It carries the
 /// deadline of the command that took it, which the server's start then uses.
 pub struct StartLockHeld {
     _start_lock: File,

@@ -79,8 +79,9 @@ await_exit() {
   done
 }
 
+# The index page of the web app of the server that runs.
 page() {
-  url=$(on_machine "$quadratique" ui | jq -r .url)
+  url=$(on_machine "$quadratique" server status | jq -r .web)
   curl -fsS "$url" || fail "the installed binary does not serve $url"
 }
 
@@ -190,16 +191,18 @@ pass "install.sh says in its own words what it could not do, and what to do"
 [ -z "$(owner "$quadratique" 2> /dev/null)" ] || fail "install.sh started a server"
 pass "install.sh copies the binary to a folder with a space in its path, writes nothing else and starts nothing"
 
+on_machine "$quadratique" server start --ui 0 > /dev/null 2>> "$scratch/serve.log" \
+  || fail "server start --ui 0 fails: $(tail -n 3 "$scratch/serve.log")"
 page > "$scratch/page.html"
 cmp -s "$scratch/page.html" "$scratch/index-old.html" || fail "the page is not the index.html built into the binary"
 pass "the installed binary serves the web app's index page, with the folder it was built from deleted"
 
 on_machine "$quadratique" server stop > /dev/null
-(exec_on_machine "$quadratique" serve --take-over < /dev/null >> "$scratch/serve.log" 2>&1) &
+(exec_on_machine "$quadratique" server start --foreground < /dev/null >> "$scratch/serve.log" 2>&1) &
 supervised=$!
 started="$started $supervised"
 await_owner "$supervised" "$quadratique"
-pass "serve --take-over with no server running serves the home as its own main process, and server status says running, sameInterface and its pid"
+pass "server start --foreground with no server running serves the home as its own main process, and server status says running, sameInterface and its pid"
 
 on_machine "$quadratique" project create --key KEEP --name Kept > /dev/null
 on_machine "$quadratique" create --project KEEP --title "Before the upgrade" --acceptance "It is kept." > /dev/null
@@ -213,19 +216,33 @@ cmp -s "$quadratique" "$scratch/quadratique-new" || fail "the release's install.
 [ "$(owner "$quadratique")" = "$supervised" ] || fail "the install changed the server that runs"
 pass "an install from a release, with no Rust toolchain on PATH, replaces the binary, leaves the running server alone and says that it keeps the earlier build until server stop"
 
-(exec_on_machine "$quadratique" serve --take-over < /dev/null >> "$scratch/serve.log" 2>&1) &
-taken_over_by=$!
-started="$started $taken_over_by"
-await_owner "$taken_over_by" "$quadratique"
+if on_machine "$quadratique" server start --foreground --ui 0 < /dev/null > "$scratch/refused.log" 2>&1; then
+  fail "server start --foreground of the new binary succeeds while the old build's server runs"
+fi
+[ "$(tail -n 1 "$scratch/refused.log" | jq -r ._tag)" = AlreadyRunning ] \
+  || fail "server start --foreground does not refuse with AlreadyRunning: $(cat "$scratch/refused.log")"
+[ "$(owner "$quadratique")" = "$supervised" ] || fail "the refused foreground start changed the server that runs"
+pass "server start --foreground of the new binary refuses with AlreadyRunning while the old build's server runs, and leaves that server running"
+
+# As the README's unit command does: stop the server that runs, then the supervisor starts its own.
+on_machine "$quadratique" server stop > /dev/null
 await_exit "$supervised"
+(exec_on_machine "$quadratique" server start --foreground --ui 0 < /dev/null >> "$scratch/serve.log" 2>&1) &
+restarted=$!
+started="$started $restarted"
+await_owner "$restarted" "$quadratique"
 page > "$scratch/page.html"
 cmp -s "$scratch/page.html" "$scratch/index-new.html" || fail "the new build's server does not serve the new build's page"
-[ "$(title_of "$quadratique" KEEP-1)" = "Before the upgrade" ] || fail "KEEP-1 is not in the store after the take-over"
-pass "serve --take-over of the new binary stops the old build's server and serves the same store as its own main process"
+[ "$(title_of "$quadratique" KEEP-1)" = "Before the upgrade" ] || fail "KEEP-1 is not in the store after the restart"
+pass "after server stop, server start --foreground of the new binary serves the same store as its own main process, with the new build's page"
 
 on_machine "$quadratique" server stop > /dev/null
-await_exit "$taken_over_by"
-on_machine "$quadratique" show --issue KEEP-1 > /dev/null
+await_exit "$restarted"
+code=0
+on_machine "$quadratique" show --issue KEEP-1 > /dev/null 2> "$scratch/show.log" || code=$?
+[ "$code" -eq 4 ] || fail "show with no server exits with $code, not 4: $(cat "$scratch/show.log")"
+[ -z "$(owner "$quadratique")" ] || fail "a command started a server"
+on_machine "$quadratique" server start > /dev/null 2>> "$scratch/serve.log" || fail "server start fails: $(tail -n 3 "$scratch/serve.log")"
 [ "$(title_of "$quadratique" KEEP-1)" = "Before the upgrade" ] || fail "KEEP-1 is gone after the stop"
 on_machine "$quadratique" server stop > /dev/null
-pass "after the supervised server stops, the next command starts the new build on the same store"
+pass "once the foreground server stops, a command starts none, and server start starts the new build on the same store"

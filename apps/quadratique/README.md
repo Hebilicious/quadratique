@@ -5,7 +5,166 @@ from the skill that `quadratique init` writes into a repository and from `quadra
 This file is for whoever installs, runs or changes Quadratique.
 
 One server owns the store. The `quadratique` command line, the MCP server (`quadratique mcp`) and
-the web app all talk to it. A command starts the server when none answers.
+the web app all talk to it. `quadratique server start` starts it; no other command starts one.
+
+## A new install in three steps
+
+Once the binary is on your `PATH` (see "Install" or "Install from a release"), a new install is
+three commands, each run once. They give you the web app at `http://quadratique.localhost`, a
+server that runs again after a reboot, and agents that find it running.
+
+### 1. Start the server
+
+```sh
+quadratique server start --ui 4000 --origin http://quadratique.localhost
+```
+
+This starts the server in the background and answers once it serves. Both flags are optional:
+
+- With no flag, the server serves no web app: agents and commands reach it through the socket in
+  its data folder, and it listens on no TCP port.
+- `--ui 4000` serves the web app on `127.0.0.1:4000`, from the start of the server. The answer has
+  a `link` with a one-time code that lets this browser in. When there is a desktop (`DISPLAY` or
+  `WAYLAND_DISPLAY` is set on Linux; always on macOS), the command opens it, and says
+  `"opened": true`. Otherwise open the `link` yourself within 60 seconds. `--ui 0` lets the system
+  choose a free port, for tests and one-off servers: the address then changes at each start.
+- `--origin http://quadratique.localhost` is the address that the browser uses through a reverse
+  proxy (step 3). The web app then also answers there, and the link uses it. It needs `--ui`.
+
+Nothing is saved: the flags you pass are the settings of that server, and the next start takes
+only the flags it is given. A port that another program holds is refused with `PortInUse`, and
+nothing keeps running.
+
+When a server runs already, `server start` with the same flags, or with none, answers
+`"started": false` and gives no link (`quadratique server pair` gives one). With other flags it is
+refused with `RunsWithOtherSettings`: run `quadratique server stop` first.
+
+Every other command needs a running server. With none, it starts nothing, exits with status 4 and
+says:
+
+```text
+No Quadratique server runs. Run `quadratique server start`, then run this command again.
+```
+
+`quadratique mcp` starts without a server, and its tools answer that no server runs and to call
+the MCP tool `server.start`. So an agent that finds no server starts one itself, with no flag:
+nothing waits for a person.
+
+### 2. Keep the server running after a reboot
+
+Quadratique installs no service. One paste-once command sets up your system's own. It runs
+`quadratique server start --foreground` with the same flags: the server runs in that process, as the
+main process of the job, until the job stops it.
+
+**Linux:** a systemd user unit, `~/.config/systemd/user/quadratique.service`:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/quadratique.service <<EOF
+[Unit]
+Description=Quadratique server
+
+[Service]
+ExecStart="$(command -v quadratique)" server start --foreground --ui 4000 --origin http://quadratique.localhost
+Restart=on-failure
+RestartPreventExitStatus=5
+
+[Install]
+WantedBy=default.target
+EOF
+quadratique server stop; systemctl --user daemon-reload && systemctl --user enable --now quadratique.service
+```
+
+The shell writes the absolute path of your binary into the file: check it with
+`systemctl --user cat quadratique.service`. If a version manager keeps each version in its own
+folder, as mise does, run the command again after each upgrade, so that the unit runs the new path.
+
+`--foreground` refuses to start while another server runs (`AlreadyRunning`): the process that the
+unit runs must be the server, and a server that you started yourself is never stopped behind your
+back. So the command first stops the server of step 1, and the unit starts its own. From then on,
+`quadratique server start` with the same flags, or with none, answers `"started": false`. A
+foreground start makes no link: run `quadratique server pair` to let a browser in.
+
+A user manager does not read your shell's profile: if your shell sets `QUADRATIQUE_HOME` or
+`XDG_DATA_HOME`, add each as an `Environment=` line in `[Service]`, for example
+`Environment=XDG_DATA_HOME=%h/data` (`%h` is your home folder), then run
+`systemctl --user daemon-reload && systemctl --user restart quadratique.service`.
+
+`Restart=on-failure` starts the server again after a crash. Status 5 is a data folder or a store that
+the server refuses: starting it again cannot fix that, so `RestartPreventExitStatus=5` stops there,
+and `systemctl --user status quadratique.service` shows why. The unit starts at login. To have it
+start at boot rather than at login, run `loginctl enable-linger` once.
+
+**macOS:** a LaunchAgent, `~/Library/LaunchAgents/quadratique.plist`:
+
+```sh
+mkdir -p ~/Library/LaunchAgents
+cat > ~/Library/LaunchAgents/quadratique.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>quadratique</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(command -v quadratique)</string>
+    <string>server</string>
+    <string>start</string>
+    <string>--foreground</string>
+    <string>--ui</string>
+    <string>4000</string>
+    <string>--origin</string>
+    <string>http://quadratique.localhost</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+</dict>
+</plist>
+EOF
+quadratique server stop; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/quadratique.plist
+```
+
+launchd does not read your shell's profile either: for `QUADRATIQUE_HOME` or `XDG_DATA_HOME`, add
+an `EnvironmentVariables` dictionary with them. Unload it with
+`launchctl bootout gui/$(id -u)/quadratique`. `RunAtLoad` starts it at login, and `KeepAlive` with
+`SuccessfulExit` false starts it again only after a failure; a server that refuses its data folder
+(status 5) is started again every 10 seconds until you fix the cause or unload it. This LaunchAgent
+was written from launchd's documentation and not tested on a Mac.
+
+With both, a clean `quadratique server stop` leaves the server stopped until the next login, or
+until you start the job again (`systemctl --user start quadratique.service`, or
+`launchctl kickstart gui/$(id -u)/quadratique`): the job counts an exit with status 0 as done. So
+"Backups" holds as it is. `quadratique upgrade` stops a server that runs the binary it replaces,
+and says to restart the job (see "Upgrade").
+
+### 3. Reach the web app at its own address
+
+Tell your reverse proxy, once, to send `quadratique.localhost` to the server's port. With
+[Caddy](https://caddyserver.com), add this block to your Caddyfile and reload Caddy:
+
+```caddy
+http://quadratique.localhost {
+	reverse_proxy 127.0.0.1:4000
+}
+```
+
+Caddy passes the browser's `Host` and `Origin` on as the browser sent them, and the server checks
+them: it answers `quadratique.localhost` because `--origin` names it. The `http://` prefix makes
+Caddy serve plain HTTP, so the origin is exactly `http://quadratique.localhost`. If you let Caddy
+serve HTTPS (`quadratique.localhost {` without the prefix), give `--origin https://quadratique.localhost`
+in steps 1 and 2. Any other proxy works the same way if it passes `Host` and `Origin` unchanged, and
+any name works as the origin: the browser's token protects the data (see "Who can talk to the
+server").
+
+The port stays the one you gave, at every start, so the proxy's target never moves. The web app also
+answers at `http://127.0.0.1:4000/`. `quadratique server status` gives the port as `ui`, the origin
+as `origin`, and the numeric address as `web`.
 
 ## Before you start
 
@@ -48,187 +207,53 @@ moon run quadratique-install:install
 
 This builds the release binary with the web app inside it, and copies it to
 `$XDG_BIN_HOME/quadratique`, or `~/.local/bin/quadratique` when `XDG_BIN_HOME` is not set. That is
-the whole install: it starts nothing and writes nothing else. The first `quadratique` command starts
-the server in the background, and every later command uses it. Once it is done, the checkout is not
-needed: you can delete it.
+the whole install: it starts nothing and writes nothing else. Then follow "A new install in three
+steps". Once it is done, the checkout is not needed: you can delete it.
 
 A copy replaces the file whole. A server that runs the earlier copy keeps running it until it stops,
 and `install.sh` says so when it finds one. The next command says that a server of another build
-holds the data folder, and to run `quadratique server stop`; after it, the next command starts the new build.
-
-Open the web app:
-
-```sh
-quadratique ui --open
-quadratique server status
-```
-
-The web app is at `http://127.0.0.1:<port>/`. Its TCP listener opens at the start of the server
-when the data folder holds a web token (`web-token`): that is so after a first `quadratique ui`, and
-also in a data folder that a server of release 0.3 ran, because those servers wrote one at every
-start. Otherwise the first `quadratique ui` opens it, so a server that only agents and commands use
-listens on no TCP port. Without the token, the listener gives only the app's page and its files,
-never data. To stop listening at start, run `quadratique server strict on`: in strict mode the token
-is made at the first pairing after each start and kept nowhere, so the listener opens only at
-`quadratique ui`. The server keeps its port across
-restarts and upgrades, so open tabs and bookmarks keep working. It keeps the port in `server.port` in its data
-folder and asks for it again at each start. When another program holds that port, the server
-starts on a port the system chooses and keeps that one; `quadratique ui` prints the current
-address, and `quadratique server status` gives it as `web` while the web app listens.
-`quadratique serve --port <port>` gives the web app the port you give (`0`: one the system chooses)
-and keeps nothing.
-
-The kept address has a risk on a machine with other accounts. While your server is down, one of
-them can listen on that port and serve its own page there. If you open a tab or a bookmark of
-Quadratique then, that page can read what your browser saved for the address, the token included.
-With the token, that account can read and change your issues whenever your server runs, until you
-sign out with `quadratique server sign-out`. Its page can also leave a service worker in your
-browser that keeps control of Quadratique's tabs at that address, even after your server is back.
-If you think this happened: run `quadratique server sign-out`, clear the site data of
-`http://127.0.0.1:<port>` in the browser, and turn strict mode on. A machine with only your account
-has no such risk. On a machine whose other accounts you do not trust, run `quadratique server strict on`:
-from the next start of the server, each start takes an address it never served and a new token, and
-you run `quadratique ui --open` after each restart. `quadratique server strict off` goes back to the
-default from the next start, which takes a new address and a new token, so each browser is let in
-once more with `quadratique ui --open`; after that both are kept. Neither command starts a server.
-`server status` and `ui` say `"addressKept": true` only when the next start would ask for the
-address the server listens on now: the server kept that port at its start (not with `serve --port`,
-and not when `server.port` could not be written; the log says why), strict is off now, and
-`server.port` still names that port. With no server running, `addressKept` says what the next start
-does.
-
-### Keep the server up after a reboot
-
-Quadratique does not install a service: any command starts the server when it is not running, and
-it keeps running until you stop it or the machine stops. To have it running before the first
-command after a reboot, so that an open tab or a bookmark of the web app works at once, let your
-system start `quadratique serve --take-over`. It runs the server in the foreground, as the main
-process of the job, and first stops a server that a command started before it.
-
-**Linux, at login:** a systemd user unit, `~/.config/systemd/user/quadratique.service`:
-
-```ini
-[Unit]
-Description=Quadratique server
-
-[Service]
-ExecStart=%h/.local/bin/quadratique serve --take-over
-Restart=on-failure
-RestartPreventExitStatus=5
-
-[Install]
-WantedBy=default.target
-```
-
-Use the path of your binary in `ExecStart` (`%h` is your home folder). A user manager does not read
-your shell's profile: if your shell sets `QUADRATIQUE_HOME` or `XDG_DATA_HOME`, add each as an
-`Environment=` line in `[Service]`, for example `Environment=XDG_DATA_HOME=%h/data`. Then:
-
-```sh
-systemctl --user daemon-reload
-systemctl --user enable --now quadratique.service
-```
-
-`Restart=on-failure` starts the server again after a crash. Status 5 is a data folder or a store that
-the server refuses: starting it again cannot fix that, so `RestartPreventExitStatus=5` stops there,
-and `systemctl --user status quadratique.service` shows why. To have it start at boot rather than at
-login, run `loginctl enable-linger` once.
-
-**macOS:** a LaunchAgent, `~/Library/LaunchAgents/quadratique.serve.plist`:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>quadratique.serve</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/Users/you/.local/bin/quadratique</string>
-    <string>serve</string>
-    <string>--take-over</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <dict>
-    <key>SuccessfulExit</key>
-    <false/>
-  </dict>
-</dict>
-</plist>
-```
-
-Use the absolute path of your binary. launchd does not read your shell's profile either: for
-`QUADRATIQUE_HOME` or `XDG_DATA_HOME`, add an `EnvironmentVariables` dictionary with them. Load it
-with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/quadratique.serve.plist`, and unload
-it with `launchctl bootout gui/$(id -u)/quadratique.serve`. `RunAtLoad` starts it at login, and
-`KeepAlive` with `SuccessfulExit` false starts it again only after a failure; a server that refuses
-its data folder (status 5) is started again every 10 seconds until you fix the cause or unload it.
-
-With both, a clean `quadratique server stop` leaves the server stopped until the next command or the
-next login: the job counts an exit with status 0 as done. So "Backups" holds as it is. `quadratique
-upgrade` stops a server that runs the binary it replaces; the next command then starts the new build,
-or restart the job: `systemctl --user restart quadratique.service`, or
-`launchctl kickstart -k gui/$(id -u)/quadratique.serve`.
-
-### A unit that an earlier install wrote
-
-Releases 0.1 to 0.3 wrote a systemd user unit, `~/.config/systemd/user/quadratique.service`, that
-runs `"<binary>" serve --take-over`. It keeps working with the new binary, so nothing breaks, and
-you may keep it: it is the unit of "Keep the server up after a reboot".
-
-1. See whether it runs the server: `systemctl --user status quadratique.service` names its main
-   process, the server's `pid` in `quadratique server status`. `systemctl --user cat
-   quadratique.service` shows the binary in `ExecStart` and, when it was set,
-   `Environment=XDG_DATA_HOME=…`; the store is in `<data home>/quadratique`.
-2. To stop it and keep it: `systemctl --user stop quadratique.service`. It starts again at your next
-   login.
-3. To remove it, stop and disable it: `systemctl --user disable --now quadratique.service`, then
-   remove its file and tell systemd: `rm ~/.config/systemd/user/quadratique.service`, then
-   `systemctl --user daemon-reload`.
-
-The store stays where it was, and the next command starts a server on it. If you installed with mise
-and also ran an earlier `install.sh`, the unit runs the copy in `~/.local/bin`: the same steps
-remove it, and after them the mise copy is the only one (remove `~/.local/bin/quadratique` too if it
-is still there and not the one you want on your PATH).
-
-From this release on, when the unit's server stops cleanly (`quadratique server stop`, or an
-upgrade), the unit stays inactive but enabled: its `Restart=on-failure` does not restart a server
-that exits with status 0. It starts again at your next login, and any command starts a server
-meanwhile. That is harmless.
+holds the data folder: run `quadratique server stop`, then start the new build with
+`quadratique server start` and your flags, or restart your unit.
 
 ### Let a browser in
 
-`quadratique ui --open` opens the web app and lets this browser in: run it once per browser, and
-there is nothing to type or copy. The browser keeps a token for the web app, and its tabs and
-bookmarks keep working across restarts and upgrades. A browser that was never let in shows one
-sentence: "To open Quadratique in this browser, run `quadratique ui --open` in a terminal."
+A browser needs a token before the web app shows it any data. You let a browser in once, with
+nothing to type or copy, and it keeps the token: its tabs and bookmarks keep working across
+restarts and upgrades. `quadratique server start --ui <port>` lets in the browser of the desktop
+that runs it. For another browser, or for a server that runs already (a unit started it, for
+example), run:
 
-How it works: `ui` asks the server, over its socket, for a one-time code, valid once and for 60
-seconds. With `--open` it writes the link into a file of the data folder that only your account can
-read (`open-<random>.html`) and opens that file, so the code never appears in a process list. The
-server removes the file once the code is used or has expired, and at its next start. Without
-`--open`, `ui` prints the link as `link`, for a browser you start yourself or an SSH forward.
+```sh
+quadratique server pair
+```
+
+It gives the same kind of link, and opens it when there is a desktop. A server started without
+`--ui` has no web app: `server pair` then fails with `NoUi`. A browser that was never let in shows
+one sentence: "To open Quadratique in this browser, run `quadratique server pair` in a terminal."
+
+How it works: the command asks the server, over its socket, for a one-time code, valid once and for
+60 seconds. The link is the web app's address (the origin when the server has one, otherwise
+`http://127.0.0.1:<port>/`) with `#pair=<code>`. When there is a desktop, the command writes the
+link into a file of the data folder that only your account can read (`open-<random>.html`) and
+opens that file, so the code never appears in a process list. The server removes the file once the
+code is used or has expired, and at its next start. The answer always gives the link as `link`,
+for a browser you start yourself or an SSH forward.
 
 The page takes the code out of its address before anything else runs, and exchanges it at
 `POST /session` for the token, which it saves in the browser and sends as `Authorization: Bearer`
 on every request and on its live channel.
 
-`ui --open` answers `"opened": true` once the opener (`xdg-open`, or `open` on macOS) ran and
-exited without an error; that does not prove a browser read the file. A browser in a sandbox
-(Firefox as a snap, a Flatpak browser) usually cannot read the data folder, and `xdg-open` may
-hand an `.html` file to an editor. When the browser shows no web app, run `quadratique ui` and
-open the `link` it prints, within 60 seconds.
+The answer says `"opened": true` once the opener (`xdg-open`, or `open` on macOS) ran and exited
+without an error; that does not prove a browser read the file. A browser in a sandbox (Firefox as a
+snap, a Flatpak browser) usually cannot read the data folder, and `xdg-open` may hand an `.html`
+file to an editor. When the browser shows no web app, run `quadratique server pair` and open the
+`link` it gives, within 60 seconds.
 
 The server keeps the token in `web-token` in the data folder, mode `0600`. To sign every browser
 out, run `quadratique server sign-out`: it makes a new token, and every live channel opened with
 the earlier one delivers nothing more once the command answers and closes, so each open page
 shows the sentence at once, and every other browser at its next request, until you run
-`quadratique ui --open` there again. In strict mode (`quadratique server strict on`) the token is
-made at the first pairing after each start of the server and kept in memory only, so every restart
-signs every browser out. A strict setting that you change applies from the next start of the server.
+`quadratique server pair` for it again.
 
 Every request of the web app and its live channel needs the token: a request without it, or with
 an earlier one, gets `401`, and the page shows the sentence.
@@ -238,16 +263,19 @@ an earlier one, gets `401`, and the page shows the sentence.
 The web app listens on the loopback address of the machine that runs the server. To use it from
 your own machine, forward the same port before you open the link:
 
-1. On the remote machine, run `quadratique ui` (without `--open`). It prints `url`, with the port,
-   and `link`, with a code valid for 60 seconds.
+1. On the remote machine, run `quadratique server start --ui <port>`, or `quadratique server pair`
+   if its server runs already with the web app. With no desktop there, it opens nothing and gives
+   `link`, with a code valid for 60 seconds.
 2. On your machine, run `ssh -L <port>:127.0.0.1:<port> <host>` with that port.
-3. Open the `link` in your browser within the 60 seconds. If the code expired, run `quadratique ui`
-   again.
+3. Open the `link` in your browser within the 60 seconds. If the code expired, run
+   `quadratique server pair` again.
 
 Use the same port on both ends: the web app answers only under its own address,
-`127.0.0.1:<port>`. The forward runs as you on the remote machine, so everyone who can connect to
-its local end reaches the web app as you would; the page still needs the token. Do not forward the
-socket (`ssh -L ./q.sock:<data folder>/server.sock`) unless you mean it: whoever can connect to the
+`127.0.0.1:<port>`, and under the origin it was started with. If the remote server has an origin,
+the link names it: open the same link with `http://127.0.0.1:<port>` in place of the origin. The
+forward runs as you on the remote machine, so everyone who can connect to its local end reaches the
+web app as you would; the page still needs the token. Do not forward the socket
+(`ssh -L ./q.sock:<data folder>/server.sock`) unless you mean it: whoever can connect to the
 forwarded socket can call every command as you, with no token.
 
 ## Install from a release
@@ -328,9 +356,9 @@ the main worktree. When none of these names a branch, as in a main worktree with
 
 A skill file you changed is left as it is: `init` replaces only a file that holds a text an
 earlier build wrote (see "Update a repository's skill after an upgrade"). Of the setup files, `init` writes only the three
-above, all inside the repository, and writes no agent configuration. Like any command, it starts
-the server when none answers, and the server keeps its store in the data folder (see "Backups"),
-outside the repository. `init` makes no commit. Its answer has an optional `commit` field: the
+above, all inside the repository, and writes no agent configuration. Like any command, it needs a
+running server (see "Start the server"): with none, it writes nothing and exits with status 4. The
+server keeps its store in the data folder (see "Backups"), outside the repository. `init` makes no commit. Its answer has an optional `commit` field: the
 `git add` and `git commit` to run for the setup files that `init` wrote, or that hold exactly its
 own text and are not committed yet. A skill file you changed, which `init` left alone, is not in
 that command. When every setup file is already committed, the answer has no `commit` field.
@@ -387,9 +415,19 @@ permissions decide who connects there: the socket has mode `0600` in a folder of
 process of another account cannot reach it, while `root` passes those permissions and can call the
 server like you. The server asks nothing more of a process on the socket.
 
-The TCP listener on `127.0.0.1` serves only the web app, and opens only once a browser was let in
-(see "Let a browser in"). It answers only requests that name its own numeric address
-(`Host: 127.0.0.1:<port>`); any other name, `localhost` included, gets `403`. Anyone who reaches it
+The TCP listener on `127.0.0.1` serves only the web app. It opens at the start of the server, on
+the port that `--ui` gives, and only then: a server started without `--ui` listens on no TCP port.
+It answers two kinds of request, and gives `403` to every other:
+
+- a request that names its own numeric address: `Host: 127.0.0.1:<port>`, and, when there is an
+  `Origin`, `Origin: http://127.0.0.1:<port>`;
+- with `--origin`, a request that names the origin: its host (and port) as `Host`, and the origin
+  itself as `Origin`, as a reverse proxy passes them on from the browser.
+
+Any other name gets `403`, `localhost` included: under the numeric address, `localhost` may
+resolve to `[::1]`, where another account can listen on the same port. The origin may be any name
+you choose; the server does not check that it is local. The name only decides where the web app
+answers. The token protects the data. Anyone who reaches the listener
 gets the app's pages and files, and only a request with the token gets data: `/web`, `/webmcp` and
 their live channel answer `401` without it. The command line's routes and the control requests
 (`/socket`, `/server` and below) answer `404` there. The listener does not ask which account connects:
@@ -423,8 +461,8 @@ A missing data folder, and any missing folder above it, is made with mode `0700`
 The server also listens on the Unix socket `server.sock` in the data folder, with mode `0600`.
 `server status` asks it there first, and reports one state: `running`, `starting` (a server holds
 the folder and does not answer yet), `stalled`, `malformed`, `otherDatabase`, `newer` (upgrade this
-command line), or `reachable: false` with the reason. `server stop` and `serve --take-over` ask the server on
-the socket to stop, and never signal it. Every other command, `quadratique mcp`, `init` and
+command line), or `reachable: false` with the reason. `server stop` asks the server on the socket
+to stop, and never signals it. Every other command, `quadratique mcp`, `init` and
 `upgrade --skills` call the server on the socket too, and never over TCP: the command finds the
 server there first, as `server status` does, and only then sends its call through the same socket.
 So file permissions decide who can use the server from the command line: the socket's mode `0600`
@@ -454,7 +492,7 @@ socket and nowhere else.
 
 | Request | Answer |
 | --- | --- |
-| `GET /server` | `200` and the identity: `pid`, `database`, `interface`, `schema`, `generation`, `control`, `controls`, `executable` (`path`, `device`, `inode`), `started` (`on-demand` or `serve`), `web` (`http://127.0.0.1:<port>/`, while the web app listens) and `addressKept` with it. |
+| `GET /server` | `200` and the identity: `pid`, `database`, `interface`, `schema`, `generation`, `control`, `controls`, `executable` (`path`, `device`, `inode`), `started` (`background` for a server that `server start` started in the background, `foreground` for `server start --foreground`), and, when it was started with `--ui`, `web` (`http://127.0.0.1:<port>/`) and, with `--origin`, `origin`. |
 | `POST /server/stop` with `{"generation": "<generation>"}` | `202 {"generation": …}` if it names this server's generation: the server has closed its listeners, and starts to shut down once this answer is sent. Open connections get up to 2 seconds, then the server closes its store and frees the folder. `409 {"generation": <the serving one>}` for any other generation: nothing stops. `400` for a body that is not that JSON. |
 
 ```sh
@@ -475,14 +513,23 @@ the folder, the log and the last known pid, and says how to end it yourself. Wit
 the process that holds the folder's lock with `lsof -t <data folder>/server.lock` (Linux and macOS;
 on Linux `fuser <data folder>/server.lock` works too), and check it with `ps -p <pid> -o args` before
 you end it. Every start and every
-stop holds `start.lock` in the data folder, so no command starts a server between a stop and the
+stop holds `start.lock` in the data folder, so no other start slips in between a stop and the
 start that follows it. A command never replaces a server that stalls, answers something malformed,
 serves another database or speaks a newer control version: each has its own message.
 
-If a unit runs the server with `RestartPreventExitStatus=5` (see "Keep the server up after a
+If a unit runs the server with `RestartPreventExitStatus=5` (see "Keep the server running after a
 reboot"), a refusal stops it, and the unit does not restart it. Fix the cause, then restart the
 unit. `quadratique upgrade` checks the folder before it
 looks for a release, and stops there with the reason and "Nothing was changed".
+
+When no server runs, a command starts none. It fails with status 4 (`unavailable`) and says:
+
+```text
+No Quadratique server runs. Run `quadratique server start`, then run this command again.
+```
+
+An MCP tool answers with an error that says no server runs and to call the MCP tool
+`server.start` with no input, then the tool again.
 
 Some agent sandboxes forbid connections to the server's socket, hide the data folder, or make the
 file system read-only, so that a command can neither reach the server nor start or stop one in the
@@ -502,14 +549,14 @@ it", or "this sandbox hides who owns /home, so this command cannot check that th
 safe to use from here" (a user namespace that does not map root, as Codex's sandbox runs commands
 in: the home policy still refuses the folder). Every command that would reach the server, `quadratique mcp` included, exits with status 4
 (`unavailable`) for each of them, and `quadratique server status` answers `"reachable": false` with
-the reason. `quadratique serve` is the server itself, not a caller: a data folder it cannot use is
-a failure of its start, with status 5. This is the answer of a command whose capability is also
+the reason. `quadratique server start --foreground` is the server itself, not a caller: a data
+folder it cannot use is a failure of its start, with status 5. This is the answer of a command whose capability is also
 an MCP tool, and `<tool>` names that tool. Every other command that needs the server ends with
 "Nothing was started. This command works only on the command line: run it outside the sandbox,
 or ask the human to." Input the command line cannot match to a command (a typo after a group
 word, a bare group, a flag other than `--json` before the command) ends with "Nothing was started. `quadratique --help`
-lists the commands." `quadratique ui` and `quadratique serve --take-over`, which people run, end with
-"Nothing was started." and no advice. `quadratique server stop` ends with "Nothing was stopped." and no advice. `quadratique server
+lists the commands." `quadratique server start`, `server pair` and `server sign-out`, which people
+run, end with "Nothing was started." and no advice. `quadratique server stop` ends with "Nothing was stopped." and no advice. `quadratique server
 status` answers `"reachable": false` and the reason. `quadratique mcp` checks at its start and
 exits on standard error with "Nothing was started.", before it offers any tool; if the server
 becomes unreachable later, it writes each reason once to standard error. "Agents in a sandbox"
@@ -702,8 +749,8 @@ When the release is newer, it:
    Linux through its open descriptor) with `--version` in an empty environment from `/`, checks
    the store schema again, and renames the binary over the running one.
 
-Then it stops the server of this home if that server ran the replaced file, so that the next
-command starts the new build. It finds the server on the home's socket, as every command does,
+Then it stops the server of this home if that server ran the replaced file. It starts no server
+itself: its answer says how to start the new build. It finds the server on the home's socket, as every command does,
 never over TCP, and it signals no process:
 
 1. Before the rename, it takes `start.lock` and reads the server's identity on the socket (see
@@ -714,12 +761,17 @@ never over TCP, and it signals no process:
    generation (`POST /server/stop`). If the answer is `409`, another generation serves now, and
    nothing is stopped: the answer says so. A server that runs another file (another install) is
    left running, and `server` says which file it runs.
-3. A server started with `quadratique serve` is stopped too, and the answer (in `warnings`) says to
-   restart it the way you started it: your supervisor or your terminal.
-4. A server that a supervisor runs (a unit or a LaunchAgent, see "Keep the server up after a
-   reboot") is stopped the same way. If it was started with `quadratique serve`, restart the
-   supervisor's job; a unit that an earlier install wrote runs `serve --take-over` and starts again
-   at your next login, while the next command starts the new build meanwhile.
+3. A server that `server start` started in the background is stopped, and the answer (in
+   `warnings`) gives the command that starts the new build with the same flags, for example
+   `quadratique server start --ui 4000 --origin http://quadratique.localhost`.
+4. A server started with `server start --foreground` (a unit, a LaunchAgent, or a terminal) is
+   stopped the same way, and the answer says to restart it the way you started it:
+   `systemctl --user restart quadratique.service`, `launchctl kickstart -k gui/$(id -u)/quadratique`,
+   or `quadratique server start --foreground` with its flags in its terminal. The unit of "Keep the
+   server running after a reboot" does not start again by itself: the server exits with status 0,
+   which `Restart=on-failure` leaves alone.
+5. When no server runs, the answer's `server` says to run `quadratique server start` to start the
+   new build.
 
 Its answer says the version it left (`from`), the one it reached (`to`), and in `server` what it
 did, or in `warnings` what you must do. Run again, it answers `"upToDate": true` and changes
@@ -812,12 +864,17 @@ checkout of each project's repository, as `quadratique init --dry-run` does. It 
 `quadratique upgrade --skills` makes the same report, without the network.
 
 To build from an up-to-date checkout instead, run `moon run quadratique-install:install` from its
-root: it replaces the binary. Stop the server that runs the earlier build, and the next command starts the new one.
+root: it replaces the binary. Then stop the server that runs the earlier build
+(`quadratique server stop`) and start the new one with `quadratique server start` and your flags,
+or restart your unit.
 
 ## Uninstall
 
-1. If you set up a unit or a LaunchAgent (see "Keep the server up after a reboot"), or an earlier
-   install wrote one (see "A unit that an earlier install wrote"), disable and remove it.
+1. If you set up a unit or a LaunchAgent (see "Keep the server running after a reboot"), disable
+   and remove it. A unit: `systemctl --user disable --now quadratique.service`, then
+   `rm ~/.config/systemd/user/quadratique.service` and `systemctl --user daemon-reload`. A
+   LaunchAgent: `launchctl bootout gui/$(id -u)/quadratique`, then
+   `rm ~/Library/LaunchAgents/quadratique.plist`.
 2. Stop the server: `quadratique server stop`.
 3. Remove the binary: `rm ~/.local/bin/quadratique` (or `$XDG_BIN_HOME/quadratique`).
 
@@ -838,9 +895,9 @@ cp "<the database path from server status>" /path/to/backups/workspace-$(date +%
 ```
 
 `quadratique server stop` stops the server whoever started it; a unit with `Restart=on-failure`
-does not restart a server that stopped this way. While the server is stopped, any
-`quadratique` command starts it again, so copy the file when no agent is working. There is no
-backup command.
+does not restart a server that stopped this way. While the server is stopped, an agent that needs
+it starts it again (`quadratique server start`, or the MCP tool `server.start`), so copy the file
+when no agent is working. There is no backup command.
 
 To restore, stop the server the same way, check that it stopped, and copy a backup over the
 file that `server status` names. Never copy over the file while a server runs: the server then fails with
@@ -872,7 +929,7 @@ Run every task through moon, for example `moon run quadratique-server:test`:
 | `quadratique-catalog:check` | Fails when the JSON is not what the Pkl renders, or when `acid-cat check --strict` refuses it |
 | `quadratique-web:test`, `quadratique-web:e2e` | The web app's headless tests, and its journeys in Chromium against the real binary |
 | `quadratique-web:typecheck`, `quadratique-web:lint`, `quadratique-web:format-check` | Static checks of the web app |
-| `quadratique-install:test` | Installs on a temporary home: the binary serves with no source tree, a release installs with no Rust toolchain over a running older build, and `serve --take-over` meets the readiness check of an earlier upgrader |
+| `quadratique-install:test` | Installs on a temporary home: the binary serves with no source tree, and a release installs with no Rust toolchain over a running older build |
 | `quadratique-eval:test` | The evaluation harness's own tests |
 | `quadratique-server:package-test` | The packaging preflight's cases, and how `build.rs` embeds the web app in the repository and in a packaged crate (see "The crates") |
 
@@ -902,10 +959,12 @@ server:
 
 ```sh
 export QUADRATIQUE_HOME="$(mktemp -d)"
-target/debug/quadratique ui --open      # starts this build's server and opens the web app
+target/debug/quadratique server start --ui 0   # starts this build's server and opens the web app
 ```
 
-`--open` opens the page with `xdg-open`; without it, `ui` only prints the address.
+`--ui 0` takes a port the system chooses, so it does not compete with your own server's port. With
+a desktop, the command opens the page with `xdg-open` (or `open` on macOS); without one, open the
+`link` it gives.
 
 While it runs, `moon run quadratique-web:dev` rebuilds `web/dist` whenever a source changes; reload
 the page to see each build. Stop the server with `target/debug/quadratique server stop`, in the same

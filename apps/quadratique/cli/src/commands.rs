@@ -20,9 +20,9 @@ use crate::{caller, mcp};
 pub fn capabilities(app: App<()>) -> App<()> {
     app.capability(server_start().finish_after_cancel().run(|input, call| {
         let cancel = call.cancel_token().clone();
-        async move { started(start(input, cancel).await) }
+        async move { answered_or_failed(start(input, cancel).await) }
     }))
-    .capability(server_pair().run(|(), _| async { paired(pair().await) }))
+    .capability(server_pair().run(|(), _| async { answered_or_failed(pair().await) }))
     .capability(
         server_status()
             .run(|(), _| async { answered(server_command(ServerCommand::Status).await) }),
@@ -59,7 +59,7 @@ fn answered<O: DeserializeOwned, F>(answer: Result<Value, CallFailure>) -> RunRe
     }
 }
 
-/// The answer of `server start`, its failure, or the call failure that refuses it.
+/// Why a command of the command line gave no answer: a failure of the catalog, or the call failure that refuses it.
 pub enum Refusal<F> {
     Failure(F),
     Call(CallFailure),
@@ -71,19 +71,10 @@ impl<F> From<CallFailure> for Refusal<F> {
     }
 }
 
-pub fn started<O: DeserializeOwned>(
-    answer: Result<Value, Refusal<StartFailure>>,
-) -> RunResult<O, StartFailure> {
-    match answer {
-        Ok(value) => Ok(serde_json::from_value(value)?),
-        Err(Refusal::Failure(failure)) => Err(acid_cat_core::RunError::Failure(failure)),
-        Err(Refusal::Call(failure)) => fail_call(failure),
-    }
-}
-
-fn paired<O: DeserializeOwned>(
-    answer: Result<Value, Refusal<FailureNoUi>>,
-) -> RunResult<O, FailureNoUi> {
+/// A command's answer as its output, its failure, or the call failure that refuses it.
+pub fn answered_or_failed<O: DeserializeOwned, F>(
+    answer: Result<Value, Refusal<F>>,
+) -> RunResult<O, F> {
     match answer {
         Ok(value) => Ok(serde_json::from_value(value)?),
         Err(Refusal::Failure(failure)) => Err(acid_cat_core::RunError::Failure(failure)),

@@ -7,6 +7,8 @@ description: Work with Quadratique, the issue tracker of this repository. Use be
 
 Quadratique holds every task of this repository as an issue: what to do, who holds it, on which branch, and how it ended. Run `quadratique` from the worktree where the work happens: it reads the project, the branch and the worktree from there. Answers are JSON: one issue under `issue`, a list under `items`. This skill names the commands of the usual path; `quadratique instructions` lists them all, for a command that is not here.
 
+When a command or a tool answers that no Quadratique server runs, start it yourself: run `quadratique server start`, or call the MCP tool `server.start`, with no other input. Then run the command again. Never give it `--foreground`.
+
 ## Issues, links and statuses
 
 An issue is one branch and one pull request. Work that needs another pull request is another issue.

@@ -41,11 +41,12 @@ fn plain(message: &str) -> bool {
         && !message.contains("MCP")
 }
 
+/// The home's server runs, and the sandbox hides its data folder from this process.
 #[test]
 fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_command_line() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
-    let _sandboxed = ReadOnly::make(home.path());
+    let _sandboxed = Closed::make(home.path());
     let with_a_tool: [(&[&str], &str); 11] = [
         (&[], "issue.ready"),
         (&["--json"], "issue.ready"),
@@ -179,12 +180,15 @@ fn in_a_sandbox_a_command_names_its_mcp_tool_or_says_it_works_only_on_the_comman
     };
     assert_eq!(available("issue.ready"), Some(json!(false)), "{items}");
     assert_eq!(available("server.status"), Some(json!(true)), "{items}");
-    let ui = message_of(&home.quadratique(&repository.root).args(["ui"]).run());
-    assert!(plain(&ui), "a person runs `ui`: {ui}");
+    let start = home
+        .quadratique(&repository.root)
+        .args(["server", "start"])
+        .run();
+    assert_eq!(start.code, UNAVAILABLE, "{start:?}");
+    let start = message_of(&start);
+    assert!(plain(&start), "a person runs `server start`: {start}");
 }
 
-/// The home and the files in it stay read-only for this test's process, as on a read-only file system, until the
-/// guard is dropped.
 #[test]
 fn in_a_sandbox_init_prints_the_build_text_of_a_skill_file_without_a_server() {
     let home = Home::new();
@@ -205,6 +209,8 @@ fn in_a_sandbox_init_prints_the_build_text_of_a_skill_file_without_a_server() {
     assert_eq!(entries(home.path()), Vec::<String>::new());
 }
 
+/// The home and the files in it stay read-only for this test's process, as on a read-only file system, until the
+/// guard is dropped.
 struct ReadOnly(PathBuf);
 
 impl ReadOnly {
@@ -240,28 +246,29 @@ fn entries(home: &Path) -> Vec<String> {
     names
 }
 
+/// No server runs in a home this process may not write. Seeing that writes nothing, so a command says that no server
+/// runs, as anywhere; `server start`, which must write the home, says why it cannot, and starts nothing.
 #[test]
-fn a_caller_that_cannot_write_a_home_without_a_server_starts_nothing_and_says_why() {
+fn a_caller_that_cannot_write_a_home_without_a_server_hears_that_none_runs_and_cannot_start_one() {
     let home = Home::new();
     let elsewhere = outside();
     let _read_only = ReadOnly::make(home.path());
     let run = |args: &[&str]| home.quadratique(elsewhere.path()).args(args).run();
     let cannot_write = format!("cannot write {}", home.path().display());
 
-    for args in [&["issue", "list"][..], &["serve", "--take-over"][..]] {
-        let refused = run(args);
-        assert_eq!(refused.code, UNAVAILABLE, "{args:?}: {refused:?}");
-        assert!(
-            refused
-                .stderr
-                .contains("Cannot reach the Quadratique server from here")
-                && refused.stderr.contains(&cannot_write)
-                && refused.stderr.contains("Nothing was started"),
-            "{args:?}: {refused:?}"
-        );
-    }
-    let take_over = message_of(&run(&["serve", "--take-over"]));
-    assert!(plain(&take_over), "{take_over}");
+    let listed = run(&["issue", "list"]);
+    assert_eq!(listed.code, UNAVAILABLE, "{listed:?}");
+    assert_eq!(
+        message_of(&listed),
+        "No Quadratique server runs. Run `quadratique server start`, then run this command again."
+    );
+    let started = run(&["server", "start"]);
+    assert_eq!(started.code, UNAVAILABLE, "{started:?}");
+    let started = message_of(&started);
+    assert!(
+        plain(&started) && started.contains(&cannot_write),
+        "{started}"
+    );
     let status = run(&["server", "status"]).ok();
     assert_eq!(status["running"], false, "{status}");
     let stopped = run(&["server", "stop"]).ok();
@@ -274,12 +281,13 @@ fn a_caller_that_cannot_write_a_home_without_a_server_starts_nothing_and_says_wh
     assert!(home.servers().is_empty());
 }
 
+/// The home's server runs, and the sandbox hides its data folder from this process: no tool could reach the server,
+/// so `quadratique mcp` stops at its start, and the harness shows why.
 #[test]
-fn quadratique_mcp_that_cannot_reach_or_start_the_server_exits_with_the_reason_and_offers_no_tools()
-{
-    let home = Home::new();
+fn quadratique_mcp_that_cannot_reach_the_server_exits_with_the_reason_and_offers_no_tools() {
+    let home = Home::started();
     let elsewhere = outside();
-    let _read_only = ReadOnly::make(home.path());
+    let _sandboxed = Closed::make(home.path());
     let mut mcp = home
         .quadratique(elsewhere.path())
         .args(["mcp"])
@@ -419,8 +427,8 @@ impl Drop for Closed {
 
 /// One rule for a data folder that this process cannot enter, whatever the command: `server status` answers
 /// `reachable: false` with the reason, as for a socket it cannot connect to, and every other command that would reach
-/// the server is `unavailable` (exit 4) with "Cannot reach the Quadratique server from here". `serve` is the server
-/// itself, not a caller: its home is unusable to it, an internal failure.
+/// the server is `unavailable` (exit 4) with "Cannot reach the Quadratique server from here". `server start
+/// --foreground` is the server itself, not a caller: its home is unusable to it, an internal failure.
 #[test]
 fn a_data_folder_this_process_cannot_enter_is_unreachable_for_every_command_and_status_says_so() {
     let home = Home::new();
@@ -432,12 +440,13 @@ fn a_data_folder_this_process_cannot_enter_is_unreachable_for_every_command_and_
     let status = run(&["server", "status"]);
     let caller_commands = [
         (&["issue", "list"][..], "Nothing was started."),
-        (&["ui"], "Nothing was started."),
+        (&["server", "start"], "Nothing was started."),
+        (&["server", "start", "--ui", "0"], "Nothing was started."),
+        (&["server", "pair"], "Nothing was started."),
         (&["server", "stop"], "Nothing was stopped."),
         (&["server", "sign-out"], "Nothing was started."),
-        (&["server", "strict", "on"], "Nothing was started."),
     ];
-    let served = run(&["serve"]);
+    let served = run(&["server", "start", "--foreground"]);
 
     assert_eq!(status.code, 0, "{status:?}");
     let status = status.json();
@@ -496,7 +505,8 @@ fn mapping_only_this_account() -> Option<[String; 2]> {
 /// In a user namespace that does not map root, the owner of a folder above the data folder shows as the overflow uid,
 /// which may be root or another account: the policy still refuses the folder, and every command that would reach the
 /// server answers as for any place it cannot reach the server from, `unavailable` with its MCP tool, and starts
-/// nothing. `serve` is the server itself and refuses as before.
+/// nothing. `server start` says why it starts nothing, and `server start --foreground`, the server itself, refuses
+/// the home as an internal failure.
 #[test]
 fn where_a_sandbox_hides_who_owns_the_folders_above_the_home_every_command_is_unavailable_and_starts_nothing()
  {
@@ -522,7 +532,12 @@ fn where_a_sandbox_hides_who_owns_the_folders_above_the_home_every_command_is_un
     let status = in_the_namespace(elsewhere.path())
         .args(["server", "status"])
         .run();
-    let served = in_the_namespace(elsewhere.path()).args(["serve"]).run();
+    let started = in_the_namespace(elsewhere.path())
+        .args(["server", "start"])
+        .run();
+    let served = in_the_namespace(elsewhere.path())
+        .args(["server", "start", "--foreground"])
+        .run();
     let mut mcp = in_the_namespace(elsewhere.path())
         .args(["mcp"])
         .spawn_interactive();
@@ -532,6 +547,7 @@ fn where_a_sandbox_hides_who_owns_the_folders_above_the_home_every_command_is_un
     for (refused, outcome) in [
         (&listed, guidance("issue.list")),
         (&initialised, COMMAND_LINE_ONLY.to_owned()),
+        (&started, "Nothing was started.".to_owned()),
         (&mcp, "Nothing was started.".to_owned()),
     ] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");

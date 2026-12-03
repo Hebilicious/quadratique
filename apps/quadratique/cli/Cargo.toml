@@ -1,6 +1,6 @@
 [package]
 name = "quadratique"
-description = "The quadratique command line: a client of the Quadratique server, which it starts when needed."
+description = "The quadratique command line: a client of the Quadratique server, which `quadratique server start` starts."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
