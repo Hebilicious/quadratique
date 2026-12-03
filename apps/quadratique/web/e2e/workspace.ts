@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
@@ -35,19 +35,37 @@ const gitEnvironment = (root: string) => ({
 export class Workspace {
   readonly home: string;
   readonly repository: string;
+  /** Holds the browser openers the command line finds first on its PATH: see `noOpeners`. */
+  readonly openers: string;
   private running: Running | undefined;
   address = "";
 
   constructor(readonly root: string) {
     this.home = join(root, "home");
     this.repository = join(root, "demo");
+    this.openers = join(root, "openers");
   }
 
   async setUp(): Promise<void> {
     // The server refuses a home that a group or other accounts may use.
     await mkdir(this.home, { mode: 0o700 });
+    await this.noOpeners();
     await this.repositoryAt(this.repository);
     await this.start();
+  }
+
+  /**
+   * `server start --ui` and `server pair` hand their link to the browser opener when there is a desktop, which macOS
+   * always has. A real browser would then redeem the one-time code before the journey's page does. Openers that open
+   * nothing come first on the command line's PATH, so every link reaches only the journey's page.
+   */
+  private async noOpeners(): Promise<void> {
+    await mkdir(this.openers);
+    for (const opener of ["open", "xdg-open"]) {
+      const path = join(this.openers, opener);
+      await writeFile(path, "#!/bin/sh\nexit 0\n");
+      await chmod(path, 0o755);
+    }
   }
 
   async repositoryAt(path: string): Promise<string> {
@@ -239,6 +257,7 @@ export class Workspace {
       ...gitEnvironment(this.root),
       QUADRATIQUE_HOME: this.home,
       QUADRATIQUE_WEB: BUILT_APP,
+      PATH: `${this.openers}:${process.env["PATH"] ?? ""}`,
       USER: "tester",
       ...(who === "agent" ? { CLAUDECODE: "1" } : {}),
     };
