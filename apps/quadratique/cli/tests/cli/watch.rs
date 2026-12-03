@@ -2,7 +2,7 @@ use crate::support::{Home, Lines, Repository};
 
 #[test]
 fn watch_prints_one_line_of_json_for_a_change_that_another_command_makes() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "LIVE", "--name", "Live"])

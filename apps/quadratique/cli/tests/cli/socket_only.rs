@@ -19,7 +19,7 @@ impl ServerWithoutTcp {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime for the server");
         let paths = Paths::in_home(home.path()).expect("an absolute home");
         let server = runtime
-            .block_on(server::start(&paths, server::loopback()))
+            .block_on(server::start(&paths, None))
             .expect("the server starts");
         assert_eq!(
             server.web(),
@@ -128,9 +128,9 @@ impl FoundThenGone {
             control: Some(CONTROL),
             controls: Some(vec![CONTROL]),
             executable: None,
-            started: Some(Started::Serve),
+            started: Some(Started::Background),
             web: None,
-            address_kept: None,
+            origin: None,
         };
         let body = serde_json::to_string(&identity).expect("the identity as JSON");
         let socket = home.path().join("server.sock");

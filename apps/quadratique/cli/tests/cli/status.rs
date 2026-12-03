@@ -67,7 +67,7 @@ fn identity(home: &Home, database: &Path, control: u32) -> Value {
         "schema": 1,
         "generation": "0123456789abcdef0123456789abcdef",
         "control": control,
-        "started": "serve",
+        "started": "foreground",
     })
 }
 

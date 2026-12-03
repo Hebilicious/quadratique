@@ -44,11 +44,9 @@ pub fn stop_listening(listener: std::os::unix::net::UnixListener) {
     drop(listener);
 }
 
-/// Opens the web app's listener of `server`, as the first `quadratique ui` does, and gives its address.
+/// The address of the web app of `server`, which listens from its start.
 pub async fn web_address(server: &Server) -> std::net::SocketAddr {
-    within("the web app's listener", server.open_web())
-        .await
-        .expect("the web app listens")
+    server.web().expect("the web app listens").address
 }
 
 pub async fn start() -> Running {
@@ -56,7 +54,12 @@ pub async fn start() -> Running {
 }
 
 pub async fn start_looking_every(every: Duration) -> Running {
-    start_with(every, Waits::default()).await
+    start_with(Some(server::loopback()), every, Waits::default()).await
+}
+
+/// A server started without `--ui`: it listens on no TCP port.
+pub async fn start_without_a_web_app() -> Running {
+    start_with(None, watcher::EVERY, Waits::default()).await
 }
 
 /// A server that gives a client of its socket or its web app `limit` to send a whole request, for a test that shows what the limit cuts off
@@ -66,17 +69,17 @@ pub async fn start_with_request_limit(limit: Duration) -> Running {
         request: limit,
         ..Waits::default()
     };
-    start_with(watcher::EVERY, waits).await
+    start_with(Some(server::loopback()), watcher::EVERY, waits).await
 }
 
-async fn start_with(every: Duration, waits: Waits) -> Running {
+async fn start_with(ui: Option<server::Ui>, every: Duration, waits: Waits) -> Running {
     environment::read_no_user_configuration();
     let home = private_home();
     let server = within(
         "the server's start",
         server::start_with(
             &Paths::in_home(home.path()).expect("an absolute home"),
-            server::loopback(),
+            ui,
             WebApp::from_env(),
             every,
             waits,
@@ -178,7 +181,7 @@ impl Running {
     }
 
     /// A client of the web app's target at `base` (`/web` or `/webmcp`), as the server's own page sends its calls once
-    /// a link of `quadratique ui` let it in.
+    /// a pairing link let it in.
     pub async fn page(&self, base: &str) -> HttpClient {
         let (address, bearer) = crate::web::paired(self.home()).await;
         let origin = format!("http://{address}");

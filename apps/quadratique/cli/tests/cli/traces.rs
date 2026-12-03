@@ -5,7 +5,7 @@ const MADE_UP_TOKEN: &str = "ghp_MadeUpCliToken0123456789";
 #[test]
 fn a_command_and_its_server_leave_no_trace_of_the_remotes_credential_when_git_configuration_asks_for_traces()
  {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     git(
         &repository.root,

@@ -4,7 +4,7 @@ const REVIEW_RUN: &str = include_str!("../../../server/tests/fixtures/import/rev
 
 #[test]
 fn issue_import_reads_the_issues_from_the_command_line_and_records_them_once() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "IMP", "--name", "Imports"])
@@ -49,7 +49,7 @@ fn large_import() -> String {
 
 #[test]
 fn issue_import_reads_an_import_larger_than_one_argument_from_standard_input() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "IMP", "--name", "Imports"])

@@ -11,10 +11,10 @@ use quadratique_server::app::interface;
 use quadratique_server::home::{self, Prepared};
 #[cfg(unix)]
 use quadratique_server::server::Unanswered;
-use quadratique_server::server::{CONTROL, Paths, START_LIMIT};
+use quadratique_server::server::{CONTROL, Identity, Paths, START_LIMIT};
 #[cfg(unix)]
 use quadratique_server::server::{
-    Identity, PROBE_LIMIT, StopAnswer, identity_over_socket_within, stop_over_socket,
+    PROBE_LIMIT, StopAnswer, identity_over_socket_within, stop_over_socket,
 };
 use quadratique_server::store::canonical_folder;
 
@@ -22,9 +22,10 @@ use crate::process::detach;
 use crate::route::McpTool;
 
 pub const STOP_LIMIT: Duration = Duration::from_secs(30);
-/// Set in the environment of a server that a command starts, so that its identity says it was started on demand.
+/// Set in the environment of the server that `quadratique server start` starts in the background: the command holds
+/// `start.lock` for it, and its identity says it was started in the background.
 pub const STARTED_VARIABLE: &str = "QUADRATIQUE_STARTED";
-pub const ON_DEMAND: &str = "on-demand";
+pub const IN_THE_BACKGROUND: &str = "background";
 const POLL: Duration = Duration::from_millis(20);
 const LOG_TAIL: usize = 2000;
 
@@ -51,12 +52,13 @@ pub enum LifeError {
     Unreachable {
         reason: String,
     },
+    /// No server runs for this home, and nothing but `quadratique server start` starts one.
+    NoServer,
     UnreachableToStop {
         reason: String,
     },
     /// A server holds the home past the operation's deadline: it never became ready, or never let go.
     Hung {
-        hang: Hang,
         home: PathBuf,
         log: PathBuf,
         pid: Option<u32>,
@@ -99,12 +101,6 @@ pub enum LifeError {
         reason: String,
         lock: String,
     },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hang {
-    NotReady,
-    NotStopped,
 }
 
 #[derive(Debug)]
@@ -154,30 +150,26 @@ impl std::fmt::Display for LifeError {
             LifeError::OtherInterface { pid, theirs } => {
                 write!(
                     formatter,
-                    "the Quadratique server of this home (pid {pid}) is of another build: its interface is {theirs}, this command's is {}. Run `quadratique server stop`; the next command starts this build's server",
+                    "the Quadratique server of this home (pid {pid}) is of another build: its interface is {theirs}, this command's is {}. Run `quadratique server stop`, then `quadratique server start` to start this build's server",
                     interface()
                 )
             }
             LifeError::Unreachable { reason } => {
                 formatter.write_str(&cannot_reach(reason, "Nothing was started."))
             }
+            LifeError::NoServer => formatter.write_str(NO_SERVER),
             LifeError::UnreachableToStop { reason } => {
                 formatter.write_str(&cannot_reach(reason, "Nothing was stopped."))
             }
             LifeError::Hung {
-                hang,
                 home,
                 log,
                 pid,
                 attempt,
             } => {
-                let what = match hang {
-                    Hang::NotReady => "did not become ready",
-                    Hang::NotStopped => "did not let go of it",
-                };
                 write!(
                     formatter,
-                    "a Quadratique server holds {} and {what} within the time allowed; its log is {}. {} {}",
+                    "a Quadratique server holds {} and did not become ready within the time allowed; its log is {}. {} {}",
                     home.display(),
                     log.display(),
                     attempt.outcome(),
@@ -276,7 +268,7 @@ fn recovery(pid: Option<u32>, lock: Option<&Path>) -> String {
         (None, None) => "find its process first".to_owned(),
     };
     format!(
-        "To recover: press Ctrl-C in the terminal that runs `quadratique serve`, stop it with the supervisor that started it, or end the process ({check})."
+        "To recover: press Ctrl-C in the terminal that runs `quadratique server start --foreground`, stop it with the supervisor that started it, or end the process ({check})."
     )
 }
 
@@ -313,6 +305,12 @@ impl LifeError {
         cannot_reach(reason, &outcome)
     }
 }
+
+/// What a command or a tool says when no server runs: it starts none.
+pub const NO_SERVER: &str =
+    "No Quadratique server runs. Run `quadratique server start`, then run this command again.";
+/// The same for an MCP tool, which names the tool that starts the server.
+pub const NO_SERVER_FOR_A_TOOL: &str = "No Quadratique server runs. Call the Quadratique MCP tool `server.start` with no input, then call this tool again.";
 
 fn cannot_reach(reason: &str, outcome: &str) -> String {
     format!("Cannot reach the Quadratique server from here: {reason}. {outcome}")
@@ -515,7 +513,7 @@ async fn on_socket_within(home: &Home, limit: Duration) -> OnSocket {
 }
 
 /// One row of the record's state table (docs/decisions/0004-…, §2): what the socket shows, and behind a socket that is
-/// absent or refuses, the home's lock. `status`, `ensure`, `stop` and `serve --take-over` each act on it.
+/// absent or refuses, the home's lock. `status`, `find`, `start` and `stop` each act on it.
 #[cfg(unix)]
 #[derive(Debug)]
 pub enum Observed {
@@ -696,19 +694,74 @@ pub struct Endpoint {
     pub socket: PathBuf,
 }
 
-pub async fn ensure(home: &Home) -> Result<Endpoint, LifeError> {
-    ensure_within(home, START_LIMIT).await
+/// Finds this home's server, and starts none: with no server, [`LifeError::NoServer`]. A server that holds the home
+/// and does not answer yet is starting, and is waited for within the start limit.
+pub async fn find(home: &Home) -> Result<Endpoint, LifeError> {
+    find_within(home, START_LIMIT).await
 }
 
-/// Finds this home's server, or starts one. A start happens only under `start.lock`, after a second observation that
-/// finds the home free; the lock is held until the child answers or exits. A stalled, malformed, foreign or newer
-/// server is never replaced. The only process this may end is its own child, through its `Child` handle, when the
-/// child is not ready by the deadline.
 #[cfg(unix)]
-async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeError> {
+async fn find_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeError> {
+    let deadline = Deadline::after(limit);
+    loop {
+        let Some(observed) = observe_by(home, deadline).await? else {
+            return Err(not_ready_by_the_deadline(home, None, false));
+        };
+        match observed {
+            Observed::Serving { identity } => {
+                return match other_interface(&identity) {
+                    Some(refused) => Err(refused),
+                    None => Ok(home.endpoint()),
+                };
+            }
+            Observed::Free => return Err(LifeError::NoServer),
+            Observed::Starting { .. } => {}
+            refused => return Err(refusal(home, refused, Attempt::Start)),
+        }
+        if !deadline.pause().await {
+            return Err(not_ready_by_the_deadline(home, None, false));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn find_within(_home: &Home, _limit: Duration) -> Result<Endpoint, LifeError> {
+    Err(LifeError::Unsupported)
+}
+
+/// What `quadratique server start` found or started in the background.
+#[derive(Debug)]
+pub enum Start {
+    /// It started this server.
+    Began(Identity),
+    /// A server of this build ran already.
+    Found(Identity),
+}
+
+/// Finds this home's server, or starts one in the background with the arguments `server start --foreground` gets
+/// after it (`--ui`, `--origin`). `ready_to_spawn` runs once, under `start.lock`, just before the spawn, and may
+/// refuse it. A start happens only under `start.lock`, after a second observation that finds the home free; the lock
+/// is held until the child answers or exits. A stalled, malformed, foreign or newer server is never replaced. The only
+/// process this may end is its own child, through its `Child` handle, when the child is not ready by the deadline.
+pub async fn start<E>(
+    home: &Home,
+    arguments: &[String],
+    ready_to_spawn: impl FnOnce() -> Result<(), E>,
+) -> Result<Result<Start, E>, LifeError> {
+    start_within(home, START_LIMIT, arguments, ready_to_spawn).await
+}
+
+#[cfg(unix)]
+async fn start_within<E>(
+    home: &Home,
+    limit: Duration,
+    arguments: &[String],
+    ready_to_spawn: impl FnOnce() -> Result<(), E>,
+) -> Result<Result<Start, E>, LifeError> {
     let deadline = Deadline::after(limit);
     let mut start_lock: Option<File> = None;
     let mut child: Option<OwnedChild> = None;
+    let mut ready_to_spawn = Some(ready_to_spawn);
     loop {
         let Some(observed) = observe_by(home, deadline).await? else {
             return Err(not_ready_by_the_deadline(
@@ -719,15 +772,21 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
         };
         match observed {
             Observed::Serving { identity } => {
-                if let Some(child) = child.take()
-                    && child.id() == identity.pid
-                {
-                    child.hand_off();
-                }
-                return match other_interface(&identity) {
-                    Some(refused) => Err(refused),
-                    None => Ok(home.endpoint()),
+                let began = match child.take() {
+                    Some(child) if child.id() == identity.pid => {
+                        child.hand_off();
+                        true
+                    }
+                    _ => false,
                 };
+                if let Some(refused) = other_interface(&identity) {
+                    return Err(refused);
+                }
+                return Ok(Ok(if began {
+                    Start::Began(identity)
+                } else {
+                    Start::Found(identity)
+                }));
             }
             Observed::Free if start_lock.is_none() => {
                 let lock = home
@@ -753,8 +812,13 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
                     }
                 }
                 None if matches!(observed, Observed::Free) && deadline.left().is_some() => {
+                    if let Some(ready) = ready_to_spawn.take()
+                        && let Err(refused) = ready()
+                    {
+                        return Ok(Err(refused));
+                    }
                     child = Some(
-                        OwnedChild::spawn(home)
+                        OwnedChild::spawn(home, arguments)
                             .map_err(|error| home.unusable(error, Attempt::Start))?,
                     );
                 }
@@ -772,6 +836,16 @@ async fn ensure_within(home: &Home, limit: Duration) -> Result<Endpoint, LifeErr
     }
 }
 
+#[cfg(not(unix))]
+async fn start_within<E>(
+    _home: &Home,
+    _limit: Duration,
+    _arguments: &[String],
+    _ready_to_spawn: impl FnOnce() -> Result<(), E>,
+) -> Result<Result<Start, E>, LifeError> {
+    Err(LifeError::Unsupported)
+}
+
 /// Another starter that never lets go of `start.lock` is `NoAnswer`; anything else that is not ready is `Hung`.
 #[cfg(unix)]
 fn not_ready_by_the_deadline(
@@ -783,17 +857,11 @@ fn not_ready_by_the_deadline(
         return LifeError::NoAnswer { log: home.log() };
     }
     LifeError::Hung {
-        hang: Hang::NotReady,
         home: home.prepared.folder().to_path_buf(),
         log: home.log(),
         pid: child.map(OwnedChild::id),
         attempt: Attempt::Start,
     }
-}
-
-#[cfg(not(unix))]
-async fn ensure_within(_home: &Home, _limit: Duration) -> Result<Endpoint, LifeError> {
-    Err(LifeError::Unsupported)
 }
 
 /// `start.lock`, held: no command starts a server while its holder starts, stops or hands off one. It carries the
@@ -810,8 +878,8 @@ impl StartLockHeld {
     }
 }
 
-/// `quadratique serve` holds `start.lock` while its server starts, as every start does; `quadratique upgrade` holds it
-/// from its last look through the rename and the stop.
+/// `quadratique server start --foreground` holds `start.lock` while its server starts, as every start does;
+/// `quadratique upgrade` holds it from its last look through the rename and the stop.
 pub async fn reserve_start(home: &Home) -> Result<StartLockHeld, LifeError> {
     let deadline = Deadline::after(START_LIMIT);
     let start_lock = await_start_lock(home, deadline, Attempt::Start).await?;
@@ -819,34 +887,6 @@ pub async fn reserve_start(home: &Home) -> Result<StartLockHeld, LifeError> {
         _start_lock: start_lock,
         deadline,
     })
-}
-
-/// Stops the server of this home, of any build that serves this control version, and keeps `start.lock` until the
-/// caller's own server is ready, within one deadline for the whole command. A server that does not let go by the
-/// deadline ends the take-over: nothing is served.
-#[cfg(unix)]
-pub async fn take_over(home: &Home) -> Result<StartLockHeld, LifeError> {
-    let deadline = Deadline::after(START_LIMIT);
-    let start_lock = await_start_lock(home, deadline, Attempt::Start).await?;
-    if let Stopped::Closing { pid, .. } = stop_holding(home, deadline, Attempt::Start, None).await?
-    {
-        return Err(LifeError::Hung {
-            hang: Hang::NotStopped,
-            home: home.prepared.folder().to_path_buf(),
-            log: home.log(),
-            pid,
-            attempt: Attempt::Start,
-        });
-    }
-    Ok(StartLockHeld {
-        _start_lock: start_lock,
-        deadline,
-    })
-}
-
-#[cfg(not(unix))]
-pub async fn take_over(_home: &Home) -> Result<StartLockHeld, LifeError> {
-    Err(LifeError::Unsupported)
 }
 
 /// Tries the lock only while the deadline has not passed.
@@ -925,6 +965,12 @@ pub async fn stop_generation(
     stop_holding(home, deadline, Attempt::Stop, Some(generation.to_owned())).await
 }
 
+/// Why nothing may be started in a row that refuses a start.
+#[cfg(unix)]
+pub fn refusal_to_start(home: &Home, observed: Observed) -> String {
+    refusal(home, observed, Attempt::Start).to_string()
+}
+
 /// Why nothing may be stopped in a row that refuses a stop, as `server stop` says it.
 #[cfg(unix)]
 pub fn refused_to_stop(home: &Home, observed: Observed) -> String {
@@ -939,7 +985,6 @@ async fn stop_within(_home: &Home, _limit: Duration) -> Result<Stopped, LifeErro
 #[cfg(unix)]
 fn not_stopped_by_the_deadline(home: &Home, attempt: Attempt) -> LifeError {
     LifeError::Hung {
-        hang: Hang::NotReady,
         home: home.prepared.folder().to_path_buf(),
         log: home.log(),
         pid: None,
@@ -951,8 +996,6 @@ fn not_stopped_by_the_deadline(home: &Home, attempt: Attempt) -> LifeError {
 /// free: the stopped server's successor can only be a server this command's caller starts.
 /// - `meant`: the generation the command saw before it waited for `start.lock`. Another generation serving now is
 ///   refused, and nothing is stopped.
-/// - A take-over (`Start`) refuses a newer server even when it lists this control version, because it would replace
-///   it with an older one.
 #[cfg(unix)]
 async fn stop_holding(
     home: &Home,
@@ -977,11 +1020,7 @@ async fn stop_holding(
             }
             Observed::Starting { .. } => None,
             Observed::Serving { identity, .. } => Some(identity),
-            Observed::Newer(identity)
-                if attempt == Attempt::Stop && lists_this_control(&identity) =>
-            {
-                Some(identity)
-            }
+            Observed::Newer(identity) if lists_this_control(&identity) => Some(identity),
             refused => return Err(refusal(home, refused, attempt)),
         };
         if let Some(identity) = serving {
@@ -1078,24 +1117,26 @@ struct OwnedChild {
     child: Option<Child>,
 }
 
-/// The server that a command starts gets the checked home, by its resolved path, never the path as typed.
-fn serve_command(home: &Home) -> std::io::Result<Command> {
+/// The server that `server start` starts in the background gets the checked home, by its resolved path, never the
+/// path as typed.
+fn start_command(home: &Home, arguments: &[String]) -> std::io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .arg("serve")
+        .args(["server", "start", "--foreground"])
+        .args(arguments)
         .env("QUADRATIQUE_HOME", home.prepared.folder())
-        .env(STARTED_VARIABLE, ON_DEMAND)
+        .env(STARTED_VARIABLE, IN_THE_BACKGROUND)
         .current_dir(home.prepared.folder());
     Ok(command)
 }
 
 impl OwnedChild {
-    fn spawn(home: &Home) -> std::io::Result<OwnedChild> {
+    fn spawn(home: &Home, arguments: &[String]) -> std::io::Result<OwnedChild> {
         let log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(home.log())?;
-        let mut command = serve_command(home)?;
+        let mut command = start_command(home, arguments)?;
         let child = detach(&mut command)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -1147,7 +1188,12 @@ mod tests {
 
     use quadratique_server::server::Paths;
 
-    use super::{Home, LifeError, ensure_within};
+    use super::{Home, LifeError, start_within};
+
+    /// A start in the background with no flags, within `limit`.
+    async fn start_by(home: &Home, limit: Duration) -> Result<Result<super::Start, ()>, LifeError> {
+        start_within(home, limit, &[], || Ok(())).await
+    }
 
     const HANG_GUARD: Duration = Duration::from_secs(20);
 
@@ -1197,7 +1243,7 @@ mod tests {
         ] {
             assert!(file.starts_with(&resolved), "{}", file.display());
         }
-        let command = super::serve_command(&home).expect("the server's command");
+        let command = super::start_command(&home, &[]).expect("the server's command");
         let environment: Vec<_> = command.get_envs().collect();
         assert!(
             environment.contains(&(
@@ -1215,7 +1261,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_recovery_of_a_server_that_does_not_answer_names_how_to_find_its_process() {
-        use super::{Attempt, Hang};
+        use super::Attempt;
 
         let home = std::path::PathBuf::from("/home/someone/.local/share/quadratique");
         let stalled = LifeError::Stalled {
@@ -1224,7 +1270,6 @@ mod tests {
             attempt: Attempt::Start,
         };
         let hung = LifeError::Hung {
-            hang: Hang::NotStopped,
             home: home.clone(),
             log: home.join("server.log"),
             pid: None,
@@ -1251,8 +1296,7 @@ mod tests {
             .expect("the other starter holds the start lock");
 
         let started =
-            tokio::time::timeout(HANG_GUARD, ensure_within(&home, Duration::from_millis(200)))
-                .await;
+            tokio::time::timeout(HANG_GUARD, start_by(&home, Duration::from_millis(200))).await;
 
         drop(other_starter);
         assert!(
@@ -1267,7 +1311,7 @@ mod tests {
         let directory = private_home();
         let home = Home::new(Paths::in_home(directory.path()).expect("a home")).expect("a home");
 
-        let started = ensure_within(&home, Duration::from_millis(200)).await;
+        let started = super::find_within(&home, Duration::from_millis(200)).await;
         let stopped = super::stop_within(&home, Duration::from_millis(200)).await;
 
         for refused in [started.err(), stopped.err()] {
@@ -1322,8 +1366,7 @@ mod tests {
             .expect("a server that has not bound its socket holds the home");
 
         let started =
-            tokio::time::timeout(HANG_GUARD, ensure_within(&home, Duration::from_millis(200)))
-                .await;
+            tokio::time::timeout(HANG_GUARD, start_by(&home, Duration::from_millis(200))).await;
 
         drop(starting_server);
         let Ok(Err(error @ LifeError::Hung { .. })) = started else {
@@ -1366,7 +1409,7 @@ mod tests {
         let directory = private_home();
         let home = Home::new(Paths::in_home(directory.path()).expect("a home")).expect("a home");
 
-        let started = tokio::time::timeout(HANG_GUARD, ensure_within(&home, Duration::ZERO)).await;
+        let started = tokio::time::timeout(HANG_GUARD, start_by(&home, Duration::ZERO)).await;
 
         assert!(
             matches!(

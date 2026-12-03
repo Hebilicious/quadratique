@@ -90,7 +90,7 @@ impl Client {
 
 #[test]
 fn an_agent_over_mcp_reads_its_instructions_then_finds_claims_and_finishes_seeded_work() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("tooling");
     home.quadratique(&repository.root)
@@ -203,7 +203,7 @@ fn an_agent_over_mcp_reads_its_instructions_then_finds_claims_and_finishes_seede
 
 #[test]
 fn rule_4_an_agent_over_mcp_gives_the_humans_words_on_every_move_that_human_only_guards() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "DEM", "--name", "Demo"])
@@ -299,7 +299,7 @@ fn seeded(home: &Home, repository: &Repository, titles: &[&str]) -> Vec<String> 
 
 #[test]
 fn a_session_started_in_the_main_checkout_claims_for_a_worktree_it_names_and_then_works_from_it() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Sandboxed"]);
     let [issue] = ids.as_slice() else {
@@ -362,7 +362,7 @@ fn a_session_started_in_the_main_checkout_claims_for_a_worktree_it_names_and_the
 
 #[test]
 fn a_claim_that_fails_leaves_the_session_where_it_started_and_records_nothing() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Free", "Held"]);
     let [free, held] = ids.as_slice() else {
@@ -424,7 +424,7 @@ fn a_claim_that_fails_leaves_the_session_where_it_started_and_records_nothing() 
 
 #[test]
 fn repeating_a_claim_whose_reply_was_lost_moves_the_session_and_changes_nothing_on_the_server() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Lost reply"]);
     let [issue] = ids.as_slice() else {

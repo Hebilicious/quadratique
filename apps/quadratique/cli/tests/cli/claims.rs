@@ -3,7 +3,7 @@ use crate::support::{Home, Process, Repository, outside};
 #[test]
 fn agents_in_several_worktrees_claiming_one_issue_at_once_get_one_success_and_held_failures() {
     const WORKERS: usize = 3;
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktrees: Vec<_> = (0..WORKERS)
         .map(|worker| repository.worktree(&format!("racer-{worker}")))
@@ -52,7 +52,7 @@ fn agents_in_several_worktrees_claiming_one_issue_at_once_get_one_success_and_he
 
 #[test]
 fn an_agent_claims_under_the_name_its_environment_builds_in_its_own_worktree_and_branch() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("audit");
     home.quadratique(&repository.root)
@@ -110,7 +110,7 @@ fn an_invalid_role_fails_before_any_call_to_the_server() {
 
 #[test]
 fn an_agent_in_a_worktree_whose_name_holds_a_line_break_claims_under_that_name() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.root.with_file_name("line\nbreak");
     repository.add_worktree("line-break", &worktree);
@@ -152,7 +152,7 @@ fn an_agent_in_a_worktree_whose_name_holds_a_line_break_claims_under_that_name()
 
 #[test]
 fn outside_a_repository_a_claim_fails_with_no_working_copy_and_exit_code_1() {
-    let home = Home::new();
+    let home = Home::started();
     let elsewhere = outside();
     let run = |args: &[&str]| home.quadratique(elsewhere.path()).args(args).run();
     run(&["project", "create", "--key", "SOLO", "--name", "Solo"]).ok();
@@ -178,7 +178,7 @@ fn outside_a_repository_a_claim_fails_with_no_working_copy_and_exit_code_1() {
 
 #[test]
 fn a_claim_on_the_command_line_names_the_worktree_it_runs_in_or_is_refused() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("dem-12");
     home.quadratique(&repository.root)
@@ -220,7 +220,7 @@ fn a_claim_on_the_command_line_names_the_worktree_it_runs_in_or_is_refused() {
 
 #[test]
 fn finish_with_the_issue_flag_twice_finishes_both_issues_with_the_same_evidence() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("parser");
     home.quadratique(&repository.root)
@@ -285,7 +285,7 @@ fn finish_with_the_issue_flag_twice_finishes_both_issues_with_the_same_evidence(
 /// `NotFinished` carries the failure of `issue.finish` whole: a `Held` keeps its claim, holder
 /// included, from the server to the command line.
 fn finish_refused_on_a_held_issue_gives_the_holder_of_the_claim() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let mine = repository.worktree("parser");
     let theirs = repository.worktree("lexer");
@@ -333,7 +333,7 @@ fn finish_refused_on_a_held_issue_gives_the_holder_of_the_claim() {
 
 #[test]
 fn claim_mine_lists_the_claims_of_the_callers_session_in_every_worktree() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let lead = repository.worktree("lead");
     let audit = repository.worktree("audit");
@@ -386,7 +386,7 @@ fn claim_mine_lists_the_claims_of_the_callers_session_in_every_worktree() {
 #[test]
 /// `close`, `issue close` and `issues close` are aliases of the catalog's `finish` commands.
 fn the_word_close_finishes_as_finish_does() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("parser");
     home.quadratique(&repository.root)

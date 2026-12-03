@@ -9,8 +9,8 @@
 //! signalled from here.
 //!
 //! `start.lock` is held from before the last look through the rename and the stop, so no server starts in between.
-//! The next command starts the new build; a server that a person or a supervisor started with `quadratique serve` is
-//! restarted the way it was started.
+//! The upgrade starts no server: it says how to start the new build with the flags the stopped server had, or to
+//! restart the unit that ran it in the foreground.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -39,7 +39,7 @@ fn bring_up_limit() -> Duration {
 }
 /// The store schema of every build before servers reported theirs.
 const SCHEMA_BEFORE_REPORTS: i64 = 1;
-const NEXT: &str = "the next quadratique command starts this build";
+const NEXT: &str = "run `quadratique server start` to start this build";
 
 /// What served the home when the upgrade looked, before it replaced the binary.
 #[derive(Debug)]
@@ -156,12 +156,27 @@ async fn stop_replaced(
     let deadline = Instant::now() + bring_up_limit();
     let what = stopped(home, &start, &generation, deadline, &earlier).await?;
     drop(start);
+    let flags = flags_of(identity);
     match identity.started {
-        Some(Started::Serve) => Err(format!(
-            "{what}. It was started with `quadratique serve`: restart it the way you started it (your supervisor, your terminal), and it runs this build"
+        Some(Started::Foreground) => Err(format!(
+            "{what}. It ran in the foreground: restart it the way you started it (a unit: `systemctl --user restart quadratique.service`, or `launchctl kickstart -k gui/$(id -u)/quadratique`; a terminal: `quadratique server start --foreground{flags}`), and it runs this build"
         )),
-        _ => Ok(format!("{what}; {NEXT}")),
+        _ => Err(format!(
+            "{what}. Run `quadratique server start{flags}` to start this build with the same settings"
+        )),
     }
+}
+
+/// The flags of `server start` that gave the server of `identity` its settings, each after a space.
+fn flags_of(identity: &Identity) -> String {
+    let mut flags = String::new();
+    if let Some(address) = identity.web_address() {
+        flags.push_str(&format!(" --ui {}", address.port()));
+    }
+    if let Some(origin) = &identity.origin {
+        flags.push_str(&format!(" --origin {origin}"));
+    }
+    flags
 }
 
 /// Asks the generation to stop and waits until it lets go of the home. What happened, or why nothing was stopped.

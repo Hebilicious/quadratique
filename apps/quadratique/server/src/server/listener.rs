@@ -1,124 +1,96 @@
-//! The web app's TCP listener, which a server opens only when a browser may use it: at its start when an earlier
-//! pairing made the token that a browser keeps, otherwise at the first pairing (`quadratique ui`). A server that only
-//! agents use listens on no TCP port. docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4.
-//!
-//! | State       | `open`                                             | `stop`                    |
-//! | ----------- | -------------------------------------------------- | ------------------------- |
-//! | `Closed`    | binds where the port policy says, serves: `Open`   | `Stopped`, nothing to end |
-//! | `Open`      | the same address                                   | `Stopped`, its listener   |
-//! | `Stopped`   | refused: the server is stopping                    | `Stopped`                 |
+//! The web app's TCP listener, which a server opens at its start when it was started with `--ui`, and never
+//! otherwise: a server that only agents and commands use listens on no TCP port.
+//! docs/decisions/0005-explicit-start-and-a-proxy-origin.md.
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Mutex;
 
 use acid_cat_core::remote::Routes;
 
 use super::LISTEN_BACKLOG;
-use super::address::{self, Listen};
-use crate::home::Prepared;
+use super::ProxyOrigin;
+use super::address::{self, Ui};
 use crate::serve::{self, Gate, Served};
 use crate::web::Origin;
 
-/// Where the web app listens once it is open, and whether that is the port its home keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where the web app listens, and the origin a browser uses through a reverse proxy, when there is one.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listening {
     pub address: SocketAddr,
-    pub kept: bool,
+    pub origin: Option<ProxyOrigin>,
 }
 
-/// What opening needs: the port policy as this start read it, the routes, and what stops its connections.
+impl Listening {
+    /// The address a browser opens: the proxy origin when there is one, else the numeric address.
+    pub fn url(&self) -> String {
+        match &self.origin {
+            Some(origin) => origin.url(),
+            None => format!("http://{}/", self.address),
+        }
+    }
+}
+
+/// The web app's listener while the server runs, or nothing for a server without `--ui`.
+pub(super) struct WebListener {
+    served: Mutex<Option<Served>>,
+    listening: Option<Listening>,
+}
+
+/// What opening needs: the routes, and what stops their connections.
 pub(super) struct Opening {
-    pub home: Prepared,
-    pub listen: Listen,
-    pub strict: bool,
     pub routes: Routes,
     pub request_limit: std::time::Duration,
     pub gate: Gate,
     pub origin: Origin,
 }
 
-enum State {
-    Closed(Opening),
-    Open(Served),
-    Stopped,
-}
-
-pub(super) struct WebListener {
-    state: tokio::sync::Mutex<State>,
-    listening: OnceLock<Listening>,
-}
-
 impl WebListener {
-    pub(super) fn new(opening: Opening) -> Arc<WebListener> {
-        Arc::new(WebListener {
-            state: tokio::sync::Mutex::new(State::Closed(opening)),
-            listening: OnceLock::new(),
+    /// Listens where `ui` says, or opens nothing when there is no `ui`.
+    pub(super) fn open(ui: Option<&Ui>, opening: Opening) -> std::io::Result<WebListener> {
+        let Some(ui) = ui else {
+            return Ok(WebListener {
+                served: Mutex::new(None),
+                listening: None,
+            });
+        };
+        let listener = address::listen(ui.address, LISTEN_BACKLOG)?;
+        let served = serve::serve_on(
+            listener,
+            opening.routes,
+            serve::TCP_CONNECTIONS,
+            opening.request_limit,
+        )?;
+        let address = served.address;
+        opening.origin.set(address, ui.origin.clone());
+        served.close_with(&opening.gate);
+        Ok(WebListener {
+            served: Mutex::new(Some(served)),
+            listening: Some(Listening {
+                address,
+                origin: ui.origin.clone(),
+            }),
         })
     }
 
-    /// Where it listens, once it is open.
-    pub(super) fn listening(&self) -> Option<Listening> {
-        self.listening.get().copied()
+    /// Where it listens, or nothing for a server without a web app.
+    pub(super) fn listening(&self) -> Option<&Listening> {
+        self.listening.as_ref()
     }
 
-    /// Listens, if it does not yet, and gives the address. Two callers at once get the same listener.
-    pub(super) async fn open(&self) -> std::io::Result<SocketAddr> {
-        let mut state = self.state.lock().await;
-        let opening = match std::mem::replace(&mut *state, State::Stopped) {
-            State::Open(served) => {
-                let address = served.address;
-                *state = State::Open(served);
-                return Ok(address);
-            }
-            State::Stopped => {
-                return Err(std::io::Error::other(
-                    "the server is stopping, and opens no listener for the web app",
-                ));
-            }
-            State::Closed(opening) => opening,
-        };
-        match listen(&opening) {
-            Ok((served, record)) => {
-                let address = served.address;
-                let kept = address::record(&opening.home, &record, address.port());
-                opening.origin.set(address);
-                served.close_with(&opening.gate);
-                let _ = self.listening.set(Listening { address, kept });
-                *state = State::Open(served);
-                Ok(address)
-            }
-            Err(error) => {
-                *state = State::Closed(opening);
-                Err(error)
-            }
-        }
+    /// The TCP connections open now, none without a web app.
+    pub(super) fn open_connections(&self) -> usize {
+        self.served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Served::open_connections)
     }
 
-    /// The TCP connections open now, none while the listener is not open.
-    pub(super) async fn open_connections(&self) -> usize {
-        match &*self.state.lock().await {
-            State::Open(served) => served.open_connections(),
-            State::Closed(_) | State::Stopped => 0,
-        }
+    /// Gives the listener, for the server to end.
+    pub(super) fn stop(&self) -> Option<Served> {
+        self.served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
-
-    /// Opens no listener from now on, and gives the one that is open, for the server to end.
-    pub(super) async fn stop(&self) -> Option<Served> {
-        match std::mem::replace(&mut *self.state.lock().await, State::Stopped) {
-            State::Open(served) => Some(served),
-            State::Closed(_) | State::Stopped => None,
-        }
-    }
-}
-
-fn listen(opening: &Opening) -> std::io::Result<(Served, address::Record)> {
-    let bound = address::bind(&opening.home, opening.listen, opening.strict)?;
-    let (listener, record) = address::listen(bound, LISTEN_BACKLOG)?;
-    let served = serve::serve_on(
-        listener,
-        opening.routes.clone(),
-        serve::TCP_CONNECTIONS,
-        opening.request_limit,
-    )?;
-    Ok((served, record))
 }

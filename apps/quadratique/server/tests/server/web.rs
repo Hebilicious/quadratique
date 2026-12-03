@@ -41,7 +41,7 @@ impl Site {
             .clone()
     }
 
-    /// Lets the page in again, as a new link of `quadratique ui` does, and gives the bearer it now holds.
+    /// Lets the page in again, as a new link of `quadratique server pair` does, and gives the bearer it now holds.
     pub async fn pair(&self) -> String {
         let (_, bearer) = paired(self.home.path()).await;
         *self
@@ -52,7 +52,7 @@ impl Site {
     }
 }
 
-/// A server of the app `build` writes, and a page let in as `quadratique ui` lets one in.
+/// A server of the app `build` writes, and a page let in as `quadratique server pair` lets one in.
 pub async fn start(build: impl FnOnce(&Path)) -> Site {
     let app = tempfile::tempdir().expect("a folder for the built app");
     build(app.path());
@@ -88,7 +88,7 @@ pub fn prepared(home: &Path) -> Prepared {
     home::prepare(&Paths::in_home(home).expect("an absolute home")).expect("a private home")
 }
 
-/// What `quadratique ui` gets from the server of `home`: the server opens the web app's listener first.
+/// What `server start --ui` and `server pair` get from the server of `home`.
 pub async fn pair(home: &Path, open: bool) -> Issued {
     match server::pair_over_socket(&prepared(home), open).await {
         Ok(Asked::Answered(issued)) => issued,
@@ -127,7 +127,7 @@ pub fn token_of(answer: &Answer) -> String {
         .to_owned()
 }
 
-/// A link of `quadratique ui`, redeemed as the page does: the web app's address and the bearer.
+/// A pairing link, redeemed as the page does: the web app's address and the bearer.
 pub async fn paired(home: &Path) -> (SocketAddr, String) {
     let issued = pair(home, false).await;
     let address: SocketAddr = issued
@@ -736,4 +736,165 @@ async fn a_second_host_header_or_an_absolute_request_line_of_another_authority_i
         absolute_own.status, 200,
         "an absolute request line of the own authority"
     );
+}
+
+/// A server of the built app with the proxy origin `origin`, as `server start --ui 0 --origin <origin>` starts one, and
+/// the address its web app listens on.
+async fn start_behind(origin: &str) -> (Server, TempDir, TempDir, SocketAddr) {
+    let app = tempfile::tempdir().expect("a folder for the built app");
+    built(app.path());
+    let home = crate::support::private_home();
+    let origin = server::ProxyOrigin::parse(origin).expect("an origin");
+    let server = within(
+        "the server's start",
+        server::start_with(
+            &Paths::in_home(home.path()).expect("an absolute home"),
+            server::loopback().with_origin(Some(origin)),
+            WebApp::Directory(app.path().to_path_buf()),
+            watcher::EVERY,
+            Waits::default(),
+        ),
+    )
+    .await
+    .expect("the server starts");
+    let address = server.web().expect("the web app listens").address;
+    (server, home, app, address)
+}
+
+/// What a request under `host` from a page of `origin` gets, with `bearer` when there is one.
+async fn under(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    host: &str,
+    origin: Option<&str>,
+    bearer: Option<&str>,
+) -> Answer {
+    let authorization = bearer.map(|bearer| format!("Bearer {bearer}"));
+    let mut headers = vec![("Host", host)];
+    if let Some(origin) = origin {
+        headers.push(("Origin", origin));
+    }
+    if let Some(authorization) = &authorization {
+        headers.push(("Authorization", authorization.as_str()));
+    }
+    let body = (method == "POST").then(|| json!({}));
+    request(address, method, path, &headers, body).await
+}
+
+/// Behind a reverse proxy that keeps `Host` and `Origin` as the browser sent them (Caddy's `reverse_proxy` does), the
+/// web app pairs and answers under the proxy origin as under its numeric address, and its links name the proxy origin.
+/// Every other pair of `Host` and `Origin` is refused: the two addresses crossed, another name, the proxy's name with a
+/// port, and another scheme.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_a_proxy_origin_the_web_app_answers_under_it_as_under_its_numeric_address_and_nothing_else()
+ {
+    let (_server, home, _app, address) = start_behind("http://quadratique.localhost").await;
+    let numeric = address.to_string();
+    let numeric_origin = format!("http://{numeric}");
+    let proxy = "quadratique.localhost";
+    let proxy_origin = "http://quadratique.localhost";
+
+    let issued = pair(home.path(), false).await;
+    assert_eq!(issued.url, "http://quadratique.localhost/");
+    assert!(
+        issued
+            .link
+            .starts_with("http://quadratique.localhost/#pair="),
+        "{}",
+        issued.link
+    );
+    let redeemed = request(
+        address,
+        "POST",
+        "/session",
+        &[("Host", proxy), ("Origin", proxy_origin)],
+        Some(json!({ "code": code_of(&issued) })),
+    )
+    .await;
+    assert_eq!(redeemed.status, 200, "{}", redeemed.body);
+    let bearer = token_of(&redeemed);
+    let bearer = Some(bearer.as_str());
+    let call = "/web/capabilities/project.list";
+
+    for (host, origin) in [
+        (proxy, proxy_origin),
+        (numeric.as_str(), numeric_origin.as_str()),
+    ] {
+        let page = under(address, "GET", "/", host, None, None).await;
+        assert_eq!(page.status, 200, "the page under {host}");
+        let data = under(address, "POST", call, host, Some(origin), bearer).await;
+        assert_eq!(
+            data.status, 200,
+            "a call under {host} from {origin}: {}",
+            data.body
+        );
+        let without = under(address, "POST", call, host, Some(origin), None).await;
+        assert_eq!(without.status, 401, "a call under {host} without the token");
+    }
+    let proxy_with_port = format!("{proxy}:{}", address.port());
+    let localhost = format!("localhost:{}", address.port());
+    for (host, origin) in [
+        (proxy, numeric_origin.as_str()),
+        (numeric.as_str(), proxy_origin),
+        ("other.localhost", "http://other.localhost"),
+        (proxy_with_port.as_str(), proxy_origin),
+        (proxy, "https://quadratique.localhost"),
+        (localhost.as_str(), "http://localhost"),
+    ] {
+        let refused = under(address, "POST", call, host, Some(origin), bearer).await;
+        assert_eq!(refused.status, 403, "Host {host} with Origin {origin}");
+    }
+    for host in ["other.localhost", proxy_with_port.as_str()] {
+        let page = under(address, "GET", "/", host, None, None).await;
+        assert_eq!(page.status, 403, "the page under {host}");
+    }
+}
+
+/// An `https` proxy origin is the origin of a page that a proxy with TLS serves: its `Origin` names `https`, and the
+/// same name with `http` is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_https_proxy_origin_is_served_with_its_own_scheme_only() {
+    let (_server, home, _app, address) = start_behind("https://q.example").await;
+
+    let issued = pair(home.path(), false).await;
+    let redeemed = request(
+        address,
+        "POST",
+        "/session",
+        &[("Host", "q.example"), ("Origin", "https://q.example")],
+        Some(json!({ "code": code_of(&issued) })),
+    )
+    .await;
+    let plain = request(
+        address,
+        "POST",
+        "/session",
+        &[("Host", "q.example"), ("Origin", "http://q.example")],
+        Some(json!({ "code": code_of(&issued) })),
+    )
+    .await;
+
+    assert_eq!(issued.url, "https://q.example/");
+    assert_eq!(redeemed.status, 200, "{}", redeemed.body);
+    assert_eq!(plain.status, 403, "{}", plain.body);
+}
+
+/// Without a proxy origin, the name a proxy would send is refused like any other name.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_proxy_origin_its_name_is_refused() {
+    let site = start(built).await;
+    let bearer = site.bearer();
+
+    let refused = under(
+        site.address(),
+        "POST",
+        "/web/capabilities/project.list",
+        "quadratique.localhost",
+        Some("http://quadratique.localhost"),
+        Some(&bearer),
+    )
+    .await;
+
+    assert_eq!(refused.status, 403);
 }

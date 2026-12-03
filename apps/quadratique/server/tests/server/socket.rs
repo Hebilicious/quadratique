@@ -137,7 +137,7 @@ fn write_named_user_acl(path: &Path) {
 async fn the_socket_answers_the_identity_with_the_generation_and_the_control_version() {
     let home = crate::support::private_home();
     let paths = Paths::in_home(home.path()).expect("an absolute home");
-    let running = server::start(&paths, server::loopback())
+    let running = server::start(&paths, None)
         .await
         .expect("the server starts");
     let socket = running.socket_path().to_path_buf();
@@ -159,11 +159,11 @@ async fn the_socket_answers_the_identity_with_the_generation_and_the_control_ver
     );
     assert_eq!(identity.pid, std::process::id());
     assert_eq!(identity.control, Some(CONTROL));
-    assert_eq!(identity.started, Some(Started::Serve));
+    assert_eq!(identity.started, Some(Started::Foreground));
     assert_eq!(identity.controls, Some(vec![CONTROL]));
     assert_eq!(
         identity.web, None,
-        "a server that no browser used names a web app"
+        "a server started without a web app names one"
     );
     let generation = identity.generation.clone().expect("a generation");
     assert!(
@@ -447,7 +447,7 @@ async fn another_account_cannot_connect_to_the_socket_until_the_home_is_loosened
     let (_folder, parent) = traversable_folder();
     let home = parent.join("home");
     let paths = Paths::in_home(&home).expect("an absolute home");
-    let running = server::start(&paths, server::loopback())
+    let running = server::start(&paths, None)
         .await
         .expect("the server starts");
     let socket = running.socket_path().to_path_buf();
@@ -713,11 +713,11 @@ async fn occurrence_naming(occurrences: &mut Occurrences, issue: &str) -> serde_
 }
 
 /// The test helpers, as the command line, call the command line's routes and follow their event stream on the socket
-/// only: a server that no browser used listens on no TCP port, and they work.
+/// only: a server started without a web app listens on no TCP port, and they work.
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_and_their_event_stream_answer_on_the_socket_of_a_server_that_listens_on_no_tcp_port()
 {
-    let board = crate::support::start().await;
+    let board = crate::support::start_without_a_web_app().await;
 
     let mut live = within(
         "the subscription",

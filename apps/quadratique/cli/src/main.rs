@@ -37,7 +37,7 @@ async fn main() {
         });
     let options = CliOptions::new("quadratique", env!("CARGO_PKG_VERSION"))
         .output(CliOutput::new().switch(["--json"], OutputForm::Json))
-        // `serve` drains its open connections after an interrupt before it ends.
+        // `server start --foreground` drains its open connections after an interrupt before it ends.
         .interrupt_grace(server::DRAIN + Duration::from_secs(1));
     cli_main(app, Arc::new(()), options).await
 }
@@ -48,7 +48,7 @@ pub(crate) enum RemoteError {
     Caller(String),
     /// The home was refused.
     Home(background::LifeError),
-    /// The server could not be found or started.
+    /// No server runs, or it could not be reached.
     Server(background::LifeError),
     /// The client of the server could not be made.
     Client(String),
@@ -76,8 +76,6 @@ pub(crate) async fn remote() -> Result<caller::Client, RemoteError> {
     let caller =
         caller::detect(Binding::Cli).map_err(|error| RemoteError::Caller(error.to_string()))?;
     let home = commands::home().map_err(RemoteError::Home)?;
-    let endpoint = background::ensure(&home)
-        .await
-        .map_err(RemoteError::Server)?;
+    let endpoint = background::find(&home).await.map_err(RemoteError::Server)?;
     caller::client(&caller, &endpoint).map_err(RemoteError::Client)
 }

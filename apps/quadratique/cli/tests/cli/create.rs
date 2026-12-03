@@ -4,7 +4,7 @@ const INVALID_INPUT: i32 = 3;
 
 #[test]
 fn a_create_without_acceptance_criteria_exits_as_invalid_input_and_creates_nothing() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "DEM", "--name", "Demo"])

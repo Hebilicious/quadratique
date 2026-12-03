@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home};
-use crate::caller;
+use crate::{caller, commands};
 
 const TARGET: &str = "mcp";
 
@@ -126,7 +126,10 @@ impl Upstream {
     }
 
     async fn send(&self, caller: &Caller, id: &str, input: &Value) -> RunResult<Value, Value> {
-        let client = self.client(caller).await?;
+        let client = self
+            .client(caller)
+            .await
+            .map_err(Unreached::into_run_error)?;
         let outcome = client
             .invoke_or_lost(id, input)
             .await
@@ -142,11 +145,22 @@ impl Upstream {
         }
     }
 
-    async fn client(&self, caller: &Caller) -> Result<caller::Client, Defect> {
-        let endpoint = background::ensure(&self.home)
+    /// The client of the server that runs. With none, the agent is told to call `server.start`.
+    async fn client(&self, caller: &Caller) -> Result<caller::Client, Unreached> {
+        let endpoint = background::find(&self.home)
             .await
-            .map_err(|error| Defect::new(error.to_string()))?;
-        caller::client(caller, &endpoint).map_err(Defect::new)
+            .map_err(|error| match error {
+                background::LifeError::NoServer => Unreached::NoServer,
+                error => Unreached::Defect(Defect::new(error.to_string())),
+            })?;
+        caller::client(caller, &endpoint).map_err(|error| Unreached::Defect(Defect::new(error)))
+    }
+
+    fn unreached(&self, unreached: Unreached) -> CallFailure {
+        match unreached {
+            Unreached::NoServer => no_server(),
+            Unreached::Defect(defect) => self.defect(&defect),
+        }
     }
 
     /// AcidCat passes the outcome of a forwarded call through as it is, so a problem of the forwarder is answered here
@@ -175,6 +189,26 @@ impl Upstream {
     }
 }
 
+/// Why a tool could not reach the server.
+enum Unreached {
+    /// No server runs: the agent starts one with the tool `server.start`.
+    NoServer,
+    Defect(Defect),
+}
+
+impl Unreached {
+    fn into_run_error(self) -> RunError<Value> {
+        match self {
+            Unreached::NoServer => RunError::CallFailure(no_server()),
+            Unreached::Defect(defect) => RunError::Defect(defect),
+        }
+    }
+}
+
+fn no_server() -> CallFailure {
+    CallFailure::new(Kind::Unavailable, background::NO_SERVER_FOR_A_TOOL)
+}
+
 /// The server, as the provider of each tool: every call acts as the session's caller.
 impl Provider for Upstream {
     fn capabilities<'a>(
@@ -184,7 +218,7 @@ impl Provider for Upstream {
         async move {
             match self.client(&self.session.caller()).await {
                 Ok(client) => Provider::capabilities(&client.http(), cancel).await,
-                Err(defect) => Err(self.defect(&defect)),
+                Err(unreached) => Err(self.unreached(unreached)),
             }
         }
         .boxed()
@@ -208,7 +242,7 @@ impl Provider for Upstream {
         async move {
             match self.client(&self.session.caller()).await {
                 Ok(client) => Provider::subscribe(&client.http(), id, input, options).await,
-                Err(defect) => Err(self.defect(&defect)),
+                Err(unreached) => Err(self.unreached(unreached)),
             }
         }
         .boxed()
@@ -227,10 +261,19 @@ pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
     Ok(())
 }
 
-/// The catalog's application, with each capability and event forwarded to `upstream`. The MCP server serves the
-/// target `mcp` of it.
+/// The catalog's application: `server.start` runs in this process, and every other capability and event is forwarded
+/// to `upstream`. The MCP server serves the target `mcp` of it.
 fn application(upstream: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<String>> {
     catalog::application()
+        .capability(catalog::server_start().run(|input, _| async move {
+            if input.foreground.unwrap_or_default() {
+                return acid_cat_core::fail_call(CallFailure::new(
+                    Kind::InvalidInput,
+                    "foreground is for a terminal or a supervisor, never for an agent: call server.start without it",
+                ));
+            }
+            commands::started(commands::start(input, CancellationToken::new()).await)
+        }))
         .forward_rest(catalog::declarations(), move |_| upstream.clone())
         .build()
 }

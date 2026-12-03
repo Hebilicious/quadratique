@@ -8,7 +8,7 @@ fn head(repository: &Repository) -> String {
 
 #[test]
 fn a_deploy_script_moves_the_landed_issue_and_a_refused_deploy_exits_with_its_failure() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let quadratique = || home.quadratique(&repository.root);
     quadratique()

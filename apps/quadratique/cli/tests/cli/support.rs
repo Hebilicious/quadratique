@@ -79,8 +79,24 @@ impl Home {
         }
     }
 
+    /// A new home whose server runs, started as a person starts it: `quadratique server start`.
+    pub fn started() -> Home {
+        let home = Home::new();
+        home.start_server(&[]);
+        home
+    }
+
     pub fn path(&self) -> &Path {
         self.directory.path()
+    }
+
+    /// Runs `quadratique server start` with `flags` from the home's folder, and gives its answer.
+    pub fn start_server(&self, flags: &[&str]) -> Value {
+        self.quadratique(self.path())
+            .args(["server", "start"])
+            .args(flags)
+            .run()
+            .ok()
     }
 
     /// The identity that the home's server answers on its socket, or nothing when no server listens there.
@@ -151,7 +167,9 @@ impl Home {
             .filter(|pid| {
                 let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
                 let words = words(&cmdline);
-                words.len() >= 2 && words[0].ends_with(b"quadratique") && words[1] == b"serve"
+                words.len() >= 4
+                    && words[0].ends_with(b"quadratique")
+                    && words[1..4] == [b"server".as_slice(), b"start", b"--foreground"]
             })
             .collect()
     }
