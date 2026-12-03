@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/Hebilicious/quadratique/compare/v0.7.0...v0.8.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* starting the server is explicit: server start --ui <port> --origin <url>, and a new install is three steps ([#92](https://github.com/Hebilicious/quadratique/issues/92))
+
+### Features
+
+* starting the server is explicit: server start --ui &lt;port&gt; --origin &lt;url&gt;, and a new install is three steps ([#92](https://github.com/Hebilicious/quadratique/issues/92)) ([70edd58](https://github.com/Hebilicious/quadratique/commit/70edd58274f618927f59023a5a775959093213f5))
+
 ## [0.7.0](https://github.com/Hebilicious/quadratique/compare/v0.6.0...v0.7.0) (2026-12-03)
 
 
