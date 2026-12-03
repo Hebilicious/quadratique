@@ -25,7 +25,7 @@ tasks:
       pkl eval quadratique.pkl --output-path "$run/quadratique.acidcat.json"
       acid-cat format --write "$run/quadratique.acidcat.json"
       mv "$run/quadratique.acidcat.json" quadratique.acidcat.json
-    inputs: ["@group(source)", "package.json", "/.prototools"]
+    inputs: ["@group(source)", "package.json", "/pnpm-lock.yaml", "/pnpm-workspace.yaml"]
     outputs: ["quadratique.acidcat.json"]
     toolchains: ["system", "node"]
 
@@ -43,6 +43,6 @@ tasks:
         exit 1
       fi
       acid-cat check --strict quadratique.acidcat.json
-    inputs: ["@group(source)", "quadratique.acidcat.json", "package.json", "/.prototools"]
+    inputs: ["@group(source)", "quadratique.acidcat.json", "package.json", "/pnpm-lock.yaml", "/pnpm-workspace.yaml"]
     toolchains: ["system", "node"]
     tags: ["candidate"]

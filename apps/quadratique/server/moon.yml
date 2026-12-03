@@ -33,6 +33,7 @@ tasks:
     deps: ["quadratique-cli:test-as-nobody"]
     inputs: ["$CFLAGS", "@group(sources)", "@group(workspace)", "tests/**/*"]
     options:
+      # It runs as root and as another account through sudo, which the inputs cannot describe.
       cache: false
   stage-web:
     description: "Copy the built web app into web-dist, which cargo package takes into the crate, so that a build of the published crate embeds it."
@@ -42,6 +43,7 @@ tasks:
       cp -R ../web/dist web-dist
     deps: ["quadratique-web:build"]
     options:
+      # It writes web-dist for cargo publish; a replay from the cache would skip the copy that publishing needs.
       cache: false
       runInCI: false
   preflight:
@@ -49,6 +51,7 @@ tasks:
     command: "sh preflight.sh"
     deps: ["~:stage-web"]
     options:
+      # The last check before cargo publish: it always runs.
       cache: false
       runInCI: false
   package-test:
@@ -62,4 +65,4 @@ tasks:
     inputs: ["$CFLAGS", "@group(sources)", "@group(workspace)", "tests/**/*"]
   fmt-check:
     command: "cargo fmt -p quadratique-server --check"
-    inputs: ["@group(sources)", "tests/**/*"]
+    inputs: ["@group(sources)", "tests/**/*", "/apps/quadratique/rust-toolchain.toml"]

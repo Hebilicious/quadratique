@@ -1,0 +1,31 @@
+name: Install the browser of the journeys
+description: >-
+  Restore Playwright's chromium-headless-shell from the cache, or download it, and on Linux install with apt only the
+  libraries that it lacks: the runner's image has them all, and `playwright install-deps` would add fonts that the
+  journeys do not need, from apt, at every run.
+
+runs:
+  using: composite
+  steps:
+    - id: playwright
+      shell: bash
+      run: echo "version=$(pnpm --filter quadratique-web exec playwright --version)" >> "$GITHUB_OUTPUT"
+    - id: browsers
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
+        key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+    - if: steps.browsers.outputs.cache-hit != 'true'
+      shell: bash
+      run: pnpm --filter quadratique-web exec playwright install chromium-headless-shell
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        browser=$(find ~/.cache/ms-playwright -type f -name chrome-headless-shell -perm -u+x | head -n 1)
+        [ -n "$browser" ] || { echo "no chrome-headless-shell in ~/.cache/ms-playwright" >&2; exit 1; }
+        missing=$(ldd "$browser" | grep 'not found' || true)
+        if [ -n "$missing" ]; then
+          echo "$browser lacks:"
+          echo "$missing"
+          pnpm --filter quadratique-web exec playwright install-deps chromium-headless-shell
+        fi

@@ -31,19 +31,20 @@ tasks:
       - "!/apps/quadratique/target/debug/quadratique.d"
       - "!/apps/quadratique/target/debug/quadratique.pdb"
   test:
-    description: "The command line's tests, built in their own target folder: cargo test links another quadratique binary than cargo build, and replacing target/debug/quadratique while a test runs it breaks the test."
-    command: "cargo test -p quadratique --target-dir ../target/cli-test"
+    description: "The command line's tests. They share target/debug with build, lint and the server's tests: the binary that cargo test links for them is the one that cargo build makes (the same features), so neither replaces the other while a test runs it."
+    command: "cargo test -p quadratique"
     inputs: ["$CFLAGS", "@group(sources)", "@group(server)", "@group(workspace)", "tests/**/*", "/apps/quadratique/server/tests/fixtures/findings/review.json"]
     tags: ["candidate"]
   test-as-nobody:
     description: "Needs `sudo -n` as the account nobody, and /tmp, which nobody can traverse: runs the ignored tests in which the account nobody runs a command against a server of this account. Not part of `test`; `quadratique-server:test-as-nobody` runs it."
-    command: "cargo test -p quadratique --target-dir ../target/cli-test --test cli -- --ignored --nocapture another_account"
+    command: "cargo test -p quadratique --test cli -- --ignored --nocapture another_account"
     inputs: ["$CFLAGS", "@group(sources)", "@group(server)", "@group(workspace)", "tests/**/*"]
     options:
+      # It runs as another account through sudo, which the inputs cannot describe.
       cache: false
   lint:
     command: "cargo clippy -p quadratique --all-targets -- -D warnings"
     inputs: ["$CFLAGS", "@group(sources)", "@group(server)", "@group(workspace)", "tests/**/*", "/apps/quadratique/server/tests/fixtures/findings/review.json"]
   fmt-check:
     command: "cargo fmt -p quadratique --check"
-    inputs: ["@group(sources)", "tests/**/*"]
+    inputs: ["@group(sources)", "tests/**/*", "/apps/quadratique/rust-toolchain.toml"]

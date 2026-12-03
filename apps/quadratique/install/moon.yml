@@ -34,6 +34,7 @@ tasks:
       sh install.sh "$(sh build.sh ../web/dist ../target)"
     deps: ["quadratique-web:build"]
     options:
+      # It installs into the home of the person who runs it.
       cache: false
       runInCI: false
   test:

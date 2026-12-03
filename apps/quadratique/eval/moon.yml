@@ -17,21 +17,25 @@ tasks:
     command: "uv run --directory harness qeval scripted"
     inputs: ["@group(harness)"]
     options:
+      # It runs agents or reads their results, which change from one run to the next.
       cache: false
       runInCI: false
   agents:
     command: "uv run --directory harness qeval agents"
     inputs: ["@group(harness)"]
     options:
+      # It runs agents or reads their results, which change from one run to the next.
       cache: false
       runInCI: false
   report:
     command: "uv run --directory harness qeval report"
     options:
+      # It runs agents or reads their results, which change from one run to the next.
       cache: false
       runInCI: false
   check-home:
     command: "uv run --directory harness qeval check-home"
     options:
+      # It runs agents or reads their results, which change from one run to the next.
       cache: false
       runInCI: false

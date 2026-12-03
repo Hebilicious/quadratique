@@ -1,9 +1,13 @@
 name: Set up the tools
 description: >-
   Install proto and the tools that .prototools pins, restore the pnpm store and install the JavaScript dependencies
-  from the lockfile, and, unless told not to, restore the Rust build cache of apps/quadratique.
+  from the lockfile, restore moon's cache of this job, and, unless told not to, the Rust build cache of
+  apps/quadratique.
 
 inputs:
+  job:
+    description: "The name of the job, which keys moon's cache: each job keeps the results of its own tasks."
+    required: true
   rust-cache:
     description: "Restore and save the Rust build cache; a job that compiles nothing says false."
     default: "true"
@@ -26,6 +30,15 @@ runs:
         restore-keys: pnpm-store-${{ runner.os }}-${{ hashFiles('.prototools') }}-
     - shell: bash
       run: pnpm install --frozen-lockfile
+
+    # Moon replays a task whose hash it has seen pass: its inputs, command, environment and dependencies. A pull request
+    # starts from its own last run, else from main's. The runner's image is in the key, since the system's commands
+    # (git, tar, curl) are not inputs that moon hashes.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .moon/cache
+        key: moon-${{ runner.os }}-${{ env.ImageVersion }}-${{ inputs.job }}-${{ github.sha }}
+        restore-keys: moon-${{ runner.os }}-${{ env.ImageVersion }}-${{ inputs.job }}-
 
     # The cache's key names the job, so each job keeps the target folders that it builds.
     - if: inputs.rust-cache == 'true'

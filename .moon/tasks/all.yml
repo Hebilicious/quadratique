@@ -1,4 +1,7 @@
 # Tasks inherited by every project. Projects add their own in moon.yml.
+# Every task's hash includes the pinned tools: a new version of a tool runs every task again.
+implicitInputs: ["/.prototools"]
+
 fileGroups:
   sources: ["src/**/*"]
   tests: ["tests/**/*", "**/*.test.*"]

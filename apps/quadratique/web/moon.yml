@@ -31,12 +31,16 @@ fileGroups:
     - "/apps/quadratique/catalog/package.json"
   e2e:
     - "e2e/**/*"
+  # The versions of the JavaScript dependencies: a new version of a tool or a library runs the tasks again.
+  dependencies:
+    - "/pnpm-lock.yaml"
+    - "/pnpm-workspace.yaml"
 
 tasks:
   build:
     description: "Build the app into dist, which the Quadratique server serves."
     command: "vite build"
-    inputs: ["@group(sources)"]
+    inputs: ["@group(sources)", "@group(dependencies)"]
     outputs: ["dist/**/*"]
 
   dev:
@@ -47,28 +51,29 @@ tasks:
   typecheck:
     description: "Type-check the components, the sources and the Journey with vize."
     command: "vize check --tsconfig tsconfig.json src e2e"
-    inputs: ["@group(sources)", "@group(e2e)"]
+    inputs: ["@group(sources)", "@group(e2e)", "@group(dependencies)"]
 
   lint:
     description: "Lint the components with vize and the TypeScript with oxlint, denying warnings."
     script: "vize lint --max-warnings 0 src && oxlint --deny-warnings ."
-    inputs: ["@group(sources)", "@group(e2e)"]
+    inputs: ["@group(sources)", "@group(e2e)", "@group(dependencies)"]
 
   format:
     description: "Format the TypeScript with oxfmt and the components with vize."
     script: "oxfmt . && vize fmt --write 'src/**/*.vue'"
     options:
+      # It rewrites the sources it reads.
       cache: false
 
   format-check:
     description: "Check the formatting of the TypeScript and the components."
     script: "oxfmt --check . && vize fmt --check 'src/**/*.vue'"
-    inputs: ["@group(sources)", "@group(e2e)", ".oxfmtrc.json"]
+    inputs: ["@group(sources)", "@group(e2e)", "@group(dependencies)", ".oxfmtrc.json"]
 
   test:
     description: "The headless proofs: the core's parity with the shared catalog, the board's live recovery, the keyboard, the now view, commands and edits."
     command: "vitest run"
-    inputs: ["@group(sources)", "vitest.config.ts"]
+    inputs: ["@group(sources)", "@group(dependencies)", "vitest.config.ts"]
     tags: ["candidate"]
 
   e2e:
@@ -80,6 +85,7 @@ tasks:
     inputs:
       [
         "@group(e2e)",
+        "@group(dependencies)",
         "dist/**/*",
         "/apps/quadratique/target/debug/quadratique",
         "/apps/quadratique/target/debug/quadratique.exe",
