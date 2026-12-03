@@ -43,6 +43,8 @@ pub(crate) struct Writer {
     clock: Clock,
     between_jobs: BetweenJobs,
     commits: broadcast::Sender<Commit>,
+    commits_since_collection: u32,
+    collect_every: u32,
     #[cfg(test)]
     fail_next_index: bool,
     #[cfg(test)]
@@ -68,6 +70,14 @@ struct Durable {
     hash: String,
 }
 
+/// doltlite only appends chunks to the store's file: every commit leaves the chunks of the working state it
+/// replaced, and of the tables in `dolt_ignore`, which change on every commit without being versioned. `dolt_gc`
+/// rewrites the file with only the chunks a branch reaches, which keeps every commit. On a real store a commit leaves
+/// about 40 kB of garbage and a collection takes about a second, so collecting after this many commits keeps the
+/// garbage near 10 MB and costs the writer a few milliseconds a commit. Commits are what make garbage, so a store
+/// that nobody writes is never collected for nothing.
+const COLLECT_EVERY: u32 = 256;
+
 const STORE_ACTOR: &str = r#"{"harness":"quadratique","kind":"agent","name":"quadratique"}"#;
 
 impl Writer {
@@ -82,6 +92,8 @@ impl Writer {
             clock: Clock::default(),
             between_jobs: BetweenJobs::Settled,
             commits,
+            commits_since_collection: 0,
+            collect_every: COLLECT_EVERY,
             #[cfg(test)]
             fail_next_index: false,
             #[cfg(test)]
@@ -100,6 +112,9 @@ impl Writer {
                     if served.is_err() {
                         writer.rollback();
                         writer.between_jobs = BetweenJobs::Unreconciled;
+                    }
+                    if writer.commits_since_collection >= writer.collect_every {
+                        writer.collect();
                     }
                 }
             })?;
@@ -138,7 +153,22 @@ impl Writer {
         self.between_jobs = BetweenJobs::Unreconciled;
         self.reconcile()?;
         self.clock = Clock::after(index::last_at(&self.connection)?.as_deref());
+        self.collect();
         Ok(())
+    }
+
+    /// Runs between jobs, outside any transaction: `dolt_gc` refuses to run inside one. A collection that fails
+    /// loses nothing, it only leaves the garbage until the next one.
+    fn collect(&mut self) {
+        if let Err(error) = self.collect_garbage() {
+            eprintln!("quadratique server: could not collect the store's garbage: {error}");
+        }
+    }
+
+    pub(crate) fn collect_garbage(&mut self) -> Result<String, StoreError> {
+        self.commits_since_collection = 0;
+        let row = query_one(&self.connection, "SELECT dolt_gc()", &[])?;
+        Ok(row.map(|row| Cells(&row).text(0)).unwrap_or_default())
     }
 
     fn has_commit_index(&self) -> Result<bool, StoreError> {
@@ -232,6 +262,7 @@ impl Writer {
                 return Err(error.into());
             }
         };
+        self.commits_since_collection += 1;
         #[cfg(test)]
         if let Some(pause) = self.pause_after_seal.take() {
             let _ = pause.sealed.send(());
@@ -362,6 +393,10 @@ impl Writer {
 
     pub(crate) fn pause_after_next_seal(&mut self, pause: Pause) {
         self.pause_after_seal = Some(pause);
+    }
+
+    pub(crate) fn collect_every(&mut self, commits: u32) {
+        self.collect_every = commits;
     }
 
     pub(crate) fn date_next_commit(&mut self, at: jiff::Timestamp) {

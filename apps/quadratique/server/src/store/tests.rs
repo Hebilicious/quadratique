@@ -904,3 +904,189 @@ async fn saved_view_ids_are_never_given_twice() {
         .collect();
     assert_eq!(ids, [("v3".to_owned(), "C".to_owned())]);
 }
+
+async fn retitle(store: &Store, times: usize) {
+    for time in 0..times {
+        let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+        let sql = format!("UPDATE issues SET title = 'Title {time}' WHERE id = 'DEM-1'");
+        store
+            .write(Call::new(author, "test.retitle"), move |tx| {
+                tx.connection.execute_batch(&sql).map_err(StoreError::from)
+            })
+            .await
+            .expect("the title changes");
+    }
+}
+
+/// Every commit of `dolt_log` with its message, the issue's title as of `then`, and the issue's history.
+async fn everything_kept(store: &Store, then: &str) -> (Vec<String>, String, Vec<String>) {
+    let log = store
+        .read(AsOf::Now, |view| {
+            view.rows("SELECT commit_hash || ' ' || message FROM dolt_log", &[])
+        })
+        .await
+        .expect("the log")
+        .iter()
+        .map(|row| super::engine::Cells(row).text(0))
+        .collect();
+    let history = store
+        .read(AsOf::Now, |view| {
+            view.history(&Subject::Issue("DEM-1".into()), None, 100)
+        })
+        .await
+        .expect("the history")
+        .items
+        .into_iter()
+        .map(|change| change.commit)
+        .collect();
+    (log, title_as_of(store, then).await, history)
+}
+
+async fn title_as_of(store: &Store, commit: &str) -> String {
+    store
+        .read(AsOf::Commit(commit.to_owned()), |view| {
+            Ok::<_, StoreError>(view.issue("DEM-1")?.expect("the issue then").title)
+        })
+        .await
+        .expect("the read as of the commit")
+}
+
+async fn newest_commit(store: &Store) -> String {
+    store
+        .read(AsOf::Now, |view| view.history(&Subject::Board, None, 1))
+        .await
+        .expect("the history")
+        .items[0]
+        .commit
+        .clone()
+}
+
+fn removed(collected: &str) -> u64 {
+    collected
+        .split(' ')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or_else(|| panic!("a count of removed chunks in {collected:?}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_store_collects_its_garbage_and_keeps_every_commit_and_as_of_read() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let store = Store::open(&path).expect("the store opens");
+    store.collect_every(u32::MAX);
+    create(&store, "DEM").await.expect("the project");
+    issue(&store, "First title").await;
+    let created = newest_commit(&store).await;
+    retitle(&store, 40).await;
+    let before = everything_kept(&store, &created).await;
+    drop(store);
+    let size_before = std::fs::metadata(&path).expect("the store file").len();
+
+    let store = Store::open(&path).expect("the store reopens");
+
+    let size_after = std::fs::metadata(&path).expect("the store file").len();
+    assert!(
+        size_after < size_before,
+        "{size_after} bytes after, {size_before} before"
+    );
+    let after = everything_kept(&store, &created).await;
+    assert_eq!(after, before);
+    assert_eq!(after.1, "First title");
+    assert_eq!(after.2.len(), 41);
+    let collected = store.collect_garbage().await.expect("a collection");
+    assert_eq!(
+        removed(&collected),
+        0,
+        "the open collected everything: {collected}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_writer_collects_again_after_every_so_many_commits() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
+    store.collect_every(8);
+    create(&store, "DEM").await.expect("the project");
+    issue(&store, "First title").await;
+
+    retitle(&store, 6).await;
+
+    // Jobs run in order, so the collection after the eighth commit since the open has run before this one.
+    let collected = store.collect_garbage().await.expect("a collection");
+    assert_eq!(removed(&collected), 0, "{collected}");
+    retitle(&store, 1).await;
+    let collected = store.collect_garbage().await.expect("a collection");
+    assert!(removed(&collected) > 0, "{collected}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_runs_during_a_collection_answers_from_its_snapshot_and_the_next_read_sees_the_store()
+ {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
+    store.collect_every(u32::MAX);
+    create(&store, "DEM").await.expect("the project");
+    issue(&store, "First title").await;
+    let created = newest_commit(&store).await;
+    retitle(&store, 20).await;
+    let (began, on_began) = std::sync::mpsc::channel();
+    let (collected, on_collected) = std::sync::mpsc::channel::<()>();
+    let reading = tokio::spawn({
+        let store = store.clone();
+        let created = created.clone();
+        async move {
+            store
+                .read(AsOf::Now, move |view| {
+                    let read = |view: &super::View<'_>| {
+                        let title = view.issue("DEM-1")?.expect("the issue").title;
+                        let then = view
+                            .row(
+                                &format!(
+                                    "SELECT title FROM dolt_at_issues('{created}') WHERE id = 'DEM-1'"
+                                ),
+                                &[],
+                            )?
+                            .map(|row| super::engine::Cells(&row).text(0));
+                        let history = view
+                            .history(&Subject::Issue("DEM-1".into()), None, 100)?
+                            .items
+                            .len();
+                        Ok::<_, StoreError>((title, then, history))
+                    };
+                    let first = read(view)?;
+                    let _ = began.send(());
+                    let _ = on_collected.recv_timeout(std::time::Duration::from_secs(60));
+                    let second = read(view)?;
+                    Ok::<_, StoreError>((first, second))
+                })
+                .await
+        }
+    });
+    tokio::task::spawn_blocking(move || on_began.recv_timeout(std::time::Duration::from_secs(60)))
+        .await
+        .expect("the wait for the read ends")
+        .expect("the read began");
+
+    let collection = store.collect_garbage().await;
+    let _ = collected.send(());
+
+    let collection = collection.expect("the collection runs while the read is open");
+    assert!(removed(&collection) > 0, "{collection}");
+    let (first, second) = reading
+        .await
+        .expect("the read ends")
+        .expect("the read answers");
+    assert_eq!(first, second);
+    assert_eq!(first.0, "Title 19");
+    assert_eq!(first.1.as_deref(), Some("First title"));
+    assert_eq!(title_as_of(&store, &created).await, "First title");
+    retitle(&store, 1).await;
+    let now = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>(view.issue("DEM-1")?.expect("the issue").title)
+        })
+        .await
+        .expect("a read after the collection");
+    assert_eq!(now, "Title 0");
+}

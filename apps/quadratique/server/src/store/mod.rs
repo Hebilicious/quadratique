@@ -137,6 +137,22 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(crate) async fn collect_garbage(&self) -> Result<String, StoreError> {
+        let (reply, outcome) = oneshot::channel();
+        let job: Job = Box::new(move |writer| {
+            let _ = reply.send(writer.collect_garbage());
+        });
+        self.inner.jobs.send(job).map_err(|_| StoreError::Closed)?;
+        outcome.await.map_err(|_| StoreError::Closed)?
+    }
+
+    #[cfg(test)]
+    pub(crate) fn collect_every(&self, commits: u32) {
+        let job: Job = Box::new(move |writer| writer.collect_every(commits));
+        let _ = self.inner.jobs.send(job);
+    }
+
+    #[cfg(test)]
     pub(crate) fn date_next_commit(&self, at: jiff::Timestamp) {
         let job: Job = Box::new(move |writer| writer.date_next_commit(at));
         let _ = self.inner.jobs.send(job);
