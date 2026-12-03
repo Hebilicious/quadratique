@@ -29,8 +29,8 @@ async fn import(board: &Running, findings: Vec<Value>) -> Value {
     board
         .ok(
             &board.human(),
-            "findings.import",
-            json!({ "tool": "linter", "findings": findings }),
+            "issue.import",
+            json!({ "source": "linter", "issues": findings }),
         )
         .await
 }
@@ -39,8 +39,8 @@ async fn import_partial(board: &Running, findings: Vec<Value>) -> Value {
     board
         .ok(
             &board.human(),
-            "findings.import",
-            json!({ "tool": "linter", "findings": findings, "complete": false }),
+            "issue.import",
+            json!({ "source": "linter", "issues": findings, "complete": false }),
         )
         .await
 }
@@ -59,7 +59,7 @@ async fn issue_of(board: &Running, key: &str) -> Value {
         .ok(
             &board.human(),
             "issue.list",
-            json!({ "tool": "linter", "limit": 200 }),
+            json!({ "source": "linter", "limit": 200 }),
         )
         .await;
     for item in listed["items"].as_array().expect("issues") {
@@ -101,7 +101,7 @@ async fn each_new_finding_becomes_an_issue_with_its_source_and_links() {
     let issue = board.get(&ids(&answer, "created")[0]).await;
     assert_eq!(
         issue["source"],
-        json!({ "tool": "linter", "key": "L204 f:49f3eaf2628a1f35" })
+        json!({ "name": "linter", "key": "L204 f:49f3eaf2628a1f35" })
     );
     assert_eq!(
         issue["links"],
@@ -209,7 +209,7 @@ async fn a_complete_run_finishes_the_issue_of_a_gone_finding_and_a_partial_run_d
     assert!(finished.get("claim").is_none(), "{finished}");
     let evidence = finished["evidence"].as_str().expect("evidence");
     assert!(
-        evidence.contains("complete run of linter") && evidence.contains("sam"),
+        evidence.contains("complete import of linter") && evidence.contains("sam"),
         "{evidence}"
     );
     assert_eq!(issue_of(&board, "K1").await["status"], "todo");
@@ -447,14 +447,14 @@ async fn two_findings_with_one_key_are_refused_and_change_nothing() {
     let failure = board
         .failure(
             &board.human(),
-            "findings.import",
-            json!({ "tool": "linter", "findings": [finding("K1", "One"), finding("K1", "Two")] }),
+            "issue.import",
+            json!({ "source": "linter", "issues": [finding("K1", "One"), finding("K1", "Two")] }),
         )
         .await;
 
     assert_eq!(failure, json!({ "_tag": "DuplicateKey", "key": "K1" }));
     let listed = board
-        .ok(&board.human(), "issue.list", json!({ "tool": "linter" }))
+        .ok(&board.human(), "issue.list", json!({ "source": "linter" }))
         .await;
     assert_eq!(listed["items"], json!([]));
 }
@@ -554,14 +554,14 @@ async fn a_run_that_implies_more_blocks_than_the_bound_is_refused_and_changes_no
     let failure = board
         .failure(
             &board.human(),
-            "findings.import",
-            json!({ "tool": "linter", "findings": dense_run(2, 501) }),
+            "issue.import",
+            json!({ "source": "linter", "issues": dense_run(2, 501) }),
         )
         .await;
 
     assert_eq!(failure, json!({ "_tag": "TooManyBlocks", "limit": 1000 }));
     let listed = board
-        .ok(&board.human(), "issue.list", json!({ "tool": "linter" }))
+        .ok(&board.human(), "issue.list", json!({ "source": "linter" }))
         .await;
     assert_eq!(listed["items"], json!([]));
 }
@@ -626,8 +626,8 @@ mod in_process {
         assert!(matches!(created, Outcome::Value(_)), "{created:?}");
         let import = |findings| {
             session.invoke(
-                "findings.import",
-                json!({ "project": "DEM", "tool": "linter", "findings": findings }),
+                "issue.import",
+                json!({ "project": "DEM", "source": "linter", "issues": findings }),
                 &cancel,
             )
         };
@@ -675,10 +675,10 @@ mod in_process {
         let before = board_loads_on_the_writer_thread(&store).await;
 
         let imported = within(
-            "findings.import",
+            "issue.import",
             session.invoke(
-                "findings.import",
-                json!({ "project": "DEM", "tool": "linter", "findings": dense_run(10, 30) }),
+                "issue.import",
+                json!({ "project": "DEM", "source": "linter", "issues": dense_run(10, 30) }),
                 &cancel,
             ),
         )

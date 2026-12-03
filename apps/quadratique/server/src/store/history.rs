@@ -391,7 +391,7 @@ impl View<'_> {
                     field: "source".into(),
                     before: None,
                     after: Some(json::text(
-                        &json!({ "tool": cells.text(1), "key": cells.text(2) }),
+                        &json!({ "name": cells.text(1), "key": cells.text(2) }),
                     )),
                 });
             }

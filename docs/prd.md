@@ -147,7 +147,7 @@ Default workflow for a code project:
 | `issue.release` | no | Give a claim back |
 | `issue.link` | no | Add or remove a relation |
 | `issue.finish` | no | Finish with evidence (what was checked); named `issue.close` before 0.2 |
-| `findings.import` | no | Record a tool's run: each finding becomes an issue; a complete run finishes the issues whose finding is gone |
+| `issue.import` | no | Import the issues of another system (a linter, a checker, a scanner, an error tracker): each key becomes an issue; a complete import finishes the issues whose key is gone |
 | `issue.advance` | no | On the machine that runs the server: move to a later status every issue that landed up to a commit of the default branch and waits after the merge (for a deploy script) |
 | `history.query` | yes | Changes to an issue or the board, as of a time or commit, with authors |
 | `workspace.instructions` | yes | The command reference for agents, and who the caller is |
@@ -169,11 +169,12 @@ Default workflow for a code project:
   (`git rev-parse --git-common-dir`, `--abbrev-ref HEAD`).
 - Every command takes `--json`.
 
-## 10. Findings importer
+## 10. Issue import
 
-A tool that emits findings as JSON can feed Quadratique. The importer turns each finding into
-an issue with structured links (for example fact IDs or files), and closes it when the next run
-no longer reports it.
+Another system that emits issues as JSON, such as a checker and its findings, can feed
+Quadratique with `issue.import`. The import turns each of its issues into an issue with
+structured links (for example fact IDs or files), and closes it when the next complete import
+no longer holds it.
 
 | Finding | Issue | Closes when |
 |---|---|---|

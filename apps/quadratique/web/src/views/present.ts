@@ -172,7 +172,9 @@ const OPERATIONS: Readonly<Record<string, string>> = {
   "issue.close": "finished with evidence",
   "issue.link": "changed the relations of",
   "git.merged": "saw merged the work of",
-  "findings.import": "imported a tool's findings into",
+  "issue.import": "imported from another system",
+  // History written before the import was named issue.import names it findings.import.
+  "findings.import": "imported from another system",
   "project.create": "created the project",
   "project.update": "changed the project",
 };

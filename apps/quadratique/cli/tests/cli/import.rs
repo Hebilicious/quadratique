@@ -1,25 +1,20 @@
 use crate::support::{Home, Repository};
 
-const REVIEW_RUN: &str = include_str!("../../../server/tests/fixtures/findings/review.json");
+const REVIEW_RUN: &str = include_str!("../../../server/tests/fixtures/import/review.json");
 
 #[test]
-fn findings_import_reads_a_run_from_the_command_line_and_records_it_once() {
+fn issue_import_reads_the_issues_from_the_command_line_and_records_them_once() {
     let home = Home::new();
     let repository = Repository::new();
     home.quadratique(&repository.root)
-        .args(["project", "create", "--key", "FND", "--name", "Findings"])
+        .args(["project", "create", "--key", "IMP", "--name", "Imports"])
         .run()
         .ok();
 
     let imported = home
         .quadratique(&repository.root)
         .args([
-            "findings",
-            "import",
-            "--tool",
-            "linter",
-            "--findings",
-            REVIEW_RUN,
+            "issue", "import", "--source", "linter", "--issues", REVIEW_RUN,
         ])
         .run()
         .ok();
@@ -27,7 +22,7 @@ fn findings_import_reads_a_run_from_the_command_line_and_records_it_once() {
     assert_eq!(imported["created"]["count"], 5, "{imported}");
     let listed = home
         .quadratique(&repository.root)
-        .args(["issue", "list", "--tool", "linter", "--json"])
+        .args(["issue", "list", "--source", "linter", "--json"])
         .run()
         .ok();
     assert_eq!(
@@ -37,40 +32,45 @@ fn findings_import_reads_a_run_from_the_command_line_and_records_it_once() {
     );
 }
 
-/// A run as large as the one in QUA-100: 622 findings, about 600 KB, more than Linux lets one argument carry
+/// An import as large as the one in QUA-100: 622 issues, about 600 KB, more than Linux lets one argument carry
 /// (128 KiB), so only standard input can give it.
-fn large_run() -> String {
-    let findings: Vec<serde_json::Value> = (0..622)
+fn large_import() -> String {
+    let issues: Vec<serde_json::Value> = (0..622)
         .map(|index| {
             serde_json::json!({
                 "key": format!("S{index:04}"),
-                "title": format!("Finding {index} of a large run"),
-                "description": format!("Finding {index}. {}", "A sentence of the finding. ".repeat(36)),
+                "title": format!("Issue {index} of a large import"),
+                "description": format!("Issue {index}. {}", "A sentence of the issue. ".repeat(40)),
             })
         })
         .collect();
-    serde_json::to_string(&findings).expect("the findings are JSON")
+    serde_json::to_string(&issues).expect("the issues are JSON")
 }
 
 #[test]
-fn findings_import_reads_a_run_larger_than_one_argument_from_standard_input() {
+fn issue_import_reads_an_import_larger_than_one_argument_from_standard_input() {
     let home = Home::new();
     let repository = Repository::new();
     home.quadratique(&repository.root)
-        .args(["project", "create", "--key", "FND", "--name", "Findings"])
+        .args(["project", "create", "--key", "IMP", "--name", "Imports"])
         .run()
         .ok();
-    let run = large_run();
-    assert!(run.len() > 590_000, "the run is {} bytes", run.len());
+    let issues = large_import();
+    assert!(
+        issues.len() > 590_000,
+        "the import is {} bytes",
+        issues.len()
+    );
 
     let mut process = home
         .quadratique(&repository.root)
-        .args(["findings", "import", "--tool", "slice", "--findings", "-"])
+        .args(["issue", "import", "--source", "slice", "--issues", "-"])
         .spawn_interactive();
     let writing = {
         let mut stdin = process.stdin_handle();
         std::thread::spawn(move || {
-            std::io::Write::write_all(&mut stdin, run.as_bytes()).expect("the run is written");
+            std::io::Write::write_all(&mut stdin, issues.as_bytes())
+                .expect("the issues are written");
         })
     };
     let imported = process.finish().ok();

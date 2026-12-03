@@ -7,7 +7,7 @@ use super::workflow::Category;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Finding {
+pub struct ImportedIssue {
     pub key: String,
     pub title: String,
     pub description: String,

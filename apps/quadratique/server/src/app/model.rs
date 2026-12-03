@@ -229,14 +229,14 @@ pub(crate) struct LandedCommit {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Source {
-    pub(crate) tool: String,
+    pub(crate) name: String,
     pub(crate) key: String,
 }
 
 impl Source {
     pub(crate) fn of(record: store::SourceRecord) -> Source {
         Source {
-            tool: record.tool,
+            name: record.tool,
             key: record.key,
         }
     }

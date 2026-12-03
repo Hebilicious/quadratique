@@ -83,6 +83,6 @@ tasks:
         "dist/**/*",
         "/apps/quadratique/target/debug/quadratique",
         "/apps/quadratique/target/debug/quadratique.exe",
-        "/apps/quadratique/server/tests/fixtures/findings/site.json",
+        "/apps/quadratique/server/tests/fixtures/import/site.json",
       ]
     tags: ["candidate"]

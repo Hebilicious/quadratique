@@ -22,7 +22,7 @@ Work
 - `quadratique issue update --issue ABC-12 --revision <revision>` with `--notes` (added after the earlier notes), `--description` or `--acceptance` (replaced), `--status`, `--priority`. On `Stale`, `show` and write again.
 - `quadratique finish --issue ABC-12 --evidence \"...\"`: on a feature branch the issue moves to review and stays yours until the merge. Repeat `--issue` to finish several, all or none. It answers `items`, one summary per issue; a refusal is `NotFinished`, with the original under `failure`. `quadratique issue finish` takes one issue and answers it whole. Commits end with `Refs: ABC-12`; Quadratique then sees the merge, even a squash, and moves the issue on.
 - `quadratique release --issue ABC-12 --reason \"...\"` gives a claim back.
-- An issue with a `source` is a finding of a tool: the tool's next complete run finishes it when the finding is gone, and reopens it when the finding comes back.
+- An issue with a `source` was imported from another system (`quadratique issue import`): the source's next complete import finishes it when it is gone, and reopens it when it comes back.
 
 Keep tasks in Quadratique only: never in files of the repository.";
 

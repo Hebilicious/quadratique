@@ -180,7 +180,7 @@ async fn a_store_made_before_findings_opens_with_issues_that_have_no_source_and_
 
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
-        .write(Call::new(author, "findings.import"), |tx| {
+        .write(Call::new(author, "issue.import"), |tx| {
             tx.set_source("DEM-1", "linter", "L204 f:49f3eaf2628a1f35", false)
         })
         .await

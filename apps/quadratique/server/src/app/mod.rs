@@ -6,9 +6,9 @@ mod catalog;
 mod changed;
 mod command_line;
 mod cursor;
-mod findings;
 mod history;
 mod human_word;
+mod import;
 mod instructions;
 mod issues;
 pub(crate) mod landings;
@@ -183,7 +183,7 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(lifecycle::finish_one())
         .capability(lifecycle::finish_several())
         .capability(links::link())
-        .capability(findings::import())
+        .capability(import::import())
         .capability(advance::advance())
         .capability(history::query())
         .capability(tokens::create())

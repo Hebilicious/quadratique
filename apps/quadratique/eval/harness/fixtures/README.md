@@ -1,7 +1,7 @@
 # Findings fixtures
 
-Each file is the `findings` input of one `findings.import` call: a JSON array of findings, as
-`quadratique findings import --tool linter --findings "$(cat findings-1.json)"` reads it.
+Each file is the `issues` input of one `issue.import` call: a JSON array of findings, as
+`quadratique issue import --source linter --issues - < findings-1.json` reads it.
 
 - `findings-1.json` is a complete run of a linter with two findings: `L204 f:49f3eaf2628a1f35`
   and `L420 f:a420556f407006e2`.

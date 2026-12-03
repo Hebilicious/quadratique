@@ -232,14 +232,11 @@ test("an issue stacked on another names it both ways, and its page shows why whi
 });
 
 const SITE_RUN = readFileSync(
-  new URL("../../server/tests/fixtures/findings/site.json", import.meta.url),
+  new URL("../../server/tests/fixtures/import/site.json", import.meta.url),
   "utf8",
 );
 
-test("an issue from a checker's finding shows its source and its links", async ({
-  page,
-  workspace,
-}) => {
+test("an imported issue shows its source and its links", async ({ page, workspace }) => {
   const { repository } = workspace;
   const issue = page.getByRole("article");
 
@@ -257,16 +254,16 @@ test("an issue from a checker's finding shows its source and its links", async (
     workspace.quadratique(
       "human",
       repository,
-      "findings",
+      "issue",
       "import",
-      "--tool",
+      "--source",
       "linter",
-      "--findings",
+      "--issues",
       SITE_RUN,
     );
   });
 
-  await test.step("the issue of the first finding names the checker, the finding's key, its fact and its files", async () => {
+  await test.step("the first imported issue names its source, its key, its fact and its files", async () => {
     await page.goto(workspace.url("/issues/SITE-1"));
     const source = issue.getByRole("region", { name: "Source" });
     await expect(source).toContainText("linter");
