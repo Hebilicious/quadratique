@@ -230,11 +230,7 @@ fn status_reports_the_settings_the_server_was_started_with() {
     );
     assert_eq!(
         (&answer["ui"], &answer["origin"], &answer["web"]),
-        (
-            &json!(port),
-            &json!(ORIGIN),
-            &json!(format!("http://127.0.0.1:{port}/"))
-        ),
+        (&json!(port), &json!(ORIGIN), &json!(format!("{ORIGIN}/"))),
         "{answer}"
     );
     assert_eq!(answer["log"], json!(folder.join("server.log")), "{answer}");

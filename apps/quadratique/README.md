@@ -164,7 +164,8 @@ server").
 
 The port stays the one you gave, at every start, so the proxy's target never moves. The web app also
 answers at `http://127.0.0.1:4000/`. `quadratique server status` gives the port as `ui`, the origin
-as `origin`, and the numeric address as `web`.
+as `origin`, and the address to open as `web`: the origin, as `quadratique server pair` gives it.
+Without `--origin`, `web` is the numeric address.
 
 ## Before you start
 

@@ -4872,7 +4872,7 @@ export const serverStart = {
 
 export const serverStatus = {
   id: "server.status",
-  "description": "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address of its web app (`web`) and its log. Starts no server.",
+  "description": "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address to open its web app at (`web`: the proxy origin when it has one, else `http://127.0.0.1:<ui>/`) and its log. Starts no server.",
   "readOnly": true,
   "audience": ["cli"],
   output: ServerStatusOutput,
