@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use quadratique_server::home::{self, Prepared};
 use quadratique_server::server::{self, Paths, ProxyOrigin, ServerError, Ui};
 use tempfile::TempDir;
+#[cfg(target_os = "linux")]
 use tokio::net::TcpSocket;
 
 use crate::support::{private_home, within};
@@ -59,11 +60,13 @@ impl Home {
 /// A port that the system never gives to a socket asking for any port while this guard lives, but that a server asked
 /// for it by number can still bind and listen on: the guard is bound with `SO_REUSEADDR` and does not listen, and Linux
 /// shares a port between such sockets, while its automatic choice skips a port in use (`ip_autobind_reuse` is off).
+#[cfg(target_os = "linux")]
 struct HeldPort {
     port: u16,
     _socket: TcpSocket,
 }
 
+#[cfg(target_os = "linux")]
 fn held_port() -> HeldPort {
     let socket = TcpSocket::new_v4().expect("a socket");
     socket.set_reuseaddr(true).expect("SO_REUSEADDR");
