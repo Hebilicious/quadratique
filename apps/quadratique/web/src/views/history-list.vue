@@ -44,7 +44,9 @@ const more = computed((): boolean => snapshot.value.context.historyCursor !== un
       <li v-for="change in changes" :key="`${change.commit}-${change.issue ?? ''}`" class="change">
         <p class="change-head">
           <span class="change-author">{{ change.author.name }}</span>
-          <span class="change-operation" :title="change.operation">{{ operationText(change.operation) }}</span>
+          <span class="change-operation" :title="change.operation">{{
+            operationText(change.operation)
+          }}</span>
           <span v-if="change.branch !== undefined" class="muted">on <code>{{ change.branch }}</code></span>
           <span class="muted change-when" :title="when(change.at)">{{ ago(change.at) }}</span>
         </p>

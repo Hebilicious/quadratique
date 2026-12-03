@@ -176,7 +176,8 @@ function cancel(event: KeyboardEvent): void {
           :disabled="removeState === 'pending'"
           @click="remove"
         >Delete</button>
-        <button :id="`keep-${view.id}`" class="ghost-button" type="button" @click="close">Keep it</button>
+        <button :id="`keep-${view.id}`" class="ghost-button" type="button" @click="close"
+        >Keep it</button>
       </div>
     </div>
   </div>

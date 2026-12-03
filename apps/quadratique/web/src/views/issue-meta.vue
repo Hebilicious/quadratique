@@ -14,7 +14,9 @@ defineProps<{ readonly issue: IssueSummary }>();
     <span
       v-if="issue.claim !== undefined"
       class="claim"
-      :title="`${issue.claim.holder.name} holds it on ${issue.claim.branch} in ${issue.claim.worktree}`"
+      :title="
+        `${issue.claim.holder.name} holds it on ${issue.claim.branch} in ${issue.claim.worktree}`
+      "
     >
       <span class="claim-holder">{{ issue.claim.holder.name }}</span>
       <span class="claim-branch">{{ issue.claim.branch }}</span>

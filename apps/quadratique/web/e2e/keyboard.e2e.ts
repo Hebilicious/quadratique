@@ -46,13 +46,20 @@ test("the human triages with the keyboard alone: create, move, peek, set the pri
     await expect(row(page, "Todo", "DEM-2")).toBeVisible();
   });
 
-  await test.step("C opens the form; a title alone does not create the issue; with the acceptance criteria, Ctrl+Enter creates it under the cursor", async () => {
+  await test.step("C opens the form; a title alone does not create the issue; Escape in a select closes only its list; with the acceptance criteria, Ctrl+Enter creates it under the cursor", async () => {
     await page.keyboard.press("c");
     const dialog = page.getByRole("dialog", { name: "New issue" });
     await expect(dialog).toBeVisible();
     await page.keyboard.type("Triage from the keyboard");
     await page.keyboard.press("Enter");
     await expect(dialog.getByRole("button", { name: "Create issue" })).toBeDisabled();
+    const priority = dialog.getByRole("combobox", { name: "Priority" });
+    await priority.click();
+    await expect(page.getByRole("listbox", { name: "Priority" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("listbox", { name: "Priority" })).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expect(priority).toBeFocused();
     await dialog
       .getByRole("textbox", { name: "Acceptance criteria" })
       .fill("The issue is on the board.");
@@ -65,7 +72,10 @@ test("the human triages with the keyboard alone: create, move, peek, set the pri
   await test.step("Space peeks at the issue beside the list", async () => {
     await page.keyboard.press("Space");
     await expect(peek).toContainText("Triage from the keyboard");
-    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveValue("0");
+    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveAttribute(
+      "data-value",
+      "0",
+    );
   });
 
   await test.step("P and the menu set the priority to High", async () => {
@@ -73,7 +83,10 @@ test("the human triages with the keyboard alone: create, move, peek, set the pri
     await expect(page.getByRole("dialog", { name: "Command menu" })).toBeVisible();
     await page.keyboard.type("high");
     await page.keyboard.press("Enter");
-    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveValue("2");
+    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveAttribute(
+      "data-value",
+      "2",
+    );
   });
 
   await test.step("S and the menu move it to In progress, and the list shows it in that group", async () => {
@@ -81,7 +94,10 @@ test("the human triages with the keyboard alone: create, move, peek, set the pri
     await page.keyboard.type("in progress");
     await page.keyboard.press("Enter");
     await expect(row(page, "In progress", "DEM-3")).toContainText("Triage from the keyboard");
-    await expect(peek.getByRole("combobox", { name: "Status" })).toHaveValue("in-progress");
+    await expect(peek.getByRole("combobox", { name: "Status" })).toHaveAttribute(
+      "data-value",
+      "in-progress",
+    );
   });
 
   await test.step("Mod K opens the command menu, which sets the priority to Urgent", async () => {
@@ -89,7 +105,10 @@ test("the human triages with the keyboard alone: create, move, peek, set the pri
     await expect(page.getByRole("dialog", { name: "Command menu" })).toBeVisible();
     await page.keyboard.type("priority urgent");
     await page.keyboard.press("Enter");
-    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveValue("1");
+    await expect(peek.getByRole("combobox", { name: "Priority" })).toHaveAttribute(
+      "data-value",
+      "1",
+    );
   });
 
   await test.step("a letter typed in a select of the peek fires no shortcut", async () => {

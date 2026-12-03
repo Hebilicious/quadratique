@@ -25,7 +25,8 @@ const { actor, phase } = edit;
     >{{ phase === "saving" ? "Releasing…" : `Release ${holder}'s claim` }}</button>
     <p v-if="phase === 'refused' || phase === 'stale'" class="field-error" role="alert">
       {{ failureText(edit.error.value) }}
-      <button class="link-button" type="button" @click="actor.send({ type: 'cancel' })">Dismiss</button>
+      <button class="link-button" type="button" @click="actor.send({ type: 'cancel' })"
+      >Dismiss</button>
     </p>
   </div>
 </template>

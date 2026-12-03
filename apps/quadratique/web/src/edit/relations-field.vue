@@ -5,6 +5,7 @@ import type { Issue, IssueSummary, RelationKind } from "../board/model.ts";
 import { paths } from "../route.ts";
 import { useWorkspace } from "../workspace.ts";
 import { failureText, RELATION_KINDS, relationKindLabel, relationLabel } from "../views/present.ts";
+import SelectField from "../views/select-field.vue";
 import type { IssueEditor, LinkChange } from "./issue-editor.ts";
 import { useEdit } from "./use-edit.ts";
 
@@ -40,20 +41,16 @@ const sorted = computed(() =>
   ),
 );
 
-function onKind(event: Event): void {
-  if (event.target instanceof HTMLSelectElement) {
-    const chosen = RELATION_KINDS.find(
-      (each) => each === (event.target as HTMLSelectElement).value,
-    );
-    if (chosen !== undefined) {
-      kind.value = chosen;
-    }
-  }
-}
+const kinds = RELATION_KINDS.map((each) => ({ value: each, label: relationKindLabel(each) }));
+const targets = computed(() => [
+  { value: "", label: "Choose an issue…" },
+  ...props.others.map((other) => ({ value: other.id, label: `${other.id} ${other.title}` })),
+]);
 
-function onTarget(event: Event): void {
-  if (event.target instanceof HTMLSelectElement) {
-    target.value = event.target.value;
+function onKind(value: string): void {
+  const chosen = RELATION_KINDS.find((each) => each === value);
+  if (chosen !== undefined) {
+    kind.value = chosen;
   }
 }
 
@@ -98,7 +95,9 @@ function follow(event: MouseEvent): void {
         class="relation"
       >
         <span class="muted">{{ relationLabel(relation) }}</span>
-        <a class="issue-link" :href="paths.issue(relation.issue)" @click="follow">{{ relation.issue }}</a>
+        <a class="issue-link" :href="paths.issue(relation.issue)" @click="follow">{{
+          relation.issue
+        }}</a>
         <span class="relation-title">{{ relation.title }}</span>
         <span
           class="status-icon"
@@ -118,18 +117,15 @@ function follow(event: MouseEvent): void {
     </ul>
     <p v-else class="field-empty">No relations.</p>
     <div class="relation-add">
-      <select class="choice-select" aria-label="Relation" :value="kind" @change="onKind">
-        <option v-for="each in RELATION_KINDS" :key="each" :value="each" :selected="each === kind">{{ relationKindLabel(each) }}</option>
-      </select>
-      <select class="choice-select" aria-label="Related issue" :value="target" @change="onTarget">
-        <option value="" :selected="target === ''">Choose an issue…</option>
-        <option
-          v-for="other in others"
-          :key="other.id"
-          :value="other.id"
-          :selected="other.id === target"
-        >{{ other.id }} {{ other.title }}</option>
-      </select>
+      <SelectField look="choice" label="Relation" :value="kind" :options="kinds" @change="onKind" />
+      <SelectField
+        look="choice"
+        label="Related issue"
+        searchable
+        :value="target"
+        :options="targets"
+        @change="target = $event"
+      />
       <button
         class="ghost-button"
         type="button"
@@ -139,7 +135,8 @@ function follow(event: MouseEvent): void {
     </div>
     <p v-if="phase === 'refused' || phase === 'stale'" class="field-error" role="alert">
       {{ failureText(edit.error.value) }}
-      <button class="link-button" type="button" @click="actor.send({ type: 'cancel' })">Dismiss</button>
+      <button class="link-button" type="button" @click="actor.send({ type: 'cancel' })"
+      >Dismiss</button>
     </p>
   </section>
 </template>

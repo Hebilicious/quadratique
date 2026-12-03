@@ -38,7 +38,9 @@ const status = useStatusName();
         :aria-label="status(issue)"
         :title="status(issue)"
       ></span>
-      <a class="issue-id" :href="pointer.href" tabindex="-1" @click="pointer.follow">{{ issue.id }}</a>
+      <a class="issue-id" :href="pointer.href" tabindex="-1" @click="pointer.follow">{{
+        issue.id
+      }}</a>
       <span
         class="priority"
         :data-priority="issue.priority"

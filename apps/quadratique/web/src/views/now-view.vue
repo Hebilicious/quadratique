@@ -59,7 +59,8 @@ function follow(event: MouseEvent): void {
 
 <template>
   <p v-if="state === 'failed'" class="empty">
-    The now view did not load. <button class="link-button" type="button" @click="emit('retry')">Retry</button>
+    The now view did not load. <button class="link-button" type="button" @click="emit('retry')"
+    >Retry</button>
   </p>
   <div v-else class="now" :aria-busy="state === 'loading'">
     <section class="now-section" aria-labelledby="now-waiting">
@@ -86,7 +87,11 @@ function follow(event: MouseEvent): void {
         </section>
         <section class="now-block" aria-label="Waiting for review or merge">
           <h3 class="now-subheading">Waiting for review or merge</h3>
-          <ul v-if="now.review.length > 0" class="now-list" aria-label="Waiting for review or merge">
+          <ul
+            v-if="now.review.length > 0"
+            class="now-list"
+            aria-label="Waiting for review or merge"
+          >
             <li v-for="issue in now.review" :key="issue.id" class="now-item">
               <span
                 class="priority"
@@ -120,17 +125,26 @@ function follow(event: MouseEvent): void {
         >
           <h3 class="agent-name">
             {{ holderLabel(agent) }}
-            <span v-for="part in actorDetails(agent.holder)" :key="part" class="claim-part">{{ part }}</span>
+            <span v-for="part in actorDetails(agent.holder)" :key="part" class="claim-part">{{
+              part
+            }}</span>
           </h3>
           <ul class="now-list" :aria-label="`${holderLabel(agent)} holds`">
             <li v-for="issue in agent.issues" :key="issue.id" class="now-item agent-item">
               <a class="issue-link" :href="paths.issue(issue.id)" @click="follow">{{ issue.id }}</a>
               <span class="now-title">{{ issue.title }}</span>
-              <span class="status-pill"><span class="status-icon" :data-category="issue.category" aria-hidden="true"></span>{{ statusName(issue) }}</span>
+              <span class="status-pill"><span
+                  class="status-icon"
+                  :data-category="issue.category"
+                  aria-hidden="true"
+                ></span>{{ statusName(issue) }}</span>
               <template v-if="issue.claim !== undefined">
                 <span class="claim-branch">{{ issue.claim.branch }}</span>
-                <span class="claim-worktree" :title="issue.claim.worktree">{{ worktreeName(issue.claim.worktree) }}</span>
-                <span class="muted" :title="when(issue.claim.since)">since {{ ago(issue.claim.since) }}</span>
+                <span class="claim-worktree" :title="issue.claim.worktree">{{
+                  worktreeName(issue.claim.worktree)
+                }}</span>
+                <span class="muted" :title="when(issue.claim.since)"
+                >since {{ ago(issue.claim.since) }}</span>
               </template>
             </li>
           </ul>

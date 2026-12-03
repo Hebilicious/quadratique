@@ -121,7 +121,8 @@ function onKey(event: KeyboardEvent): void {
         <button class="ghost-button" type="button" :disabled="phase === 'saving'" @click="cancel">
           Cancel
         </button>
-        <span class="field-hint"><kbd>Ctrl ↵</kbd> to add, <kbd>Esc</kbd> to cancel. A note cannot be changed or removed.</span>
+        <span class="field-hint"><kbd>Ctrl ↵</kbd> to add, <kbd>Esc</kbd
+          > to cancel. A note cannot be changed or removed.</span>
       </div>
     </template>
   </section>

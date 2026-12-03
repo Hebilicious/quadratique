@@ -49,7 +49,7 @@ async function start(): Promise<void> {
   document.getElementById(fieldId)?.focus();
 }
 
-function save(): void {
+function saveDraft(): void {
   if (!blank.value) {
     actor.send({ type: "save" });
   }
@@ -75,7 +75,7 @@ function onKey(event: KeyboardEvent): void {
     cancel();
   } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !props.multiline)) {
     event.preventDefault();
-    save();
+    saveDraft();
   }
 }
 </script>
@@ -127,14 +127,15 @@ function onKey(event: KeyboardEvent): void {
           class="primary-button"
           type="button"
           :disabled="phase === 'saving' || (phase === 'stale' && !edit.refreshed.value) || blank"
-          @click="save"
+          @click="saveDraft"
         >
           {{ phase === "saving" ? "Saving…" : phase === "stale" ? "Save again" : "Save" }}
         </button>
         <button class="ghost-button" type="button" :disabled="phase === 'saving'" @click="cancel">
           Cancel
         </button>
-        <span class="field-hint"><kbd>{{ multiline ? "Ctrl ↵" : "↵" }}</kbd> to save, <kbd>Esc</kbd> to cancel</span>
+        <span class="field-hint"><kbd>{{ multiline ? "Ctrl ↵" : "↵" }}</kbd> to save, <kbd>Esc</kbd
+          > to cancel</span>
       </div>
     </template>
     <p

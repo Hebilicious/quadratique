@@ -1,5 +1,15 @@
 <script setup lang="ts" vapor>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import {
+  JokiCommand,
+  JokiCommandEmpty,
+  JokiCommandInput,
+  JokiCommandItem,
+  JokiCommandList,
+  JokiCommandStatus,
+  JokiDialog,
+  JokiDialogContent,
+} from "joki-ui";
+import { computed, nextTick, ref, watch } from "vue";
 
 import { rolesOf } from "../board/issues.ts";
 import type { IssueSummary } from "../board/model.ts";
@@ -10,9 +20,9 @@ import { matching, menuItems, type MenuItem } from "../keys/menu.ts";
 import { switched } from "../route.ts";
 import { useSnapshot } from "../use-actor.ts";
 import { useWorkspace } from "../workspace.ts";
-import { useModal } from "./modal.ts";
 
 const props = defineProps<{
+  readonly open: boolean;
   readonly surface: Surface;
   readonly moment: Moment;
 }>();
@@ -20,8 +30,7 @@ const { board, keys, commands, router } = useWorkspace();
 const boardSnapshot = useSnapshot(board);
 const keysSnapshot = useSnapshot(keys);
 
-const query = ref(keys.getSnapshot().context.menuQuery);
-const active = ref(0);
+const query = ref("");
 
 const targets = computed(() => {
   const { issues, now } = boardSnapshot.value.context;
@@ -40,22 +49,33 @@ const items = computed(() =>
   }),
 );
 const shown = computed(() => matching(items.value, query.value));
-const activeItem = computed(() => shown.value[Math.min(active.value, shown.value.length - 1)]);
 
-watch(query, () => {
-  active.value = 0;
-});
-
-onMounted(() => {
-  const input = document.getElementById("command-input");
-  if (input instanceof HTMLInputElement) {
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }
-});
+/** Each opening starts from the query the shortcut chose, with the caret after it. */
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) {
+      return;
+    }
+    query.value = keys.getSnapshot().context.menuQuery;
+    void nextTick(() => {
+      const input = document.querySelector(".menu-input");
+      if (input instanceof HTMLInputElement) {
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    });
+  },
+  { immediate: true },
+);
 
 function close(): void {
   keys.send({ type: "close" });
+}
+
+function closed(open: boolean): void {
+  if (!open) {
+    close();
+  }
 }
 
 function choose(item: MenuItem): void {
@@ -100,82 +120,48 @@ function choose(item: MenuItem): void {
   }
 }
 
-function onInput(event: Event): void {
-  if (event.target instanceof HTMLInputElement) {
-    query.value = event.target.value;
-  }
-}
-
+/** Escape closes the menu at once, even with a query typed. */
 function onKey(event: KeyboardEvent): void {
-  const down = event.key === "ArrowDown" || (event.ctrlKey && event.key === "n");
-  const up = event.key === "ArrowUp" || (event.ctrlKey && event.key === "p");
-  if (down || up) {
+  if (event.key === "Escape" && !event.isComposing) {
     event.preventDefault();
-    const count = shown.value.length;
-    if (count > 0) {
-      active.value = (Math.min(active.value, count - 1) + (down ? 1 : count - 1)) % count;
-      document
-        .getElementById(`command-${String(active.value)}`)
-        ?.scrollIntoView({ block: "nearest" });
-    }
-  } else if (event.key === "Enter") {
-    event.preventDefault();
-    if (activeItem.value !== undefined) {
-      choose(activeItem.value);
-    }
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
     close();
   }
 }
-
-useModal("command-menu");
 </script>
 
 <template>
-  <div class="backdrop" @click.self="close">
-    <div
-      id="command-menu"
-      class="dialog menu"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command menu"
-    >
-      <input
-        id="command-input"
-        class="menu-input"
-        role="combobox"
-        aria-expanded="true"
-        aria-controls="command-list"
-        :aria-activedescendant="activeItem === undefined ? undefined : `command-${String(shown.indexOf(activeItem))}`"
-        aria-label="Type a command"
-        placeholder="Type a command or search…"
-        autocomplete="off"
-        :value="query"
-        @input="onInput"
-        @keydown="onKey"
-      />
-      <p v-if="targets.length > 0 && surface !== 'other'" class="menu-context">
-        On {{ targets.length === 1 ? targets[0]?.id : `${targets.length} selected issues` }}
-      </p>
-      <ul id="command-list" class="menu-list" role="listbox" aria-label="Commands">
-        <li
-          v-for="(item, index) in shown"
-          :id="`command-${String(index)}`"
-          :key="item.id"
-          class="menu-item"
-          role="option"
-          :aria-selected="item === activeItem"
-          @click="choose(item)"
-          @mousemove="active = index"
-        >
-          <span class="menu-group">{{ item.group }}</span>
-          <span class="menu-label">{{ item.label }}</span>
-          <kbd v-if="item.hint !== undefined">{{ keyLabel(item.hint) }}</kbd>
-        </li>
-        <li v-if="shown.length === 0" class="menu-empty">No command matches.</li>
-      </ul>
-    </div>
-  </div>
+  <JokiDialog :open="open" @update:open="closed">
+    <JokiDialogContent class="dialog menu" aria-label="Command menu">
+      <JokiCommand v-if="open" :items="shown" @select="choose">
+        <JokiCommandInput
+          v-model="query"
+          class="menu-input"
+          aria-label="Type a command"
+          placeholder="Type a command or search…"
+          autocomplete="off"
+          autofocus
+          @keydown="onKey"
+        />
+        <p v-if="targets.length > 0 && surface !== 'other'" class="menu-context">
+          On {{ targets.length === 1 ? targets[0]?.id : `${targets.length} selected issues` }}
+        </p>
+        <JokiCommandStatus class="visually-hidden" v-slot="{ count }">
+          {{ count === 1 ? "1 command" : `${count} commands` }}
+        </JokiCommandStatus>
+        <JokiCommandList class="menu-list" aria-label="Commands">
+          <JokiCommandItem
+            v-for="(item, index) in shown"
+            :key="item.id"
+            class="menu-item"
+            :index="index"
+          >
+            <span class="menu-group">{{ item.group }}</span>
+            <span class="menu-label">{{ item.label }}</span>
+            <kbd v-if="item.hint !== undefined">{{ keyLabel(item.hint) }}</kbd>
+          </JokiCommandItem>
+        </JokiCommandList>
+        <JokiCommandEmpty class="menu-empty">No command matches.</JokiCommandEmpty>
+      </JokiCommand>
+    </JokiDialogContent>
+  </JokiDialog>
 </template>

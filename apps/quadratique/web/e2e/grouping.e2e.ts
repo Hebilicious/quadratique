@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "./workspace.ts";
+import { choose, expect, test } from "./workspace.ts";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -91,7 +91,7 @@ test("the human groups the board by priority, moves a card to another priority b
   });
 
   await test.step("the Group by field groups the list by label, and the address follows", async () => {
-    await page.getByLabel("Group by").selectOption("label");
+    await choose(page.getByRole("combobox", { name: "Group by" }), "label");
     await expect(page).toHaveURL(/\/projects\/DEM\?group=label$/u);
   });
 
