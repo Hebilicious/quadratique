@@ -661,8 +661,11 @@ Here `issues.json` is a file that the other system writes; a pipe from it works 
 (`--issues '[...]'`), but Linux limits one argument to 128 KiB, so a large import gives
 "argument list too long" there.
 
-`--issues` takes a JSON array. Each issue has a `key`, a `title` and a `description`, and
-can have an `assignee`, a `priority`, `labels`, `links` and `decision`. The type `ImportedIssue` in
+`--issues` takes a JSON array. Each issue has a `key` and a `title`, and can have a
+`description`, an `assignee`, a `priority`, `labels`, `links` (references, such as files) and
+`relations`. A relation names another key of the same source, `{ "kind": "blocks", "key": "K2" }`,
+of kind `blocks`, `related` or `duplicate`; it is the relation that `issue link` makes, and the
+import adds and removes only the relations it made, never one made by hand. The type `ImportedIssue` in
 [`catalog/quadratique.pkl`](catalog/quadratique.pkl) describes every field, and
 [`server/tests/fixtures/import/review.json`](server/tests/fixtures/import/review.json) is an
 example. An import holds every issue of the source for the project, so it finishes the issues it

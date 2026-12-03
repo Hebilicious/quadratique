@@ -375,36 +375,26 @@ impl View<'_> {
         id: &str,
     ) -> Result<Vec<FieldChange>, StoreError> {
         let rows = match self.rows(
-            "SELECT diff_type, to_tool, to_key, from_decision, to_decision \
-             FROM dolt_diff_sources(?1, ?2) WHERE to_issue = ?3",
+            "SELECT to_name, to_key FROM dolt_diff_sources(?1, ?2) \
+             WHERE to_issue = ?3 AND diff_type = 'added'",
             &[parent.into(), hash.into(), id.into()],
         ) {
             Err(error) if error.is_missing_table("sources") => return Ok(Vec::new()),
             rows => rows?,
         };
-        let decision = |value: Option<i64>| value.map(|value| (value != 0).to_string());
-        let mut fields = Vec::new();
-        for row in &rows {
-            let cells = Cells(row);
-            if cells.text(0) == "added" {
-                fields.push(FieldChange {
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let cells = Cells(row);
+                FieldChange {
                     field: "source".into(),
                     before: None,
                     after: Some(json::text(
-                        &json!({ "name": cells.text(1), "key": cells.text(2) }),
+                        &json!({ "name": cells.text(0), "key": cells.text(1) }),
                     )),
-                });
-            }
-            let (before, after) = (decision(cells.opt_int(3)), decision(cells.opt_int(4)));
-            if before != after {
-                fields.push(FieldChange {
-                    field: "decision".into(),
-                    before,
-                    after,
-                });
-            }
-        }
-        Ok(fields)
+                }
+            })
+            .collect())
     }
 
     fn links_change(
@@ -414,10 +404,10 @@ impl View<'_> {
         id: &str,
     ) -> Result<Option<FieldChange>, StoreError> {
         let changed = match self.row(
-            "SELECT 1 FROM dolt_diff_finding_links(?1, ?2) WHERE to_issue = ?3 OR from_issue = ?3",
+            "SELECT 1 FROM dolt_diff_imported_links(?1, ?2) WHERE to_issue = ?3 OR from_issue = ?3",
             &[parent.into(), hash.into(), id.into()],
         ) {
-            Err(error) if error.is_missing_table("finding_links") => return Ok(None),
+            Err(error) if error.is_missing_table("imported_links") => return Ok(None),
             row => row?.is_some(),
         };
         if !changed {
@@ -426,12 +416,12 @@ impl View<'_> {
         let links_at = |commit: &str| -> Result<Option<String>, StoreError> {
             let rows = match self.rows(
                 &format!(
-                    "SELECT kind, id FROM dolt_at_finding_links('{commit}') \
+                    "SELECT kind, id FROM dolt_at_imported_links('{commit}') \
                      WHERE issue = ? ORDER BY kind, id"
                 ),
                 &[id.into()],
             ) {
-                Err(error) if error.is_missing_table("finding_links") => Vec::new(),
+                Err(error) if error.is_missing_table("imported_links") => Vec::new(),
                 rows => rows?,
             };
             let links: Vec<serde_json::Value> = rows

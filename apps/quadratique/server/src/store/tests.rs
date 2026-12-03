@@ -99,7 +99,8 @@ async fn a_read_never_sees_a_commit_that_its_history_does_not_list_yet() {
 async fn a_store_made_before_notes_were_a_list_keeps_its_notes_text_as_the_first_note() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open(&path).expect("the store opens");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
     create(&store, "DEM").await.expect("the project");
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
@@ -119,13 +120,7 @@ async fn a_store_made_before_notes_were_a_list_keeps_its_notes_text_as_the_first
         })
         .await
         .expect("an issue as a store before the change wrote it");
-    let before = store
-        .read(AsOf::Now, |view| view.history(&Subject::Board, None, 1))
-        .await
-        .expect("the history")
-        .items[0]
-        .commit
-        .clone();
+    let before = newest_commit(&store).await;
     drop(store);
 
     let store = Store::open(&path).expect("the store made before the change opens");
@@ -160,7 +155,7 @@ async fn a_store_made_before_findings_opens_with_issues_that_have_no_source_and_
                 ..NewIssue::default()
             })?;
             tx.connection.execute_batch(
-                "DROP TABLE sources; DROP TABLE finding_links; DROP TABLE finding_blocks; \
+                "DROP TABLE sources; DROP TABLE imported_links; DROP TABLE imported_relations; \
                  PRAGMA user_version = 0",
             )?;
             Ok::<_, StoreError>(())
@@ -181,7 +176,7 @@ async fn a_store_made_before_findings_opens_with_issues_that_have_no_source_and_
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
         .write(Call::new(author, "issue.import"), |tx| {
-            tx.set_source("DEM-1", "linter", "L204 f:49f3eaf2628a1f35", false)
+            tx.set_source("DEM-1", "linter", "L204 f:49f3eaf2628a1f35")
         })
         .await
         .expect("the old issue takes a source");
@@ -269,7 +264,8 @@ async fn a_store_made_before_schema_versions_is_adopted_and_migrated_to_the_curr
  {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open(&path).expect("the store opens");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
     create(&store, "DEM").await.expect("the project");
     issue(&store, "First").await;
     issue(&store, "Second").await;
@@ -379,11 +375,8 @@ async fn a_store_newer_than_the_binary_is_refused_and_left_as_it_was() {
     assert!(
         matches!(
             &refused,
-            Some(StoreError::NewerStore {
-                found: 4,
-                known: 3,
-                ..
-            })
+            Some(StoreError::NewerStore { found, known, .. })
+                if *found == super::SCHEMA_VERSION + 1 && *known == super::SCHEMA_VERSION
         ),
         "{refused:?}"
     );
@@ -475,7 +468,8 @@ fn commit_outside_the_store(path: &std::path::Path, sql: &str, operation: &str, 
 async fn a_commit_an_older_binary_left_unindexed_reaches_the_history_when_the_store_migrates() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open(&path).expect("the store opens");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
     create(&store, "DEM").await.expect("the project");
     drop(store);
     commit_outside_the_store(
@@ -505,7 +499,8 @@ async fn a_commit_an_older_binary_left_unindexed_reaches_the_history_when_the_st
 async fn a_migration_commit_comes_after_its_parent_even_when_the_clock_is_behind() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open(&path).expect("the store opens");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
     create(&store, "DEM").await.expect("the project");
     drop(store);
     let future = "2999-01-01T00:00:00.000Z";
@@ -702,10 +697,6 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
         })
         .await
         .expect("a note and a claim");
-    let history_before = store
-        .read(AsOf::Now, |view| view.history(&Subject::Board, None, 50))
-        .await
-        .expect("the history before");
     let commits_before = commits_and_changes(&store).await;
     assert_eq!(version_and_head(&store).await.0, SAVED_VIEWS as i64 - 1);
     drop(store);
@@ -726,13 +717,12 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
         )]
     );
     assert_eq!(version_and_head(&store).await.0, SAVED_VIEWS as i64);
-    let (views, notes, claim, history) = store
+    let (views, notes, claim) = store
         .read(AsOf::Now, |view| {
             Ok::<_, StoreError>((
                 view.saved_views()?,
                 view.notes("DEM-1", 10)?,
                 view.issue("DEM-2")?.expect("the claimed issue").claim,
-                view.history(&Subject::Board, None, 50)?,
             ))
         })
         .await
@@ -751,8 +741,13 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
         (claim.branch.as_str(), claim.worktree.as_str()),
         ("fix", "/code/fix")
     );
-    assert_eq!(history.items, history_before.items);
 
+    drop(store);
+    let store = Store::open(&path).expect("the store migrates to the current schema");
+    let history_before = store
+        .read(AsOf::Now, |view| view.history(&Subject::Board, None, 50))
+        .await
+        .expect("the history before the saved view");
     let written = store
         .write(Call::new(author, "view.save"), |tx| {
             let id = tx.new_saved_view_id()?;
@@ -830,7 +825,8 @@ async fn a_store_with_saved_views_loses_the_table_of_browser_imports_in_one_stor
     let commits_before = commits_and_changes(&store).await;
     drop(store);
 
-    let store = Store::open(&path).expect("the store migrates");
+    let store =
+        Store::open_with(&path, first_migrations(SAVED_VIEWS + 1)).expect("the store migrates");
 
     let commits_after = commits_and_changes(&store).await;
     assert_eq!(
@@ -846,7 +842,7 @@ async fn a_store_with_saved_views_loses_the_table_of_browser_imports_in_one_stor
             SAVED_VIEWS + 1
         )]
     );
-    assert_eq!(version_and_head(&store).await.0, super::SCHEMA_VERSION);
+    assert_eq!(version_and_head(&store).await.0, SAVED_VIEWS as i64 + 1);
     let (views, imports) = store
         .read(AsOf::Now, |view| {
             Ok::<_, StoreError>((
@@ -951,14 +947,17 @@ async fn title_as_of(store: &Store, commit: &str) -> String {
         .expect("the read as of the commit")
 }
 
+/// The hash of the newest commit, read without the history, which needs the current schema.
 async fn newest_commit(store: &Store) -> String {
     store
-        .read(AsOf::Now, |view| view.history(&Subject::Board, None, 1))
+        .read(AsOf::Now, |view| {
+            let head = view
+                .row("SELECT commit_hash FROM dolt_log LIMIT 1", &[])?
+                .expect("a commit");
+            Ok::<_, StoreError>(super::engine::Cells(&head).text(0))
+        })
         .await
-        .expect("the history")
-        .items[0]
-        .commit
-        .clone()
+        .expect("the newest commit")
 }
 
 fn removed(collected: &str) -> u64 {
@@ -1089,4 +1088,83 @@ async fn a_read_that_runs_during_a_collection_answers_from_its_snapshot_and_the_
         .await
         .expect("a read after the collection");
     assert_eq!(now, "Title 0");
+}
+
+/// The schema version before the imported-issues migration.
+const BEFORE_IMPORTED_ISSUES: usize = 3;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_imported_issues_migration_renames_the_import_tables_and_keeps_every_history_readable()
+{
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let store = Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES))
+        .expect("a store of the previous schema");
+    create(&store, "DEM").await.expect("the project");
+    issue(&store, "Imported").await;
+    issue(&store, "Blocked").await;
+    issue(&store, "By hand").await;
+    raw(
+        &store,
+        "INSERT INTO sources (issue, project, tool, key, decision) VALUES ('DEM-1', 'DEM', 'linter', 'K1', 1); \
+         INSERT INTO finding_links (issue, kind, id) VALUES ('DEM-1', 'fact', 'a.b'); \
+         INSERT INTO relations (source, kind, target) VALUES ('DEM-1', 'blocks', 'DEM-2'); \
+         INSERT INTO finding_blocks (source, target) VALUES ('DEM-1', 'DEM-2')",
+    )
+    .await;
+    drop(store);
+
+    let store = Store::open(&path).expect("the store migrates");
+
+    let (version, _, _) = version_and_head(&store).await;
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let source = store
+        .read(AsOf::Now, |view| view.source("DEM-1"))
+        .await
+        .expect("the source")
+        .expect("DEM-1 keeps its source");
+    assert_eq!(
+        (source.name.as_str(), source.key.as_str()),
+        ("linter", "K1")
+    );
+    let kept = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>((
+                view.imported_links("DEM-1")?,
+                view.imported_relations("DEM", "linter")?,
+            ))
+        })
+        .await
+        .expect("the links and relations");
+    assert_eq!(kept.0.len(), 1, "{kept:?}");
+    assert_eq!(
+        kept.1,
+        vec![("DEM-1".to_owned(), "blocks".to_owned(), "DEM-2".to_owned())]
+    );
+    for subject in [Subject::Board, Subject::Issue("DEM-3".into())] {
+        store
+            .read(AsOf::Now, move |view| view.history(&subject, None, 50))
+            .await
+            .expect("the history reads across the migration");
+    }
+    let imported = store
+        .read(AsOf::Now, |view| {
+            view.history(&Subject::Issue("DEM-1".into()), None, 50)
+        })
+        .await
+        .expect("the history of the imported issue");
+    // A commit before the migration still shows that the issue took a source, with its key; the
+    // name was in a column of another name then, so that commit shows it empty.
+    let source_added: Vec<Option<String>> = imported
+        .items
+        .iter()
+        .flat_map(|change| change.fields.iter())
+        .filter(|field| field.field == "source")
+        .map(|field| field.after.clone())
+        .collect();
+    assert_eq!(
+        source_added,
+        [Some(r#"{"key":"K1","name":""}"#.to_owned())],
+        "{imported:?}"
+    );
 }

@@ -10,10 +10,10 @@ use super::model::IssueIds;
 use super::{Context, Refused, finish, model, retyped};
 use crate::catalog;
 use crate::domain::{
-    Category, Failure, ImportedIssue, MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE, RelationChange,
-    Sourced, Step, Workflow, create_status, decision_blocks, may_reach, step,
+    Category, Failure, ImportedIssue, MAX_RELATIONS_ADDED_IN_ONE_IMPORT, RelationChange, Step,
+    Workflow, create_status, may_reach, step,
 };
-use crate::store::{FindingLink, IssueFields, NewIssue, SourceRecord, Tx};
+use crate::store::{ImportedLink, IssueFields, NewIssue, SourceRecord, Tx};
 
 const OPERATION: &str = "issue.import";
 
@@ -149,7 +149,7 @@ impl Import {
             }
         }
         self.finish_gone(tx, gone, &mut outcomes)?;
-        self.keep_decision_blocks(tx)?;
+        self.keep_relations(tx, issues, &mut outcomes)?;
         Ok(outcomes)
     }
 
@@ -172,14 +172,14 @@ impl Import {
                 .as_ref()
                 .map(model::assignee_text)
                 .transpose()?,
-            description: Some(imported.description.clone()),
+            description: imported.description.clone(),
             created_by: self.author.clone(),
             ..NewIssue::default()
         })?;
         let id = created.id().to_owned();
-        tx.set_source(&id, &self.source, &imported.key, imported.decision)?;
+        tx.set_source(&id, &self.source, &imported.key)?;
         if let Some(links) = &imported.links {
-            tx.set_finding_links(&id, &stored_links(links))?;
+            tx.set_imported_links(&id, &stored_links(links))?;
         }
         Ok(id)
     }
@@ -189,7 +189,7 @@ impl Import {
             id,
             &IssueFields {
                 title: Some(imported.title.clone()),
-                description: Some(Some(imported.description.clone())),
+                description: imported.description.clone().map(Some),
                 priority: imported.priority,
                 assignee: imported
                     .assignee
@@ -203,9 +203,8 @@ impl Import {
             changed |= tx.set_labels(id, labels)?;
         }
         if let Some(links) = &imported.links {
-            changed |= tx.set_finding_links(id, &stored_links(links))?;
+            changed |= tx.set_imported_links(id, &stored_links(links))?;
         }
-        changed |= tx.set_source(id, &self.source, &imported.key, imported.decision)?;
         Ok(changed)
     }
 
@@ -271,59 +270,88 @@ impl Import {
         release_held_on(tx, id)
     }
 
-    fn keep_decision_blocks(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-        let mut issues = Vec::new();
-        for source in tx.sources(&self.project, &self.source)? {
-            issues.push(Sourced {
-                open: !category(&source)?.is_resolved(),
-                links: tx
-                    .finding_links(&source.issue)?
-                    .into_iter()
-                    .map(|link| crate::domain::Link {
-                        kind: link.kind,
-                        id: link.id,
-                    })
-                    .collect(),
-                decision: source.decision,
-                id: source.issue,
-            });
-        }
-        let implied = decision_blocks(&issues).map_err(|_| {
-            Refused::Failure(
-                json!({ "_tag": "TooManyBlocks", "limit": MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE }),
-            )
-        })?;
-        let made: BTreeSet<(String, String)> = tx
-            .finding_blocks(&self.project, &self.source)?
+    /// Makes the relations that imports made from each issue of this import that states its
+    /// `relations` (and is not canceled) the ones it states now: removes the others, adds the new
+    /// ones, and never touches a relation made by hand. Refuses the whole import when a relation
+    /// names the issue itself or a key the source does not have, when it adds more than the limit,
+    /// and when a new `blocks` would make issues wait on each other.
+    fn keep_relations(
+        &self,
+        tx: &mut Tx<'_>,
+        issues: &[ImportedIssue],
+        outcomes: &mut Outcomes,
+    ) -> Result<(), Refused> {
+        let by_key: BTreeMap<String, SourceRecord> = tx
+            .sources(&self.project, &self.source)?
             .into_iter()
+            .map(|source| (source.key.clone(), source))
             .collect();
-        for (decision, blocked) in made.difference(&implied) {
-            tx.remove_relation(decision, "blocks", blocked)?;
+        let mut stating = BTreeSet::new();
+        let mut wanted = BTreeSet::new();
+        for imported in issues {
+            let Some(relations) = &imported.relations else {
+                continue;
+            };
+            let Some(issue) = by_key.get(&imported.key) else {
+                continue;
+            };
+            if category(issue)? == Category::Canceled {
+                continue;
+            }
+            stating.insert(issue.issue.clone());
+            for relation in relations {
+                if relation.key == imported.key {
+                    return Err(Refused::Failure(
+                        json!({ "_tag": "SelfLink", "key": relation.key }),
+                    ));
+                }
+                let Some(target) = by_key.get(&relation.key) else {
+                    return Err(Refused::Failure(
+                        json!({ "_tag": "UnknownKey", "key": relation.key }),
+                    ));
+                };
+                wanted.insert((
+                    issue.issue.clone(),
+                    relation.kind.clone(),
+                    target.issue.clone(),
+                ));
+            }
         }
-        let added: Vec<&(String, String)> = implied.difference(&made).collect();
-        if added.is_empty() {
-            return Ok(());
+        let made: BTreeSet<(String, String, String)> = tx
+            .imported_relations(&self.project, &self.source)?
+            .into_iter()
+            .filter(|(source, _, _)| stating.contains(source))
+            .collect();
+        let mut changed = BTreeSet::new();
+        for (source, kind, target) in made.difference(&wanted) {
+            tx.remove_relation(source, kind, target)?;
+            changed.insert(source.clone());
         }
-        let mut board = Board::load(tx)?;
-        let changes: Vec<RelationChange> = added
+        let added: Vec<&(String, String, String)> = wanted.difference(&made).collect();
+        if added.len() > MAX_RELATIONS_ADDED_IN_ONE_IMPORT {
+            return Err(Refused::Failure(
+                json!({ "_tag": "TooManyRelations", "limit": MAX_RELATIONS_ADDED_IN_ONE_IMPORT }),
+            ));
+        }
+        let waits: Vec<RelationChange> = added
             .iter()
-            .map(|(decision, blocked)| RelationChange::Blocks {
-                blocker: decision.clone(),
-                blocked: blocked.clone(),
-            })
+            .filter_map(|(source, kind, target)| RelationChange::link(source, kind, target))
             .collect();
-        if board.check_all(&changes).is_ok() {
-            for (decision, blocked) in added {
-                tx.add_finding_block(decision, blocked)?;
-            }
-            return Ok(());
+        if !waits.is_empty() {
+            Board::load(tx)?.check_all(&waits)?;
         }
-        for ((decision, blocked), change) in added.into_iter().zip(changes) {
-            if board.check(&change).is_ok() {
-                tx.add_finding_block(decision, blocked)?;
-                board.apply(change);
+        for (source, kind, target) in added {
+            if tx.add_imported_relation(source, kind, target)? {
+                changed.insert(source.clone());
             }
         }
+        outcomes.left.retain(|id| {
+            let now_updated = changed.contains(id);
+            if now_updated {
+                outcomes.updated.push(id.clone());
+            }
+            !now_updated
+        });
         Ok(())
     }
 }
@@ -359,10 +387,10 @@ fn category(source: &SourceRecord) -> Result<Category, Refused> {
         })
 }
 
-fn stored_links(links: &[crate::domain::Link]) -> Vec<FindingLink> {
+fn stored_links(links: &[crate::domain::Link]) -> Vec<ImportedLink> {
     links
         .iter()
-        .map(|link| FindingLink {
+        .map(|link| ImportedLink {
             kind: link.kind.clone(),
             id: link.id.clone(),
         })

@@ -21,10 +21,6 @@ fn fact(id: &str) -> Value {
     json!({ "kind": "fact", "id": id })
 }
 
-fn file(path: &str) -> Value {
-    json!({ "kind": "file", "id": path })
-}
-
 async fn import(board: &Running, findings: Vec<Value>) -> Value {
     board
         .ok(
@@ -268,7 +264,7 @@ async fn the_same_run_imported_twice_writes_no_second_commit() {
     let run = vec![
         with(
             finding("D1", "Decide"),
-            json!({ "decision": true, "links": [fact("a")], "labels": ["law"] }),
+            json!({ "relations": [relation("blocks", "K1")], "links": [fact("a")], "labels": ["law"] }),
         ),
         with(finding("K1", "Work"), json!({ "links": [fact("a")] })),
     ];
@@ -284,107 +280,141 @@ async fn the_same_run_imported_twice_writes_no_second_commit() {
     }
 }
 
+fn relation(kind: &str, key: &str) -> Value {
+    json!({ "kind": kind, "key": key })
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_decision_blocks_the_issues_that_share_a_fact_until_it_no_longer_does_and_a_shared_file_never_blocks()
- {
+async fn an_issue_blocks_the_keys_it_names_until_an_import_names_them_no_longer() {
     let board = start().await;
     board.project("DEM").await;
-    let decision = with(
+    let blocking = with(
         finding("D1", "Decide the age"),
-        json!({ "decision": true, "assignee": { "kind": "human" }, "links": [fact("cosmos.universe.age"), file("cosmos/universe.md")] }),
+        json!({ "assignee": { "kind": "human" }, "relations": [relation("blocks", "K1")] }),
     );
-    let sharing = with(
-        finding("K1", "Reword the age"),
-        json!({ "links": [fact("cosmos.universe.age")] }),
-    );
-    let same_file = with(
-        finding("K2", "Reword the season"),
-        json!({ "links": [fact("seasons.dawn"), file("cosmos/universe.md")] }),
-    );
+    let blocked = finding("K1", "Reword the age");
+    let beside = finding("K2", "Reword the season");
     import(
         &board,
-        vec![decision.clone(), sharing.clone(), same_file.clone()],
+        vec![blocking.clone(), blocked.clone(), beside.clone()],
     )
     .await;
-    let decision_id = issue_of(&board, "D1").await["id"].clone();
+    let blocker = issue_of(&board, "D1").await["id"].clone();
     let worker = board.agent("worker");
 
-    let blocked = issue_of(&board, "K1").await;
-    assert_eq!(blocked["blockedBy"], json!([decision_id]), "{blocked}");
-    let beside = issue_of(&board, "K2").await;
+    assert_eq!(issue_of(&board, "K1").await["blockedBy"], json!([blocker]));
+    assert_eq!(issue_of(&board, "K2").await["ready"], true);
+
+    let silent = finding("D1", "Decide the age");
+    import(&board, vec![silent, blocked.clone(), beside.clone()]).await;
     assert_eq!(
-        beside["ready"], true,
-        "a shared file does not block: {beside}"
+        issue_of(&board, "K1").await["blockedBy"],
+        json!([blocker]),
+        "an issue that leaves out relations keeps them"
     );
 
-    let unlinked = with(
-        finding("K1", "Reword the age"),
-        json!({ "links": [fact("cosmos.universe.length")] }),
-    );
-    import(&board, vec![decision.clone(), unlinked, same_file.clone()]).await;
+    let none = with(finding("D1", "Decide the age"), json!({ "relations": [] }));
+    import(&board, vec![none, blocked.clone(), beside.clone()]).await;
     let freed = issue_of(&board, "K1").await;
     assert_eq!(freed["blockedBy"], json!([]), "{freed}");
     assert_eq!(freed["relations"], json!([]), "{freed}");
 
-    import(&board, vec![decision, sharing.clone(), same_file.clone()]).await;
-    assert_eq!(
-        issue_of(&board, "K1").await["blockedBy"],
-        json!([decision_id])
-    );
+    import(&board, vec![blocking, blocked.clone(), beside.clone()]).await;
+    assert_eq!(issue_of(&board, "K1").await["blockedBy"], json!([blocker]));
 
-    import(&board, vec![sharing, same_file]).await;
-    let freed = issue_of(&board, "K1").await;
-    assert_eq!(freed["relations"], json!([]), "{freed}");
+    import(&board, vec![blocked, beside]).await;
     assert_eq!(
         board.ready_ids(&worker, 50).await.len(),
         2,
-        "both issues are ready once the decision is finished"
+        "both issues are ready once the blocker is finished"
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_finding_that_a_later_run_reports_without_decision_stops_blocking() {
+async fn related_and_duplicate_relations_are_made_and_change_no_readiness() {
     let board = start().await;
     board.project("DEM").await;
-    let work = with(finding("K1", "Work"), json!({ "links": [fact("a")] }));
-    import(
+
+    let answer = import(
+        &board,
+        vec![
+            with(
+                finding("K1", "One"),
+                json!({ "relations": [relation("related", "K2"), relation("duplicate", "K3")] }),
+            ),
+            finding("K2", "Two"),
+            finding("K3", "Three"),
+        ],
+    )
+    .await;
+
+    assert_eq!(answer["created"]["count"], 3, "{answer}");
+    let one = issue_of(&board, "K1").await;
+    let kinds: Vec<&str> = one["relations"]
+        .as_array()
+        .expect("relations")
+        .iter()
+        .map(|relation| relation["kind"].as_str().expect("a kind"))
+        .collect();
+    assert_eq!(kinds, ["duplicate", "related"], "{one}");
+    assert_eq!(one["ready"], true, "{one}");
+    assert_eq!(issue_of(&board, "K2").await["ready"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_may_name_a_key_that_an_earlier_import_brought() {
+    let board = start().await;
+    board.project("DEM").await;
+    import(&board, vec![finding("K1", "Work")]).await;
+
+    let answer = import_partial(
+        &board,
+        vec![with(
+            finding("D1", "Decide"),
+            json!({ "relations": [relation("blocks", "K1")] }),
+        )],
+    )
+    .await;
+
+    assert_eq!(answer["created"]["count"], 1, "{answer}");
+    let blocker = issue_of(&board, "D1").await["id"].clone();
+    assert_eq!(issue_of(&board, "K1").await["blockedBy"], json!([blocker]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_relation_of_an_issue_that_changes_nothing_else_counts_it_as_updated() {
+    let board = start().await;
+    board.project("DEM").await;
+    import(&board, vec![finding("D1", "Decide"), finding("K1", "Work")]).await;
+
+    let answer = import(
         &board,
         vec![
             with(
                 finding("D1", "Decide"),
-                json!({ "decision": true, "links": [fact("a")] }),
+                json!({ "relations": [relation("blocks", "K1")] }),
             ),
-            work.clone(),
-        ],
-    )
-    .await;
-    assert_eq!(issue_of(&board, "K1").await["ready"], false);
-
-    import(
-        &board,
-        vec![
-            with(finding("D1", "Decide"), json!({ "links": [fact("a")] })),
-            work,
+            finding("K1", "Work"),
         ],
     )
     .await;
 
-    let freed = issue_of(&board, "K1").await;
-    assert_eq!(freed["blockedBy"], json!([]), "{freed}");
-    assert_eq!(freed["relations"], json!([]), "{freed}");
+    let blocker = issue_of(&board, "D1").await["id"].clone();
+    assert_eq!(answer["updated"]["issues"], json!([blocker]), "{answer}");
+    assert_eq!(answer["left"]["count"], 1, "{answer}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relation_made_by_hand_survives_every_import() {
     let board = start().await;
     board.project("DEM").await;
-    let decision = with(
+    let blocking = with(
         finding("D1", "Decide"),
-        json!({ "decision": true, "links": [fact("a")] }),
+        json!({ "relations": [relation("blocks", "K1")] }),
     );
-    let work = with(finding("K1", "Work"), json!({ "links": [fact("b")] }));
-    import(&board, vec![decision.clone(), work.clone()]).await;
-    let decision_id = issue_of(&board, "D1").await["id"]
+    let work = finding("K1", "Work");
+    import(&board, vec![finding("D1", "Decide"), work.clone()]).await;
+    let blocker = issue_of(&board, "D1").await["id"]
         .as_str()
         .expect("an id")
         .to_owned();
@@ -396,47 +426,83 @@ async fn a_relation_made_by_hand_survives_every_import() {
         .ok(
             &board.human(),
             "issue.link",
-            json!({ "issue": decision_id, "kind": "blocks", "target": work_id }),
+            json!({ "issue": blocker, "kind": "blocks", "target": work_id }),
         )
         .await;
 
-    import(&board, vec![decision, work.clone()]).await;
+    import(&board, vec![blocking, work.clone()]).await;
+    let none = with(finding("D1", "Decide"), json!({ "relations": [] }));
+    import(&board, vec![none, work.clone()]).await;
     import(&board, vec![work]).await;
 
     let relations = board.get(&work_id).await["relations"].clone();
     assert_eq!(relations[0]["kind"], "blocks", "{relations}");
-    assert_eq!(relations[0]["issue"], decision_id, "{relations}");
+    assert_eq!(relations[0]["issue"], blocker, "{relations}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_decision_block_that_would_close_a_cycle_is_left_out_and_the_others_are_made() {
+async fn a_new_block_that_would_close_a_cycle_refuses_the_import_and_changes_nothing() {
     let board = start().await;
     board.project("DEM").await;
-    let decision = with(
-        finding("D1", "Decide"),
-        json!({ "decision": true, "links": [fact("a")] }),
-    );
-    let first = with(finding("K1", "Work"), json!({ "links": [fact("b")] }));
-    let second = with(finding("K2", "More work"), json!({ "links": [fact("b")] }));
-    import(&board, vec![decision.clone(), first, second]).await;
-    let decision_id = issue_of(&board, "D1").await["id"].clone();
-    let first_id = issue_of(&board, "K1").await["id"].clone();
+    import(&board, vec![finding("D1", "Decide"), finding("K1", "Work")]).await;
+    let blocker = issue_of(&board, "D1").await["id"].clone();
+    let work_id = issue_of(&board, "K1").await["id"].clone();
     board
         .ok(
             &board.human(),
             "issue.link",
-            json!({ "issue": first_id, "kind": "blocks", "target": decision_id }),
+            json!({ "issue": work_id, "kind": "blocks", "target": blocker }),
+        )
+        .await;
+    let before = last_commit(&board).await;
+
+    let failure = board
+        .failure(
+            &board.human(),
+            "issue.import",
+            json!({ "source": "linter", "issues": [
+                with(finding("D1", "Decided"), json!({ "relations": [relation("blocks", "K1")] })),
+                finding("K1", "Work"),
+            ] }),
         )
         .await;
 
-    let first = with(finding("K1", "Work"), json!({ "links": [fact("a")] }));
-    let second = with(finding("K2", "More work"), json!({ "links": [fact("a")] }));
-    import(&board, vec![decision, first, second]).await;
+    assert_eq!(failure["_tag"], "Cycle", "{failure}");
+    assert_eq!(last_commit(&board).await, before);
+    assert_eq!(issue_of(&board, "D1").await["title"], "Decide");
+}
 
-    let first = issue_of(&board, "K1").await;
-    assert_eq!(first["blockedBy"], json!([]), "{first}");
-    let second = issue_of(&board, "K2").await;
-    assert_eq!(second["blockedBy"], json!([decision_id]), "{second}");
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relation_to_an_unknown_key_or_to_itself_refuses_the_import_and_changes_nothing() {
+    let board = start().await;
+    board.project("DEM").await;
+
+    for (relations, expected) in [
+        (
+            json!([relation("blocks", "K9")]),
+            json!({ "_tag": "UnknownKey", "key": "K9" }),
+        ),
+        (
+            json!([relation("related", "K1")]),
+            json!({ "_tag": "SelfLink", "key": "K1" }),
+        ),
+    ] {
+        let failure = board
+            .failure(
+                &board.human(),
+                "issue.import",
+                json!({ "source": "linter", "issues": [
+                    with(finding("K1", "Work"), json!({ "relations": relations })),
+                ] }),
+            )
+            .await;
+
+        assert_eq!(failure, expected);
+        let listed = board
+            .ok(&board.human(), "issue.list", json!({ "source": "linter" }))
+            .await;
+        assert_eq!(listed["items"], json!([]), "{expected}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -530,24 +596,23 @@ async fn a_reopened_issue_keeps_evidence_that_an_agent_wrote_after_the_import_fi
     );
 }
 
-fn dense_run(decisions: usize, others: usize) -> Vec<Value> {
-    let decision = (0..decisions).map(|n| {
+/// `blockers` issues that each block every one of `blocked` issues: `blockers * blocked` new blocks.
+fn dense_run(blockers: usize, blocked: usize) -> Vec<Value> {
+    let targets: Vec<Value> = (0..blocked)
+        .map(|n| relation("blocks", &format!("K{n}")))
+        .collect();
+    let blocking = (0..blockers).map(|n| {
         with(
             finding(&format!("D{n}"), "Decide"),
-            json!({ "decision": true, "links": [fact("shared")] }),
+            json!({ "relations": targets }),
         )
     });
-    let other = (0..others).map(|n| {
-        with(
-            finding(&format!("K{n}"), "Work"),
-            json!({ "links": [fact("shared")] }),
-        )
-    });
-    decision.chain(other).collect()
+    let others = (0..blocked).map(|n| finding(&format!("K{n}"), "Work"));
+    blocking.chain(others).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_implies_more_blocks_than_the_bound_is_refused_and_changes_nothing() {
+async fn an_import_that_adds_more_relations_than_the_bound_is_refused_and_changes_nothing() {
     let board = start().await;
     board.project("DEM").await;
 
@@ -555,11 +620,14 @@ async fn a_run_that_implies_more_blocks_than_the_bound_is_refused_and_changes_no
         .failure(
             &board.human(),
             "issue.import",
-            json!({ "source": "linter", "issues": dense_run(2, 501) }),
+            json!({ "source": "linter", "issues": dense_run(21, 50) }),
         )
         .await;
 
-    assert_eq!(failure, json!({ "_tag": "TooManyBlocks", "limit": 1000 }));
+    assert_eq!(
+        failure,
+        json!({ "_tag": "TooManyRelations", "limit": 1000 })
+    );
     let listed = board
         .ok(&board.human(), "issue.list", json!({ "source": "linter" }))
         .await;
@@ -567,13 +635,13 @@ async fn a_run_that_implies_more_blocks_than_the_bound_is_refused_and_changes_no
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_implies_exactly_the_bound_of_blocks_is_imported_within_the_hang_guard() {
+async fn an_import_that_adds_exactly_the_bound_of_relations_is_imported_within_the_hang_guard() {
     let board = start().await;
     board.project("DEM").await;
 
-    let answer = import(&board, dense_run(2, 500)).await;
+    let answer = import(&board, dense_run(20, 50)).await;
 
-    assert_eq!(answer["created"]["count"], 502, "{answer}");
+    assert_eq!(answer["created"]["count"], 70, "{answer}");
 }
 
 mod in_process {
@@ -633,7 +701,7 @@ mod in_process {
         };
 
         for (run, findings, loads) in [
-            ("a run without decisions", dense_run(0, 30), 0),
+            ("a run without relations", dense_run(0, 30), 0),
             ("a run whose blocks are new", dense_run(2, 30), 1),
             ("the same run again", dense_run(2, 30), 0),
         ] {

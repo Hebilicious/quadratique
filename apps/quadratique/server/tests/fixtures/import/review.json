@@ -15,8 +15,7 @@
         "kind": "file",
         "id": "guide/install.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:d92e04ead10cf3a5",
@@ -34,8 +33,7 @@
         "kind": "file",
         "id": "reference/errors.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:1504868284e4459c",
@@ -53,8 +51,7 @@
         "kind": "file",
         "id": "reference/errors.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:8fa4bb97b408b8e8",
@@ -72,8 +69,7 @@
         "kind": "file",
         "id": "tutorial/start.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:ccc1b435268295c9",
@@ -91,7 +87,6 @@
         "kind": "file",
         "id": "tutorial/start.md"
       }
-    ],
-    "decision": true
+    ]
   }
 ]

@@ -173,8 +173,6 @@ const OPERATIONS: Readonly<Record<string, string>> = {
   "issue.link": "changed the relations of",
   "git.merged": "saw merged the work of",
   "issue.import": "imported from another system",
-  // History written before the import was named issue.import names it findings.import.
-  "findings.import": "imported from another system",
   "project.create": "created the project",
   "project.update": "changed the project",
 };
@@ -200,7 +198,6 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   relations: "Relation",
   source: "Source",
   links: "Links",
-  decision: "Decision",
   name: "Name",
   workflow: "Workflow",
 };

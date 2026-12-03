@@ -14,6 +14,8 @@ We use Quadratique for issues: every task is an issue there. Use the `quadratiqu
 
 Quadratique supports only its current release: people upgrade the command line, the server, the web app and the skill together. Never add code that detects, talks to, or imports from an earlier release: an older server or control version, an earlier file layout, or data a browser kept. The only upgrade paths are the store's schema migrations and `init` replacing an earlier skill text.
 
+When a rename changes what the store holds (a table, a column, a value), a schema migration renames it in the store too, so the store's names match the code's. Never keep an old name in the store to avoid a migration.
+
 ## The skill
 
 A change to the Quadratique skill (`apps/quadratique/skill/quadratique/SKILL.md`) passes the quiz in `apps/quadratique/skill/quiz.md` before review.

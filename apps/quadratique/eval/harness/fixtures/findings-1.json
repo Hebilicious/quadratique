@@ -15,8 +15,7 @@
         "kind": "file",
         "id": "guide/install.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:a420556f407006e2",
@@ -39,7 +38,6 @@
         "kind": "file",
         "id": "tutorial/start.md"
       }
-    ],
-    "decision": true
+    ]
   }
 ]

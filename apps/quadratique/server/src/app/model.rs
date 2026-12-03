@@ -236,7 +236,7 @@ pub(crate) struct Source {
 impl Source {
     pub(crate) fn of(record: store::SourceRecord) -> Source {
         Source {
-            name: record.tool,
+            name: record.name,
             key: record.key,
         }
     }

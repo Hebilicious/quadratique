@@ -21,10 +21,10 @@ pub use recorded::{Recorded, SCHEMA_VERSION, read_recorded};
 pub use saved_views::{SavedViewList, SavedViewRecord};
 pub use tx::Tx;
 pub use types::{
-    AsOf, Author, Call, Change, Claim, ClaimFilter, Commit, Direction, FieldChange, FindingLink,
-    Graph, HolderSession, IssueCreated, IssueFields, IssueFilter, IssueRecord, KeyedIssue, Link,
-    NewIssue, NoteRecord, Page, Project, ProjectChanges, RelationRecord, SourceRecord, Subject,
-    WaitNode, Workflow, WorkflowStatus, Written,
+    AsOf, Author, Call, Change, Claim, ClaimFilter, Commit, Direction, FieldChange, Graph,
+    HolderSession, ImportedLink, IssueCreated, IssueFields, IssueFilter, IssueRecord, KeyedIssue,
+    Link, NewIssue, NoteRecord, Page, Project, ProjectChanges, RelationRecord, SourceRecord,
+    Subject, WaitNode, Workflow, WorkflowStatus, Written,
 };
 pub use view::View;
 

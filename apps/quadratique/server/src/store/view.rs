@@ -1,7 +1,7 @@
 use super::engine::{Cells, query, query_one};
 use super::error::StoreError;
 use super::types::{
-    AsOf, Claim, ClaimFilter, Direction, FindingLink, Graph, HolderSession, IssueFilter,
+    AsOf, Claim, ClaimFilter, Direction, Graph, HolderSession, ImportedLink, IssueFilter,
     IssueRecord, KeyedIssue, Link, NoteRecord, Page, Project, RelationRecord, SourceRecord,
     WaitNode, Workflow, WorkflowStatus,
 };
@@ -221,12 +221,12 @@ impl<'c> View<'c> {
             Some(ClaimFilter::Unclaimed) => conditions.push("i.claim_holder IS NULL".into()),
             None => {}
         }
-        if let Some(tool) = &filter.tool {
+        if let Some(source) = &filter.source {
             conditions.push(format!(
-                "EXISTS (SELECT 1 FROM {} src WHERE src.issue = i.id AND src.tool = ?)",
+                "EXISTS (SELECT 1 FROM {} src WHERE src.issue = i.id AND src.name = ?)",
                 self.table("sources")
             ));
-            params.push(tool.as_str().into());
+            params.push(source.as_str().into());
         }
         for word in filter.text.iter().flat_map(|text| text.split_whitespace()) {
             conditions.push(
@@ -264,7 +264,9 @@ impl<'c> View<'c> {
         );
         params.push(Value::from(limit as i64 + 1));
         let rows = match self.rows(&sql, &params) {
-            Err(error) if filter.tool.is_some() && error.is_missing_table("sources") => Vec::new(),
+            Err(error) if filter.source.is_some() && error.is_missing_table("sources") => {
+                Vec::new()
+            }
             rows => rows?,
         };
         let mut items = self.issues_from(rows)?;
@@ -375,10 +377,10 @@ impl<'c> View<'c> {
         Ok(self.sources_where("src.issue = ?", &[id.into()])?.pop())
     }
 
-    pub fn sources(&self, project: &str, tool: &str) -> Result<Vec<SourceRecord>, StoreError> {
+    pub fn sources(&self, project: &str, name: &str) -> Result<Vec<SourceRecord>, StoreError> {
         self.sources_where(
-            "src.project = ? AND src.tool = ?",
-            &[project.into(), tool.into()],
+            "src.project = ? AND src.name = ?",
+            &[project.into(), name.into()],
         )
     }
 
@@ -388,7 +390,7 @@ impl<'c> View<'c> {
         params: &[Value],
     ) -> Result<Vec<SourceRecord>, StoreError> {
         let sql = format!(
-            "SELECT src.issue, src.tool, src.key, src.decision, s.category, src.finished_evidence \
+            "SELECT src.issue, src.name, src.key, s.category, src.finished_evidence \
              FROM {} src JOIN {} i ON i.id = src.issue \
              LEFT JOIN {} s ON s.project = i.project AND s.key = i.status \
              WHERE {condition} ORDER BY src.issue",
@@ -406,30 +408,29 @@ impl<'c> View<'c> {
                 let cells = Cells(row);
                 SourceRecord {
                     issue: cells.text(0),
-                    tool: cells.text(1),
+                    name: cells.text(1),
                     key: cells.text(2),
-                    decision: cells.int(3) != 0,
-                    category: cells.opt_text(4),
-                    finished_evidence: cells.opt_text(5),
+                    category: cells.opt_text(3),
+                    finished_evidence: cells.opt_text(4),
                 }
             })
             .collect())
     }
 
-    pub fn finding_links(&self, id: &str) -> Result<Vec<FindingLink>, StoreError> {
+    pub fn imported_links(&self, id: &str) -> Result<Vec<ImportedLink>, StoreError> {
         let sql = format!(
             "SELECT kind, id FROM {} WHERE issue = ? ORDER BY kind, id",
-            self.table("finding_links")
+            self.table("imported_links")
         );
         let rows = match self.rows(&sql, &[id.into()]) {
-            Err(error) if error.is_missing_table("finding_links") => return Ok(Vec::new()),
+            Err(error) if error.is_missing_table("imported_links") => return Ok(Vec::new()),
             rows => rows?,
         };
         Ok(rows
             .iter()
             .map(|row| {
                 let cells = Cells(row);
-                FindingLink {
+                ImportedLink {
                     kind: cells.text(0),
                     id: cells.text(1),
                 }
@@ -437,23 +438,24 @@ impl<'c> View<'c> {
             .collect())
     }
 
-    pub fn finding_blocks(
+    /// The relations that imports of the source `name` made, as (source issue, kind, target issue).
+    pub fn imported_relations(
         &self,
         project: &str,
-        tool: &str,
-    ) -> Result<Vec<(String, String)>, StoreError> {
+        name: &str,
+    ) -> Result<Vec<(String, String, String)>, StoreError> {
         let sql = format!(
-            "SELECT b.source, b.target FROM {} b JOIN {} src ON src.issue = b.source \
-             WHERE src.project = ? AND src.tool = ? ORDER BY b.source, b.target",
-            self.table("finding_blocks"),
+            "SELECT r.source, r.kind, r.target FROM {} r JOIN {} src ON src.issue = r.source \
+             WHERE src.project = ? AND src.name = ? ORDER BY r.source, r.kind, r.target",
+            self.table("imported_relations"),
             self.table("sources")
         );
         Ok(self
-            .rows(&sql, &[project.into(), tool.into()])?
+            .rows(&sql, &[project.into(), name.into()])?
             .iter()
             .map(|row| {
                 let cells = Cells(row);
-                (cells.text(0), cells.text(1))
+                (cells.text(0), cells.text(1), cells.text(2))
             })
             .collect())
     }

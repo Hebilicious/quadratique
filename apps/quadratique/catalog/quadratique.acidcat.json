@@ -431,15 +431,10 @@
     },
     "ImportedIssue": {
       "additionalProperties": false,
-      "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is, except `decision`, which each import states anew.",
+      "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is.",
       "properties": {
         "assignee": {
           "$ref": "#/$defs/Assignee"
-        },
-        "decision": {
-          "default": false,
-          "description": "A person must decide. While its issue is open, it blocks every other open issue of the same source and project that is no decision and shares a link of kind `fact` with it; links of other kinds never block. Each import states it anew: an issue that leaves it out is no decision, and its blocks go.",
-          "type": "boolean"
         },
         "description": {
           "maxLength": 20000,
@@ -458,7 +453,7 @@
           "type": "array"
         },
         "links": {
-          "description": "Replaces every link of the issue. Only links of kind `fact` make a decision block.",
+          "description": "Replaces every link of the issue.",
           "items": {
             "$ref": "#/$defs/Link"
           },
@@ -468,6 +463,14 @@
         "priority": {
           "$ref": "#/$defs/Priority"
         },
+        "relations": {
+          "description": "Replaces every relation from this issue that an import made; a relation made by hand stays.",
+          "items": {
+            "$ref": "#/$defs/ImportedRelation"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
         "title": {
           "maxLength": 200,
           "minLength": 1,
@@ -476,8 +479,29 @@
       },
       "required": [
         "key",
-        "title",
-        "description"
+        "title"
+      ],
+      "type": "object"
+    },
+    "ImportedRelation": {
+      "additionalProperties": false,
+      "description": "`issue <kind> key`: a relation from the imported issue to the issue of another key of the same source, as `issue.link` makes it.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SourceKey"
+        },
+        "kind": {
+          "enum": [
+            "blocks",
+            "related",
+            "duplicate"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "key"
       ],
       "type": "object"
     },
@@ -812,7 +836,7 @@
     },
     "Link": {
       "additionalProperties": false,
-      "description": "A fact (`fact`), a file (`file`), or another kind that the source names.",
+      "description": "A reference: what the issue is about, such as a file (`file`), in a kind that the source names. It changes nothing else.",
       "properties": {
         "id": {
           "maxLength": 500,
@@ -1903,7 +1927,7 @@
       "readOnly": true
     },
     "issue.import": {
-      "description": "Import the issues of one source, such as a linter, a scanner or an error tracker, into one project: each becomes an issue with the source `source` and its `key`, and (project, source, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the import gives where they differ, and nothing else; an issue of the completed category, it came back: it returns to the first unstarted status, and loses the evidence that an import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled it. When `complete`, each open issue of the source and project whose key the import lacks moves to the workflow's first status of the completed category, with evidence that names the import, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the import finishes releases the held landings stacked on it; an import that is not complete finishes nothing. Each open `decision` blocks the other open issues of the source and project that are no decision and share a link of kind `fact` with it, and no other kind of link blocks; the import adds and removes the `blocks` relations that it made so, and never one made by hand, nor one that would make issues wait on each other. `TooManyBlocks` when the import implies more than `limit` such relations, and nothing changes. `DuplicateKey` when two issues have one key. The same import again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
+      "description": "Import the issues of one source, such as a linter, a scanner or an error tracker, into one project: each becomes an issue with the source `source` and its `key`, and (project, source, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the import gives where they differ, and nothing else; an issue of the completed category, it came back: it returns to the first unstarted status, and loses the evidence that an import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled it. When `complete`, each open issue of the source and project whose key the import lacks moves to the workflow's first status of the completed category, with evidence that names the import, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the import finishes releases the held landings stacked on it; an import that is not complete finishes nothing. An issue that gives `relations` and is not canceled gets exactly those of the relations that imports made from it: the import adds the new ones and removes the others, and never touches a relation made by hand. Each names another key of the source, in this import or imported before (`UnknownKey` otherwise, `SelfLink` for its own key); a new `blocks` fails with `Cycle` when issues would wait on each other, and `TooManyRelations` when the import adds more than `limit` relations. A failure changes nothing. `DuplicateKey` when two issues have one key. The same import again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
       "audience": [
         "cli",
         "socket",
@@ -1970,6 +1994,9 @@
         "type": "object"
       },
       "failures": {
+        "Cycle": {
+          "$ref": "#/$defs/Cycle"
+        },
         "DuplicateKey": {
           "properties": {
             "key": {
@@ -1998,7 +2025,18 @@
         "NotFound": {
           "$ref": "#/$defs/NotFound"
         },
-        "TooManyBlocks": {
+        "SelfLink": {
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/SourceKey"
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "TooManyRelations": {
           "properties": {
             "limit": {
               "minimum": 1,
@@ -2007,6 +2045,17 @@
           },
           "required": [
             "limit"
+          ],
+          "type": "object"
+        },
+        "UnknownKey": {
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/SourceKey"
+            }
+          },
+          "required": [
+            "key"
           ],
           "type": "object"
         }

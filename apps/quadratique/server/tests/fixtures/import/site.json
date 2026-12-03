@@ -23,8 +23,7 @@
         "kind": "file",
         "id": "notes/releases.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L420 f:a420556f407006e2",
@@ -56,8 +55,7 @@
         "kind": "file",
         "id": "tutorial/pages.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L312 f:cb12e3b9d061e008",
@@ -75,8 +73,7 @@
         "kind": "file",
         "id": "guide/upgrade.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L101 f:1cb08721f0420784",
@@ -121,8 +118,7 @@
         "kind": "file",
         "id": "notes/v4.md"
       }
-    ],
-    "decision": true
+    ]
   },
   {
     "key": "L310 f:d0995378d2ee0b67",
@@ -148,7 +144,6 @@
         "kind": "file",
         "id": "notes/v5.md"
       }
-    ],
-    "decision": true
+    ]
   }
 ]

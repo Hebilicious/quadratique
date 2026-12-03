@@ -124,8 +124,7 @@ pub struct ImportedIssue {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<Assignee>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub decision: Option<bool>,
-    pub description: String,
+    pub description: Option<String>,
     pub key: SourceKey,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub labels: Option<Vec<Label>>,
@@ -133,7 +132,25 @@ pub struct ImportedIssue {
     pub links: Option<Vec<Link>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<ImportedRelation>>,
     pub title: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImportedRelation {
+    pub key: SourceKey,
+    pub kind: ImportedRelationKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ImportedRelationKind {
+    #[serde(rename = "blocks")]
+    Blocks,
+    #[serde(rename = "related")]
+    Related,
+    #[serde(rename = "duplicate")]
+    Duplicate,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1222,7 +1239,8 @@ impl From<UnknownCommit> for FailureNotFoundOrUnknownCommit {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
-pub enum FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks {
+pub enum FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey {
+    Cycle(Cycle),
     DuplicateKey {
         key: SourceKey,
     },
@@ -1231,20 +1249,32 @@ pub enum FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlo
     },
     NoProject(NoProject),
     NotFound(NotFound),
-    TooManyBlocks {
+    SelfLink {
+        key: SourceKey,
+    },
+    TooManyRelations {
         limit: i64,
+    },
+    UnknownKey {
+        key: SourceKey,
     },
 }
 
-impl From<NoProject> for FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks {
-    fn from(failure: NoProject) -> Self {
-        FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks::NoProject(failure)
+impl From<Cycle> for FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey {
+    fn from(failure: Cycle) -> Self {
+        FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey::Cycle(failure)
     }
 }
 
-impl From<NotFound> for FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks {
+impl From<NoProject> for FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey {
+    fn from(failure: NoProject) -> Self {
+        FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey::NoProject(failure)
+    }
+}
+
+impl From<NotFound> for FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey {
     fn from(failure: NotFound) -> Self {
-        FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks::NotFound(failure)
+        FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey::NotFound(failure)
     }
 }
 
@@ -2042,8 +2072,8 @@ pub fn issue_get<C>() -> acid_cat_core::Capability<C, IssueGetInput, IssueAnswer
         ])
 }
 
-pub fn issue_import<C>() -> acid_cat_core::Capability<C, IssueImportInput, IssueImportOutput, FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks, IssueImportInput> {
-    acid_cat_core::Capability::new("issue.import", "Import the issues of one source, such as a linter, a scanner or an error tracker, into one project: each becomes an issue with the source `source` and its `key`, and (project, source, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the import gives where they differ, and nothing else; an issue of the completed category, it came back: it returns to the first unstarted status, and loses the evidence that an import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled it. When `complete`, each open issue of the source and project whose key the import lacks moves to the workflow's first status of the completed category, with evidence that names the import, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the import finishes releases the held landings stacked on it; an import that is not complete finishes nothing. Each open `decision` blocks the other open issues of the source and project that are no decision and share a link of kind `fact` with it, and no other kind of link blocks; the import adds and removes the `blocks` relations that it made so, and never one made by hand, nor one that would make issues wait on each other. `TooManyBlocks` when the import implies more than `limit` such relations, and nothing changes. `DuplicateKey` when two issues have one key. The same import again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
+pub fn issue_import<C>() -> acid_cat_core::Capability<C, IssueImportInput, IssueImportOutput, FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey, IssueImportInput> {
+    acid_cat_core::Capability::new("issue.import", "Import the issues of one source, such as a linter, a scanner or an error tracker, into one project: each becomes an issue with the source `source` and its `key`, and (project, source, key) names at most one issue. By key: no issue yet, create one in the workflow's first unstarted status; an open issue, change the title, description, links, labels, assignee and priority that the import gives where they differ, and nothing else; an issue of the completed category, it came back: it returns to the first unstarted status, and loses the evidence that an import wrote when it finished it (evidence that anyone wrote since stays); an issue of the canceled category: leave it, a person overruled it. When `complete`, each open issue of the source and project whose key the import lacks moves to the workflow's first status of the completed category, with evidence that names the import, and its claim ends (`NoCompletedStatus` when the workflow has none), unless that status is the workflow's `merge` status or after it and an issue it is stacked on is not merged: such an issue stays as it is and is in `left`, and an issue that the import finishes releases the held landings stacked on it; an import that is not complete finishes nothing. An issue that gives `relations` and is not canceled gets exactly those of the relations that imports made from it: the import adds the new ones and removes the others, and never touches a relation made by hand. Each names another key of the source, in this import or imported before (`UnknownKey` otherwise, `SelfLink` for its own key); a new `blocks` fails with `Cycle` when issues would wait on each other, and `TooManyRelations` when the import adds more than `limit` relations. A failure changes nothing. `DuplicateKey` when two issues have one key. The same import again changes nothing. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
         .audience(["cli", "socket", "web"])
         .input_schema::<IssueImportInput>(serde_json::json!({
             "additionalProperties": false,
@@ -2105,7 +2135,10 @@ pub fn issue_import<C>() -> acid_cat_core::Capability<C, IssueImportInput, Issue
             "title": "IssuesImported",
             "type": "object"
         }))
-        .failure_schemas::<FailureDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrTooManyBlocks, &str>([
+        .failure_schemas::<FailureCycleOrDuplicateKeyOrNoCompletedStatusOrNoProjectOrNotFoundOrSelfLinkOrTooManyRelationsOrUnknownKey, &str>([
+            ("Cycle", serde_json::json!({
+                "$ref": "#/$defs/Cycle"
+            })),
             ("DuplicateKey", serde_json::json!({
                 "properties": {
                     "key": {
@@ -2134,7 +2167,18 @@ pub fn issue_import<C>() -> acid_cat_core::Capability<C, IssueImportInput, Issue
             ("NotFound", serde_json::json!({
                 "$ref": "#/$defs/NotFound"
             })),
-            ("TooManyBlocks", serde_json::json!({
+            ("SelfLink", serde_json::json!({
+                "properties": {
+                    "key": {
+                        "$ref": "#/$defs/SourceKey"
+                    }
+                },
+                "required": [
+                    "key"
+                ],
+                "type": "object"
+            })),
+            ("TooManyRelations", serde_json::json!({
                 "properties": {
                     "limit": {
                         "minimum": 1,
@@ -2143,6 +2187,17 @@ pub fn issue_import<C>() -> acid_cat_core::Capability<C, IssueImportInput, Issue
                 },
                 "required": [
                     "limit"
+                ],
+                "type": "object"
+            })),
+            ("UnknownKey", serde_json::json!({
+                "properties": {
+                    "key": {
+                        "$ref": "#/$defs/SourceKey"
+                    }
+                },
+                "required": [
+                    "key"
                 ],
                 "type": "object"
             })),
@@ -4104,15 +4159,10 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
         }))
         .r#type("ImportedIssue", serde_json::json!({
             "additionalProperties": false,
-            "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is, except `decision`, which each import states anew.",
+            "description": "One issue of an import. A member that it leaves out leaves that member of the issue as it is.",
             "properties": {
                 "assignee": {
                     "$ref": "#/$defs/Assignee"
-                },
-                "decision": {
-                    "default": false,
-                    "description": "A person must decide. While its issue is open, it blocks every other open issue of the same source and project that is no decision and shares a link of kind `fact` with it; links of other kinds never block. Each import states it anew: an issue that leaves it out is no decision, and its blocks go.",
-                    "type": "boolean"
                 },
                 "description": {
                     "maxLength": 20000,
@@ -4131,7 +4181,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "type": "array"
                 },
                 "links": {
-                    "description": "Replaces every link of the issue. Only links of kind `fact` make a decision block.",
+                    "description": "Replaces every link of the issue.",
                     "items": {
                         "$ref": "#/$defs/Link"
                     },
@@ -4141,6 +4191,14 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "priority": {
                     "$ref": "#/$defs/Priority"
                 },
+                "relations": {
+                    "description": "Replaces every relation from this issue that an import made; a relation made by hand stays.",
+                    "items": {
+                        "$ref": "#/$defs/ImportedRelation"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                },
                 "title": {
                     "maxLength": 200,
                     "minLength": 1,
@@ -4149,8 +4207,29 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             },
             "required": [
                 "key",
-                "title",
-                "description"
+                "title"
+            ],
+            "type": "object"
+        }))
+        .r#type("ImportedRelation", serde_json::json!({
+            "additionalProperties": false,
+            "description": "`issue <kind> key`: a relation from the imported issue to the issue of another key of the same source, as `issue.link` makes it.",
+            "properties": {
+                "key": {
+                    "$ref": "#/$defs/SourceKey"
+                },
+                "kind": {
+                    "enum": [
+                        "blocks",
+                        "related",
+                        "duplicate"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind",
+                "key"
             ],
             "type": "object"
         }))
@@ -4485,7 +4564,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
         }))
         .r#type("Link", serde_json::json!({
             "additionalProperties": false,
-            "description": "A fact (`fact`), a file (`file`), or another kind that the source names.",
+            "description": "A reference: what the issue is about, such as a file (`file`), in a kind that the source names. It changes nothing else.",
             "properties": {
                 "id": {
                     "maxLength": 500,

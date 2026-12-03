@@ -192,7 +192,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
                 parent: input.parent,
                 milestone: input.milestone,
                 claim,
-                tool: input.source,
+                source: input.source,
                 text: input.text,
             };
             let board = Board::load(view)?;
@@ -404,7 +404,7 @@ pub(super) fn whole_issue(view: &View<'_>, id: &str, caller: &Caller) -> Result<
         due: record.due,
         source: view.source(&record.id)?.map(Source::of),
         links: view
-            .finding_links(&record.id)?
+            .imported_links(&record.id)?
             .into_iter()
             .map(|link| Link {
                 kind: link.kind,

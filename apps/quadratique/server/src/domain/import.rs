@@ -1,8 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::{Deserialize, Serialize};
 
-use super::issue::{Assignee, IssueId};
+use super::issue::Assignee;
 use super::workflow::Category;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,7 +8,8 @@ use super::workflow::Category;
 pub struct ImportedIssue {
     pub key: String,
     pub title: String,
-    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<Assignee>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -19,8 +18,16 @@ pub struct ImportedIssue {
     pub labels: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<Vec<Link>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub decision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<ImportedRelation>>,
+}
+
+/// `issue <kind> key`: a relation from an imported issue to another issue of the same source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportedRelation {
+    pub kind: String,
+    pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -52,45 +59,5 @@ pub fn step(issue: Option<Category>, reported: bool, complete: bool) -> Step {
     }
 }
 
-pub struct Sourced {
-    pub id: IssueId,
-    pub decision: bool,
-    pub open: bool,
-    pub links: BTreeSet<Link>,
-}
-
-pub const BLOCKING_KIND: &str = "fact";
-
-pub const MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE: usize = 1_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TooManyBlocks;
-
-pub fn decision_blocks(issues: &[Sourced]) -> Result<BTreeSet<(IssueId, IssueId)>, TooManyBlocks> {
-    let facts = |issue: &Sourced| {
-        issue
-            .links
-            .iter()
-            .filter(|link| link.kind == BLOCKING_KIND)
-            .map(|link| link.id.clone())
-            .collect::<BTreeSet<String>>()
-    };
-    let mut touching: BTreeMap<String, Vec<&IssueId>> = BTreeMap::new();
-    for issue in issues.iter().filter(|issue| !issue.decision && issue.open) {
-        for fact in facts(issue) {
-            touching.entry(fact).or_default().push(&issue.id);
-        }
-    }
-    let mut blocks = BTreeSet::new();
-    for decision in issues.iter().filter(|issue| issue.decision && issue.open) {
-        for fact in facts(decision) {
-            for blocked in touching.get(&fact).into_iter().flatten() {
-                blocks.insert((decision.id.clone(), (*blocked).clone()));
-                if blocks.len() > MAX_BLOCKS_CYCLE_CHECKED_IN_ONE_WRITE {
-                    return Err(TooManyBlocks);
-                }
-            }
-        }
-    }
-    Ok(blocks)
-}
+/// The most relations one import may add: each new `blocks` is checked against every wait of the board.
+pub const MAX_RELATIONS_ADDED_IN_ONE_IMPORT: usize = 1_000;
