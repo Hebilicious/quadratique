@@ -1,16 +1,15 @@
-//! Where the server listens when no port is given: on the port it kept by default, on a fresh one in strict mode.
-//!
-//! A start that blocks on `server.port` blocks the worker thread it runs on, so the read test starts each server on a
-//! task of its own, which the test's task can outlive.
+//! Where the server listens: on the port its start gives, from its start, and on no TCP port without one. Nothing
+//! about the address is kept in the data folder.
 
 use std::net::{Ipv4Addr, SocketAddr};
 
 use quadratique_server::home::{self, Prepared};
-use quadratique_server::server::{self, Paths};
+use quadratique_server::server::{self, Paths, ProxyOrigin, ServerError, Ui};
 use tempfile::TempDir;
+#[cfg(target_os = "linux")]
 use tokio::net::TcpSocket;
 
-use crate::support::{HANG_GUARD, private_home, web_address, within};
+use crate::support::{private_home, within};
 
 struct Home {
     paths: Paths,
@@ -30,51 +29,44 @@ impl Home {
         }
     }
 
-    fn strict() -> Home {
-        let home = Home::new();
-        server::set_strict(&home.prepared, true).expect("the setting is written");
-        home
+    async fn start(&self, ui: Option<Ui>) -> Result<server::Server, ServerError> {
+        within("the server's start", server::start(&self.paths, ui)).await
     }
 
-    async fn start(&self) -> server::Server {
-        within("the server's start", server::start_in_home(&self.paths))
+    /// The web app's address and origin that the server's identity names, on its socket.
+    async fn published(&self) -> (Option<SocketAddr>, Option<String>) {
+        let identity = server::identity_over_socket(&self.prepared)
             .await
-            .expect("the server starts")
+            .expect("the server answers on its socket");
+        (identity.web_address(), identity.origin)
     }
 
-    fn kept(&self) -> Option<String> {
-        std::fs::read_to_string(self.prepared.kept_port()).ok()
-    }
-
-    fn write_kept(&self, text: &str) {
-        std::fs::write(self.prepared.kept_port(), text).expect("server.port is written");
-    }
-
-    fn served(&self) -> Vec<u16> {
-        std::fs::read_to_string(self.prepared.served_ports())
-            .unwrap_or_default()
-            .lines()
-            .map(|line| line.parse().expect("a port per line"))
-            .collect()
-    }
-
-    /// The web app's address that the server's identity names, on its socket.
-    async fn published(&self) -> Option<SocketAddr> {
-        server::identity_over_socket(&self.prepared)
-            .await
-            .ok()?
-            .web_address()
+    fn files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.prepared.folder())
+            .expect("the data folder")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
     }
 }
 
 /// A port that the system never gives to a socket asking for any port while this guard lives, but that a server asked
 /// for it by number can still bind and listen on: the guard is bound with `SO_REUSEADDR` and does not listen, and Linux
 /// shares a port between such sockets, while its automatic choice skips a port in use (`ip_autobind_reuse` is off).
+#[cfg(target_os = "linux")]
 struct HeldPort {
     port: u16,
     _socket: TcpSocket,
 }
 
+#[cfg(target_os = "linux")]
 fn held_port() -> HeldPort {
     let socket = TcpSocket::new_v4().expect("a socket");
     socket.set_reuseaddr(true).expect("SO_REUSEADDR");
@@ -88,194 +80,90 @@ fn held_port() -> HeldPort {
     }
 }
 
-/// Linux lets two sockets with `SO_REUSEADDR` bind one port while neither listens; macOS does not, so there a held
-/// port is one the server cannot take, and the tests that use one prove less.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_started_without_a_web_app_listens_on_no_tcp_port() {
+    let home = Home::new();
+
+    let running = home.start(None).await.expect("the server starts");
+
+    assert_eq!(running.web(), None);
+    assert_eq!(home.published().await, (None, None));
+    running.shutdown().await;
+}
+
+/// Linux lets two sockets with `SO_REUSEADDR` bind one port while neither listens; macOS does not, so the test runs on
+/// Linux.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn the_server_takes_the_kept_port_even_while_a_socket_that_does_not_listen_holds_it() {
+async fn a_server_started_with_a_port_listens_there_from_its_start_and_publishes_it() {
     let home = Home::new();
     let held = held_port();
-    home.write_kept(&format!("{}\n", held.port));
 
-    let running = home.start().await;
-
-    let port = web_address(&running).await.port();
-    running.shutdown().await;
-    assert_eq!(port, held.port, "the tests below rely on this");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn by_default_the_server_restarts_on_its_address() {
-    let home = Home::new();
-    let first = home.start().await;
-    let address = web_address(&first).await;
-    first.shutdown().await;
-    assert_eq!(home.kept(), Some(format!("{}\n", address.port())));
-
-    let restarted = home.start().await;
-
-    let again = web_address(&restarted).await;
-    restarted.shutdown().await;
-    assert_eq!(again, address);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn when_the_kept_port_is_taken_the_server_listens_on_another_publishes_it_and_keeps_it() {
-    let home = Home::new();
-    // A listener the test opens before the server starts, so no other test can take the port in between.
-    let squatter = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
-    let address = squatter.local_addr().expect("its address");
-    home.write_kept(&format!("{}\n", address.port()));
-
-    let started = home.start().await;
-
-    let moved = web_address(&started).await;
-    let published = home.published().await;
-    started.shutdown().await;
-    drop(squatter);
-    assert_ne!(moved, address);
-    assert_eq!(published, Some(moved));
-    assert_eq!(home.kept(), Some(format!("{}\n", moved.port())));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_given_port_even_zero_never_reads_or_writes_the_kept_port() {
-    let home = Home::new();
-    let held = held_port();
-    home.write_kept(&format!("{}\n", held.port));
-
-    let any = server::start(&home.paths, server::loopback())
+    let running = home
+        .start(Some(Ui::on_port(held.port)))
         .await
-        .expect("the server starts on a port the system chooses");
-    let chosen = web_address(&any).await.port();
-    any.shutdown().await;
-    let given = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
-        .port();
-    let named = server::start(&home.paths, SocketAddr::from((Ipv4Addr::LOCALHOST, given)))
-        .await
-        .expect("the server starts on the given port");
-    let on = web_address(&named).await.port();
-    named.shutdown().await;
+        .expect("the server starts");
 
-    assert_ne!(chosen, held.port, "--port 0 read server.port");
-    assert_eq!(on, given);
-    assert_eq!(home.kept(), Some(format!("{}\n", held.port)));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_strict_home_never_takes_a_kept_port_forgets_it_and_lists_the_ports_it_served() {
-    let home = Home::strict();
-    let held = held_port();
-    home.write_kept(&format!("{}\n", held.port));
-
-    let first = home.start().await;
-    let one = web_address(&first).await.port();
-    first.shutdown().await;
-    let second = home.start().await;
-    let two = web_address(&second).await.port();
-    second.shutdown().await;
-
-    assert_ne!(one, held.port, "a strict home read server.port");
-    assert_ne!(one, two, "a strict home served a port twice");
-    assert_eq!(home.kept(), None, "a strict start kept server.port");
-    assert_eq!(home.served(), vec![held.port, one, two]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn turning_strict_on_forgets_the_kept_port_and_lists_it_as_served() {
-    let home = Home::new();
-    home.write_kept("4100\n");
-
-    server::set_strict(&home.prepared, true).expect("strict on");
-
-    assert!(server::strict(&home.prepared));
-    assert_eq!(home.kept(), None);
-    assert_eq!(home.served(), vec![4100]);
-    server::set_strict(&home.prepared, false).expect("strict off");
-    assert!(!server::strict(&home.prepared));
-    assert_eq!(home.kept(), None);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_port_is_read_only_from_a_small_regular_file() {
-    let home = Home::new();
-    let held = held_port();
-    let elsewhere = tempfile::tempdir().expect("a folder outside the home");
-    let target = elsewhere.path().join("port");
-    std::fs::write(&target, format!("{}\n", held.port)).expect("a port file elsewhere");
-    let padded = format!("{}{}\n", " ".repeat(1 << 20), held.port);
-
-    let mut ports = Vec::new();
-    for kind in ["link", "long", "fifo"] {
-        let _ = std::fs::remove_file(home.prepared.kept_port());
-        match kind {
-            "link" => {
-                std::os::unix::fs::symlink(&target, home.prepared.kept_port()).expect("a link");
-            }
-            "long" => home.write_kept(&padded),
-            _ => {
-                let made = std::process::Command::new("mkfifo")
-                    .arg(home.prepared.kept_port())
-                    .status()
-                    .expect("mkfifo runs");
-                assert!(made.success(), "mkfifo fails");
-            }
-        }
-        let paths = home.paths.clone();
-        let mut starting = tokio::spawn(async move { server::start_in_home(&paths).await });
-        let started = match tokio::time::timeout(HANG_GUARD, &mut starting).await {
-            Ok(started) => started
-                .expect("the starting task")
-                .expect("the server starts"),
-            Err(_) => {
-                // A writer that opens and closes the FIFO ends the blocked read; the server that then starts is shut
-                // down, so that the failure ends the test instead of hanging it.
-                drop(
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(home.prepared.kept_port()),
-                );
-                if let Ok(Ok(late)) = within("the start once the FIFO is closed", starting).await {
-                    late.shutdown().await;
-                }
-                panic!(
-                    "the start waited on server.port as a {kind} for the hang guard of {HANG_GUARD:?}"
-                );
-            }
-        };
-        ports.push((kind, web_address(&started).await.port()));
-        started.shutdown().await;
-    }
-
-    for (kind, port) in ports {
-        assert_ne!(port, held.port, "the server read a kept port from a {kind}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_port_that_cannot_be_written_leaves_the_server_serving_and_no_partial_file() {
-    let home = Home::new();
-    std::fs::create_dir(home.prepared.kept_port()).expect("a folder where server.port goes");
-
-    let running = home.start().await;
-
-    let address = web_address(&running).await;
-    let answered = server::identity_over_socket(&home.prepared).await;
+    let address = running.web().expect("the web app listens").address;
+    assert_eq!(address, SocketAddr::from((Ipv4Addr::LOCALHOST, held.port)));
+    assert_eq!(home.published().await, (Some(address), None));
     running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_proxy_origin_is_published_with_the_address_and_nothing_is_kept_in_the_data_folder() {
+    let home = Home::new();
+    let before = home.files();
+    let origin = ProxyOrigin::parse("http://quadratique.localhost").expect("an origin");
+
+    let running = home
+        .start(Some(server::loopback().with_origin(Some(origin))))
+        .await
+        .expect("the server starts");
+
+    let listening = running.web().expect("the web app listens");
+    assert_eq!(listening.url(), "http://quadratique.localhost/");
     assert_eq!(
-        answered
-            .map(|identity| identity.web_address())
-            .ok()
-            .flatten(),
-        Some(address)
+        home.published().await,
+        (
+            Some(listening.address),
+            Some("http://quadratique.localhost".to_owned())
+        )
     );
-    let partial: Vec<String> = std::fs::read_dir(home.prepared.folder())
-        .expect("the data folder")
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("server.port."))
+    running.shutdown().await;
+    let kept: Vec<String> = home
+        .files()
+        .into_iter()
+        .filter(|name| !before.contains(name))
+        .filter(|name| {
+            !matches!(
+                name.as_str(),
+                "workspace.db" | "server.lock" | "credentials.json" | ".workspace.db-lock"
+            )
+        })
         .collect();
-    assert_eq!(partial, Vec::<String>::new());
+    assert_eq!(kept, Vec::<String>::new(), "the start kept a setting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_that_another_program_listens_on_is_refused_with_its_number_and_frees_the_home() {
+    let home = Home::new();
+    let squatter = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+    let port = squatter.local_addr().expect("its address").port();
+
+    let refused = home.start(Some(Ui::on_port(port))).await;
+
+    let Err(error @ ServerError::PortInUse(named)) = refused else {
+        panic!(
+            "the start was not refused for its port: {:?}",
+            refused.map(|_| ())
+        );
+    };
+    assert_eq!(named, port);
+    assert!(error.to_string().contains(&port.to_string()), "{error}");
+    let again = home
+        .start(None)
+        .await
+        .expect("the refused start left the home free");
+    again.shutdown().await;
 }

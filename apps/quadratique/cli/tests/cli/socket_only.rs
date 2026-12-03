@@ -19,7 +19,7 @@ impl ServerWithoutTcp {
         let runtime = tokio::runtime::Runtime::new().expect("a runtime for the server");
         let paths = Paths::in_home(home.path()).expect("an absolute home");
         let server = runtime
-            .block_on(server::start(&paths, server::loopback()))
+            .block_on(server::start(&paths, None))
             .expect("the server starts");
         assert_eq!(
             server.web(),
@@ -128,9 +128,9 @@ impl FoundThenGone {
             control: Some(CONTROL),
             controls: Some(vec![CONTROL]),
             executable: None,
-            started: Some(Started::Serve),
+            started: Some(Started::Background),
             web: None,
-            address_kept: None,
+            origin: None,
         };
         let body = serde_json::to_string(&identity).expect("the identity as JSON");
         let socket = home.path().join("server.sock");
@@ -197,22 +197,21 @@ fn a_server_that_stops_after_it_was_found_is_named_by_its_socket_with_what_to_do
         init,
         json!({
             "kind": "unavailable",
-            "message": gone.lost("Run the command again: it starts the server."),
+            "message": gone.lost("Run `quadratique server start`, then run the command again."),
         })
     );
     assert!(tool.contains("The capability failed."), "{tool}");
     assert!(
-        session
-            .stderr
-            .contains(&gone.lost("Call the tool again: the next call starts the server."))
-            && !session.stderr.contains("the server answered"),
+        session.stderr.contains(
+            &gone.lost("Call the Quadratique MCP tool `server.start`, then call this tool again.")
+        ) && !session.stderr.contains("the server answered"),
         "{session:?}"
     );
     assert_eq!(
         skills["skills"]["error"],
         format!(
             "the projects could not be listed: {}",
-            gone.lost("Run the command again: it starts the server.")
+            gone.lost("Run `quadratique server start`, then run the command again.")
         ),
         "{skills}"
     );

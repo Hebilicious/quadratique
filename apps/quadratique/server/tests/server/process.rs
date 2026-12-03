@@ -39,7 +39,7 @@ async fn the_web_app_listens_only_on_loopback() {
 
     assert!(address.ip().is_loopback(), "{address}");
     for elsewhere in ["0.0.0.0:0", "[::1]:0"] {
-        let refused = server::start(&paths, elsewhere.parse().unwrap()).await;
+        let refused = server::start(&paths, server::Ui::at(elsewhere.parse().unwrap())).await;
         assert!(
             matches!(refused, Err(server::ServerError::NotLoopback(_))),
             "{elsewhere}"

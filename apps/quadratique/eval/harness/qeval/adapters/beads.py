@@ -221,6 +221,10 @@ def finding_states(sb: Sandbox, repo: Path) -> dict[str, bool]:
     return common.finding_states(_listed(sb, repo))
 
 
+def start(sb: Sandbox, repo: Path) -> None:
+    pass  # embedded Dolt: no server process
+
+
 def stop(sb: Sandbox, repo: Path) -> None:
     pass  # embedded Dolt: no server process
 

@@ -7,7 +7,7 @@
       "surfaces": [
         "cli"
       ],
-      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket.",
+      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
       "options": {
         "cli": {
           "aliases": {
@@ -50,14 +50,8 @@
             "release": {
               "capability": "issue.release"
             },
-            "serve": {
-              "capability": "server.run"
-            },
             "show": {
               "capability": "issue.get"
-            },
-            "ui": {
-              "capability": "server.ui"
             },
             "upgrade": {
               "capability": "program.upgrade"
@@ -71,7 +65,7 @@
       "surfaces": [
         "mcp"
       ],
-      "description": "Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history."
+      "description": "Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history. The MCP server runs `server.start` itself, and calls the server for each other tool."
     },
     "socket": {
       "surfaces": [
@@ -2708,7 +2702,7 @@
       ]
     },
     "program.upgrade": {
-      "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
+      "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
       "audience": [
         "cli"
       ],
@@ -2959,31 +2953,32 @@
         }
       }
     },
-    "server.run": {
-      "description": "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without `port`, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). Writes its pid and database to standard error, and nothing to standard output.",
+    "server.pair": {
+      "description": "A one-time link that lets one more browser into the web app (`link`, valid 60 seconds and once), with the address of the web app (`url`): the proxy origin when the server has one. When there is a desktop, it hands the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error. A browser that was let in keeps its token across restarts until server.sign-out. `NoUi` when the server runs without the web app. Starts no server.",
       "audience": [
         "cli"
       ],
-      "input": {
-        "additionalProperties": false,
-        "properties": {
-          "port": {
-            "description": "The web app's loopback port, 0 letting the system choose. With it, the server reads and keeps no port.",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "take-over": {
-            "description": "First stop the server that owns the home, of any build, while no command can start another. A supervisor that keeps the server up runs this.",
-            "type": "boolean"
-          }
-        },
-        "title": "ServerRunInput",
+      "output": {
+        "title": "ServerPaired",
         "type": "object"
+      },
+      "failures": {
+        "NoUi": {
+          "properties": {
+            "message": {
+              "description": "What to do: run server.stop, then server.start with `ui`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "type": "object"
+        }
       }
     },
     "server.sign-out": {
-      "description": "A new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
+      "description": "A new token for the web app, which signs every browser out; server.pair lets one in again. Starts no server.",
       "audience": [
         "cli"
       ],
@@ -2992,8 +2987,102 @@
         "type": "object"
       }
     },
+    "server.start": {
+      "description": "Start the server of this home, the only way to start it: no other command or tool starts one. Its flags are its settings, and nothing is saved. In the background by default: the answer comes once the server serves, with `started: true` and its `pid`. Without `ui`, it listens on no TCP port, and agents and commands reach it on the socket in its data folder. With `ui`, it also serves the web app on 127.0.0.1:<ui> from its start, gives a one-time link that lets a browser in (`link`, valid 60 seconds and once) and opens it when there is a desktop (`opened`). A server that runs already with the same flags is fine: `started: false`, and no link (server.pair gives one). Without any flag, any server that runs is fine. With other flags it is refused with `RunsWithOtherSettings`: run server.stop first. A port that another program holds is `PortInUse`. Agents that are told that no server runs call this with no input.",
+      "audience": [
+        "cli",
+        "mcp"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "foreground": {
+            "description": "Run the server in this process until SIGINT or SIGTERM, for systemd or launchd. Refused with `AlreadyRunning` while a server runs. Never pass it as an agent.",
+            "type": "boolean"
+          },
+          "origin": {
+            "description": "The address a browser uses to reach the web app through a reverse proxy, such as http://quadratique.localhost: http or https, a host, and a port when it is not the scheme's own. The web app then also answers there, and its links use it. Any name works; the browser's token protects the data. Only with `ui`.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "ui": {
+            "description": "Serve the web app on this port of 127.0.0.1, which a reverse proxy can target; 0 lets the system choose. Without it, no TCP port.",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "title": "ServerStartInput",
+        "type": "object"
+      },
+      "output": {
+        "title": "ServerStarted",
+        "type": "object"
+      },
+      "failures": {
+        "AlreadyRunning": {
+          "properties": {
+            "message": {
+              "description": "What to do: run server.stop, then start again.",
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pid",
+            "message"
+          ],
+          "type": "object"
+        },
+        "PortInUse": {
+          "properties": {
+            "message": {
+              "description": "What to do: give another port, or stop the program that holds it.",
+              "type": "string"
+            },
+            "port": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "port",
+            "message"
+          ],
+          "type": "object"
+        },
+        "RunsWithOtherSettings": {
+          "properties": {
+            "message": {
+              "description": "What to do: run server.stop, then start again.",
+              "type": "string"
+            },
+            "origin": {
+              "description": "The proxy origin of the server that runs, when it has one.",
+              "maxLength": 300,
+              "minLength": 1,
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            },
+            "ui": {
+              "description": "The port of the web app of the server that runs, when it has one.",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pid",
+            "message"
+          ],
+          "type": "object"
+        }
+      }
+    },
     "server.status": {
-      "description": "Whether the server of this home runs, and the address of its web app (`web`) while that listens. Starts no server.",
+      "description": "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address of its web app (`web`) and its log. Starts no server.",
       "audience": [
         "cli"
       ],
@@ -3010,47 +3099,6 @@
       ],
       "output": {
         "title": "ServerStopped",
-        "type": "object"
-      }
-    },
-    "server.strict.off": {
-      "description": "Back to the default from the next start of the server, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Starts no server.",
-      "audience": [
-        "cli"
-      ],
-      "output": {
-        "title": "ServerStrict",
-        "type": "object"
-      }
-    },
-    "server.strict.on": {
-      "description": "For a machine whose other accounts you do not trust: from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart, and quadratique ui --open lets the browser in again. Starts no server.",
-      "audience": [
-        "cli"
-      ],
-      "output": {
-        "title": "ServerStrict",
-        "type": "object"
-      }
-    },
-    "server.ui": {
-      "description": "Make sure the server runs and its web app listens, and give the address of the web app (`url`), a one-time link that lets a browser in (`link`, valid 60 seconds and once), and `addressKept`: whether the server keeps that address across restarts (false under server strict on). With `open`: instead of giving the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
-      "audience": [
-        "cli"
-      ],
-      "input": {
-        "additionalProperties": false,
-        "properties": {
-          "open": {
-            "description": "Open the browser at the link, and give no link.",
-            "type": "boolean"
-          }
-        },
-        "title": "ServerUiInput",
-        "type": "object"
-      },
-      "output": {
-        "title": "ServerUi",
         "type": "object"
       }
     },
@@ -3368,7 +3416,7 @@
       }
     },
     "workspace.init": {
-      "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
+      "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
       "audience": [
         "cli"
       ],
@@ -3382,7 +3430,7 @@
             "type": "string"
           },
           "dry-run": {
-            "description": "Write nothing, start no server, and answer what init would do.",
+            "description": "Write nothing, and answer what init would do.",
             "type": "boolean"
           },
           "key": {

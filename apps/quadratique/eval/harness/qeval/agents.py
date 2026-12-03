@@ -107,6 +107,11 @@ class Existing:
         self.sb = sandbox.Sandbox(root, adapter.NAME, adapter.binaries(quadratique_bin)).create()
         self.repo = root / "tally"
         self.worktrees = {a: root / a for a in scripted.AGENTS if (root / a).exists()}
+        try:
+            self.adapter.start(self.sb, self.repo)
+        except BaseException:
+            self.stop()
+            raise
 
     def stop(self) -> None:
         try:

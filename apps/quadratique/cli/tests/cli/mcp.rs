@@ -90,7 +90,7 @@ impl Client {
 
 #[test]
 fn an_agent_over_mcp_reads_its_instructions_then_finds_claims_and_finishes_seeded_work() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("tooling");
     home.quadratique(&repository.root)
@@ -203,7 +203,7 @@ fn an_agent_over_mcp_reads_its_instructions_then_finds_claims_and_finishes_seede
 
 #[test]
 fn rule_4_an_agent_over_mcp_gives_the_humans_words_on_every_move_that_human_only_guards() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "DEM", "--name", "Demo"])
@@ -299,7 +299,7 @@ fn seeded(home: &Home, repository: &Repository, titles: &[&str]) -> Vec<String> 
 
 #[test]
 fn a_session_started_in_the_main_checkout_claims_for_a_worktree_it_names_and_then_works_from_it() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Sandboxed"]);
     let [issue] = ids.as_slice() else {
@@ -362,7 +362,7 @@ fn a_session_started_in_the_main_checkout_claims_for_a_worktree_it_names_and_the
 
 #[test]
 fn a_claim_that_fails_leaves_the_session_where_it_started_and_records_nothing() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Free", "Held"]);
     let [free, held] = ids.as_slice() else {
@@ -424,7 +424,7 @@ fn a_claim_that_fails_leaves_the_session_where_it_started_and_records_nothing() 
 
 #[test]
 fn repeating_a_claim_whose_reply_was_lost_moves_the_session_and_changes_nothing_on_the_server() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let ids = seeded(&home, &repository, &["Lost reply"]);
     let [issue] = ids.as_slice() else {
@@ -465,4 +465,59 @@ fn repeating_a_claim_whose_reply_was_lost_moves_the_session_and_changes_nothing_
 
     agent.process.close_stdin();
     assert_eq!(agent.process.finish().code, 0);
+}
+
+/// No server runs when the harness starts `quadratique mcp`: the session starts anyway, a forwarded tool names the tool
+/// that starts the server, and once the agent calls `server.start` the same tool works. An agent never runs the server
+/// in the foreground.
+#[test]
+fn quadratique_mcp_with_no_server_starts_and_its_server_start_tool_starts_the_server() {
+    let home = Home::new();
+    let repository = Repository::new();
+    let mut agent = Client::start(
+        home.quadratique(&repository.root)
+            .args(["mcp"])
+            .spawn_interactive(),
+    );
+
+    let listed = agent.request("tools/list", json!({}));
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("the tools")
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        names.contains(&"server.start") && names.contains(&"workspace.instructions"),
+        "{listed}"
+    );
+    let unavailable = agent.refusal("workspace.instructions", json!({}));
+    let foreground = agent.refusal("server.start", json!({ "foreground": true }));
+    let servers_after_the_refusal = home.servers();
+    let started = agent.tool("server.start", json!({}));
+    let instructions = agent.tool("workspace.instructions", json!({}));
+
+    let unavailable: Value = serde_json::from_str(&unavailable).expect("a JSON refusal");
+    assert_eq!(
+        unavailable,
+        json!({
+            "kind": "unavailable",
+            "message": "No Quadratique server runs. Call the Quadratique MCP tool `server.start` with no input, then call this tool again.",
+        })
+    );
+    let foreground: Value = serde_json::from_str(&foreground).expect("a JSON refusal");
+    assert_eq!(foreground["kind"], "invalid-input", "{foreground}");
+    assert_eq!(servers_after_the_refusal, Vec::<u32>::new());
+    assert_eq!(started["started"], true, "{started}");
+    assert_eq!(
+        home.servers(),
+        vec![started["pid"].as_u64().expect("a pid") as u32]
+    );
+    assert_eq!(
+        instructions["worktree"],
+        text(&repository.root),
+        "{instructions}"
+    );
+
+    assert_eq!(agent.finish().code, 0);
 }

@@ -42,3 +42,6 @@ every change to the skill:
    `--stackedOn A` when it builds on A's branch, `--parent P` when it is a part of P, and
    `--discoveredFrom A` only for found work that no `--parent` or `--stackedOn` ties to A.
    `--parent` and `--stackedOn` combine, except on the same issue (`Cycle`).
+10. **A command answers that no Quadratique server runs. What do you do?**
+   Start it yourself: run `quadratique server start`, or call the MCP tool `server.start`, with no
+   other input, then run the command again. Never give it `--foreground`.

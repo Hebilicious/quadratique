@@ -283,6 +283,10 @@ def take_record(sb: Sandbox, repo: Path, issues: list[str]) -> list[dict]:
     return sorted(out, key=lambda e: e["at"])
 
 
+def start(sb: Sandbox, repo: Path) -> None:
+    pass  # its MCP session opens when a call first needs it
+
+
 def stop(sb: Sandbox, repo: Path) -> None:
     for key in [k for k in _sessions if k[0].startswith(str(sb.root))]:
         _sessions.pop(key).close()

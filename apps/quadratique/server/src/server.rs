@@ -28,9 +28,11 @@ use crate::web::{self, WebApp};
 
 mod address;
 mod listener;
+mod origin;
 
-pub use address::{Listen, address_kept, kept_port, set_strict, strict};
+pub use address::Ui;
 pub use listener::Listening;
+pub use origin::ProxyOrigin;
 
 pub const TARGET: &str = "socket";
 pub const BASE: &str = "/socket";
@@ -111,6 +113,10 @@ pub enum ServerError {
     Home(#[from] HomeError),
     #[error("the web app cannot be served: {0}")]
     WebApp(String),
+    #[error(
+        "port {0} of 127.0.0.1 is in use by another program: give another port with --ui, or stop that program"
+    )]
+    PortInUse(u16),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,17 +200,12 @@ pub struct Identity {
     pub executable: Option<Executable>,
     #[serde(default)]
     pub started: Option<Started>,
-    /// The address of the web app, `http://127.0.0.1:<port>/`, once its listener is open: at the start of a server whose
-    /// home was paired before, otherwise at the first `quadratique ui`.
+    /// The address of the web app, `http://127.0.0.1:<port>/`, for a server started with `--ui`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web: Option<String>,
-    /// Whether the web app listens on the port its home keeps, so that the next start asks for the same address.
-    #[serde(
-        default,
-        rename = "addressKept",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub address_kept: Option<bool>,
+    /// The origin a browser uses through a reverse proxy, for a server started with `--origin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 impl Identity {
@@ -249,12 +250,13 @@ impl Executable {
     }
 }
 
-/// Who started the server: a command that needed it, or a person or a supervisor with `quadratique serve`.
+/// How the server was started: in the background by `quadratique server start`, or in the foreground by
+/// `quadratique server start --foreground`, as a terminal or a supervisor such as systemd runs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Started {
-    OnDemand,
-    Serve,
+    Background,
+    Foreground,
 }
 
 fn generation() -> std::io::Result<String> {
@@ -263,20 +265,14 @@ fn generation() -> std::io::Result<String> {
     Ok(bits.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// `GET /server`: the identity fixed at the start, with where the web app listens once it does.
+/// `GET /server`: the identity fixed at the start.
 struct Identify {
     identity: Identity,
-    web: Arc<listener::WebListener>,
 }
 
 impl Identify {
     fn answer(&self) -> Bytes {
-        let mut identity = self.identity.clone();
-        if let Some(listening) = self.web.listening() {
-            identity.web = Some(format!("http://{}/", listening.address));
-            identity.address_kept = Some(listening.kept);
-        }
-        Bytes::from(serde_json::to_vec(&identity).unwrap_or_default())
+        Bytes::from(serde_json::to_vec(&self.identity).unwrap_or_default())
     }
 }
 
@@ -307,7 +303,7 @@ struct Control {
     web: Arc<listener::WebListener>,
 }
 
-/// The body of `POST /server/pair`: whether `ui` opens the link through a bootstrap file.
+/// The body of `POST /server/pair`: whether the command opens the link through a bootstrap file.
 #[derive(Serialize, Deserialize)]
 pub struct PairRequest {
     pub open: bool,
@@ -318,8 +314,6 @@ pub struct PairRequest {
 pub struct SignedOut {
     #[serde(rename = "signedOut")]
     pub signed_out: bool,
-    /// Whether the new bearer lasts across restarts (false in strict mode).
-    pub lasting: bool,
 }
 
 #[cfg(unix)]
@@ -393,8 +387,8 @@ impl Handler for Control {
 
 #[cfg(unix)]
 impl Control {
-    /// A one-time code for the web app. The TCP listener and its routes are served before the code is made, so the
-    /// address and the code that go back together name this server's own listener.
+    /// A one-time code for the web app. The TCP listener and its routes are served from the start, so the address and
+    /// the code that go back together name this server's own listener. A server without a web app refuses with `409`.
     fn pair(&self, request: Request<RequestBody>) -> BoxFuture<'static, Response<ResponseBody>> {
         if request.method() != Method::POST {
             return Box::pin(std::future::ready(json_answer(
@@ -411,18 +405,15 @@ impl Control {
             else {
                 return json_answer(StatusCode::BAD_REQUEST, Bytes::new());
             };
-            let web = match web.open().await {
-                Ok(web) => web,
-                Err(error) => {
-                    return json_answer(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        to_json(&Refusal {
-                            reason: format!("the web app cannot listen: {error}"),
-                        }),
-                    );
-                }
+            let Some(listening) = web.listening() else {
+                return json_answer(
+                    StatusCode::CONFLICT,
+                    to_json(&Refusal {
+                        reason: NO_WEB_APP.to_owned(),
+                    }),
+                );
             };
-            match pairing.issue(web, asked.open) {
+            match pairing.issue(&listening.url(), asked.open) {
                 Ok(issued) => json_answer(StatusCode::OK, to_json(&issued)),
                 Err(error @ pairing::IssueError::TooMany) => json_answer(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -448,13 +439,7 @@ impl Control {
             json_answer(StatusCode::METHOD_NOT_ALLOWED, Bytes::new())
         } else {
             match self.pairing.rotate() {
-                Ok(()) => json_answer(
-                    StatusCode::OK,
-                    to_json(&SignedOut {
-                        signed_out: true,
-                        lasting: self.pairing.lasting(),
-                    }),
-                ),
+                Ok(()) => json_answer(StatusCode::OK, to_json(&SignedOut { signed_out: true })),
                 Err(error) => json_answer(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     to_json(&Refusal {
@@ -486,6 +471,9 @@ fn json_answer(status: StatusCode, body: Bytes) -> Response<ResponseBody> {
     response
 }
 
+/// Why a server without a web app gives no pairing link.
+pub const NO_WEB_APP: &str = "the server runs without the web app: run `quadratique server stop`, then `quadratique server start --ui <port>`";
+
 pub struct Server {
     credentials: Credentials,
     gate: serve::Gate,
@@ -500,19 +488,14 @@ pub struct Server {
 type HomeLock = Arc<File>;
 
 impl Server {
-    /// Where the web app listens, once it does.
+    /// Where the web app listens, for a server started with a web app.
     pub fn web(&self) -> Option<Listening> {
-        self.web.listening()
+        self.web.listening().cloned()
     }
 
     /// The web app's TCP connections open now, each a descriptor of the server.
     pub async fn web_connections(&self) -> usize {
-        self.web.open_connections().await
-    }
-
-    /// Opens the web app's listener, as the first `quadratique ui` does, and gives its address.
-    pub async fn open_web(&self) -> std::io::Result<SocketAddr> {
-        self.web.open().await
+        self.web.open_connections()
     }
 
     pub fn credentials(&self) -> &Credentials {
@@ -537,7 +520,7 @@ impl Server {
         self.watcher.stop().await;
         #[cfg(unix)]
         self.socket.close().await;
-        if let Some(served) = self.web.stop().await {
+        if let Some(served) = self.web.stop() {
             served.close().await;
         }
     }
@@ -545,7 +528,7 @@ impl Server {
     /// Stops accepting on every listener, lets open connections finish for up to `within`, then shuts down.
     #[cfg_attr(not(unix), allow(unused_mut))]
     pub async fn shutdown_draining(mut self, within: Duration) {
-        let mut web = self.web.stop().await;
+        let mut web = self.web.stop();
         let draining_web = async {
             if let Some(served) = web.as_mut() {
                 served.drain(within).await;
@@ -564,14 +547,16 @@ impl Server {
     }
 }
 
-pub fn loopback() -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+/// The web app on a loopback port that the system chooses.
+pub fn loopback() -> Ui {
+    Ui::at(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
 }
 
-pub async fn start(paths: &Paths, address: SocketAddr) -> Result<Server, ServerError> {
+/// Starts the server of `paths`, with its web app where `ui` says, or with none.
+pub async fn start(paths: &Paths, ui: impl Into<Option<Ui>>) -> Result<Server, ServerError> {
     start_with(
         paths,
-        address,
+        ui,
         WebApp::from_env(),
         watcher::EVERY,
         Waits::default(),
@@ -579,42 +564,11 @@ pub async fn start(paths: &Paths, address: SocketAddr) -> Result<Server, ServerE
     .await
 }
 
-/// As `start`, where the home's setting says: on the kept port by default (when it is free), on a fresh one in strict
-/// mode.
-pub async fn start_in_home(paths: &Paths) -> Result<Server, ServerError> {
-    start_listening(
-        paths,
-        Listen::Home,
-        WebApp::from_env(),
-        watcher::EVERY,
-        Waits::default(),
-        Started::Serve,
-    )
-    .await
-}
-
-/// As `start`, in a home that the caller prepared, saying who started the server.
-pub async fn start_by(
-    home: &Prepared,
-    listen: Listen,
-    started: Started,
-) -> Result<Server, ServerError> {
-    start_prepared(
-        home,
-        listen,
-        WebApp::from_env(),
-        watcher::EVERY,
-        Waits::default(),
-        started,
-    )
-    .await
-}
-
-/// As [`start_by`], within what is left of the caller's deadline: a take-over passes the rest of its own, so that the
-/// whole command keeps one deadline.
+/// As [`start`], in a home that the caller prepared, saying how the server was started, within what is left of the
+/// caller's deadline.
 pub async fn start_by_within(
     home: &Prepared,
-    listen: Listen,
+    ui: Option<Ui>,
     started: Started,
     left: Duration,
 ) -> Result<Server, ServerError> {
@@ -623,58 +577,34 @@ pub async fn start_by_within(
         probe: PROBE_LIMIT.min(left),
         ..Waits::default()
     };
-    start_prepared(
-        home,
-        listen,
-        WebApp::from_env(),
-        watcher::EVERY,
-        waits,
-        started,
-    )
-    .await
+    refuse_other_than_loopback(ui.as_ref())?;
+    refuse_without_a_socket()?;
+    start_checked(home, ui, WebApp::from_env(), watcher::EVERY, waits, started).await
 }
 
 pub async fn start_with(
     paths: &Paths,
-    address: SocketAddr,
+    ui: impl Into<Option<Ui>>,
     web_app: WebApp,
     look_every: Duration,
     waits: Waits,
 ) -> Result<Server, ServerError> {
-    start_as(paths, address, web_app, look_every, waits, Started::Serve).await
+    start_as(paths, ui, web_app, look_every, waits, Started::Foreground).await
 }
 
 pub async fn start_as(
     paths: &Paths,
-    address: SocketAddr,
+    ui: impl Into<Option<Ui>>,
     web_app: WebApp,
     look_every: Duration,
     waits: Waits,
     started: Started,
 ) -> Result<Server, ServerError> {
-    start_listening(
-        paths,
-        Listen::On(address),
-        web_app,
-        look_every,
-        waits,
-        started,
-    )
-    .await
-}
-
-async fn start_listening(
-    paths: &Paths,
-    listen: Listen,
-    web_app: WebApp,
-    look_every: Duration,
-    waits: Waits,
-    started: Started,
-) -> Result<Server, ServerError> {
-    refuse_other_than_loopback(listen)?;
+    let ui = ui.into();
+    refuse_other_than_loopback(ui.as_ref())?;
     refuse_without_a_socket()?;
     let home = home::prepare(paths)?;
-    start_checked(&home, listen, web_app, look_every, waits, started).await
+    start_checked(&home, ui, web_app, look_every, waits, started).await
 }
 
 /// Commands and agents reach the server only on its Unix socket, which Windows does not have yet: a named pipe for
@@ -687,32 +617,19 @@ fn refuse_without_a_socket() -> Result<(), ServerError> {
     }
 }
 
-fn refuse_other_than_loopback(listen: Listen) -> Result<(), ServerError> {
-    match listen {
-        Listen::On(address) if !matches!(address, SocketAddr::V4(v4) if v4.ip().is_loopback()) => {
-            Err(ServerError::NotLoopback(address))
+fn refuse_other_than_loopback(ui: Option<&Ui>) -> Result<(), ServerError> {
+    match ui {
+        Some(ui) if !matches!(ui.address, SocketAddr::V4(v4) if v4.ip().is_loopback()) => {
+            Err(ServerError::NotLoopback(ui.address))
         }
         _ => Ok(()),
     }
 }
 
-async fn start_prepared(
-    home: &Prepared,
-    listen: Listen,
-    web_app: WebApp,
-    look_every: Duration,
-    waits: Waits,
-    started: Started,
-) -> Result<Server, ServerError> {
-    refuse_other_than_loopback(listen)?;
-    refuse_without_a_socket()?;
-    start_checked(home, listen, web_app, look_every, waits, started).await
-}
-
 /// Every file of the home is named through `home`, which only `home::prepare` makes.
 async fn start_checked(
     home: &Prepared,
-    listen: Listen,
+    ui: Option<Ui>,
     web_app: WebApp,
     look_every: Duration,
     waits: Waits,
@@ -720,28 +637,13 @@ async fn start_checked(
 ) -> Result<Server, ServerError> {
     web::refuse_overlap(&web_app, home.folder()).map_err(ServerError::WebApp)?;
     let owner: HomeLock = Arc::new(own(home, waits).await?);
-    // Read once, under the home's lock: everything this start does follows this one value.
-    let strict = address::strict(home);
     #[cfg(unix)]
     let (socket_listener, socket_file) = home::bind_socket(home).await?;
     let credentials = Credentials::open(home.credentials())?.holding(Arc::clone(&owner));
     let store = Store::open(home.database())?;
     store.hold_until_closed(Arc::clone(&owner));
     let app = application().map_err(ServerError::Application)?;
-    let identity = Identity {
-        pid: std::process::id(),
-        database: store.path().to_path_buf(),
-        interface: Some(interface()),
-        schema: Some(crate::store::SCHEMA_VERSION),
-        generation: Some(generation()?),
-        control: Some(CONTROL),
-        controls: Some(CONTROLS.to_vec()),
-        executable: Executable::of_this_process(),
-        started: Some(started),
-        web: None,
-        address_kept: None,
-    };
-    let pairing = Pairing::open(home, strict)?;
+    let pairing = Pairing::open(home);
     let watcher = Watcher::start(store.clone(), look_every, GIT_LIMIT, watcher::READ_WAIT);
     let looks = watcher.looks();
     let origin = Origin::default();
@@ -759,22 +661,40 @@ async fn start_checked(
         web::OriginHeader::Required,
     ));
     let gate = serve::Gate::default();
-    let web = listener::WebListener::new(listener::Opening {
-        home: home.clone(),
-        listen,
-        strict,
+    let opening = listener::Opening {
         routes: web_routes,
         request_limit: waits.request,
         gate: gate.clone(),
         origin,
-    });
-    // A browser may hold the token of an earlier pairing: its bookmarks and open tabs must find the web app.
-    if pairing.paired()
-        && let Err(error) = web.open().await
-    {
-        watcher.stop().await;
-        return Err(error.into());
-    }
+    };
+    let web = match listener::WebListener::open(ui.as_ref(), opening) {
+        Ok(web) => Arc::new(web),
+        Err(error) => {
+            watcher.stop().await;
+            return Err(match (&ui, error.kind()) {
+                (Some(ui), std::io::ErrorKind::AddrInUse) => {
+                    ServerError::PortInUse(ui.address.port())
+                }
+                _ => error.into(),
+            });
+        }
+    };
+    let listening = web.listening();
+    let identity = Identity {
+        pid: std::process::id(),
+        database: store.path().to_path_buf(),
+        interface: Some(interface()),
+        schema: Some(crate::store::SCHEMA_VERSION),
+        generation: Some(generation()?),
+        control: Some(CONTROL),
+        controls: Some(CONTROLS.to_vec()),
+        executable: Executable::of_this_process(),
+        started: Some(started),
+        web: listening.map(|listening| format!("http://{}/", listening.address)),
+        origin: listening
+            .and_then(|listening| listening.origin.as_ref())
+            .map(ToString::to_string),
+    };
     let command_line_credentials = credentials.clone();
     let surface = HttpSurface::with_request_context(
         app,
@@ -792,10 +712,7 @@ async fn start_checked(
         },
     );
     let generation = identity.generation.clone().unwrap_or_default();
-    let identify: Arc<dyn Handler> = Arc::new(Identify {
-        identity,
-        web: Arc::clone(&web),
-    });
+    let identify: Arc<dyn Handler> = Arc::new(Identify { identity });
     #[cfg(unix)]
     let socket = {
         let surface: Arc<dyn Handler> = Arc::new(surface);
@@ -1161,12 +1078,6 @@ async fn read_answer(mut stream: impl AsyncRead + Unpin) -> Result<(String, Stri
         Some(status) => Ok((status.to_owned(), body.to_owned())),
         None => Err(malformed("the answer has no status")),
     }
-}
-
-pub async fn run(paths: &Paths, address: SocketAddr) -> Result<(), ServerError> {
-    let server = start(paths, address).await?;
-    until_stopped(server, std::future::pending()).await;
-    Ok(())
 }
 
 /// Serves until SIGINT, SIGTERM, an answered `POST /server/stop` or `cancelled`, then lets open connections finish within

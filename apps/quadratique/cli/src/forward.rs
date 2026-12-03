@@ -1,6 +1,6 @@
-//! The server, as the provider of every capability and event that the command line forwards. It finds or starts the
-//! server on the first call that reaches it, so a command that the command line runs itself, or `--help`, never
-//! starts one.
+//! The server, as the provider of every capability and event that the command line forwards. It finds the server on
+//! the first call that reaches it, and never starts one: with no server, each call fails `unavailable` and names
+//! `quadratique server start`.
 
 use std::sync::Arc;
 

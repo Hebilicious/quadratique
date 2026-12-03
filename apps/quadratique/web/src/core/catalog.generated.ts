@@ -3398,42 +3398,33 @@ function checkProjectUpdateInput(value: unknown, path: Path, issues: Issues): bo
   return issues.length === count;
 }
 
-function checkServerRunInput(value: unknown, path: Path, issues: Issues): boolean {
+function checkServerStartInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
   if (isJsonObject(value)) {
-    if (Object.hasOwn(value, "port")) {
-      const value1 = value["port"];
-      if (!Number.isInteger(value1)) report(issues, [...path, "port"], "must be an integer");
-      if (typeof value1 === "number") {
-        if (value1 < 0) report(issues, [...path, "port"], "must be at least 0");
-        if (value1 > 65535) report(issues, [...path, "port"], "must be at most 65535");
+    if (Object.hasOwn(value, "foreground")) {
+      const value1 = value["foreground"];
+      if (!(typeof value1 === "boolean")) report(issues, [...path, "foreground"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "origin")) {
+      const value2 = value["origin"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "origin"], "must be a string");
+      if (typeof value2 === "string") {
+        if (Array.from(value2).length < 1) report(issues, [...path, "origin"], "must have at least 1 characters");
+        if (Array.from(value2).length > 300) report(issues, [...path, "origin"], "must have at most 300 characters");
       }
     }
-    if (Object.hasOwn(value, "take-over")) {
-      const value2 = value["take-over"];
-      if (!(typeof value2 === "boolean")) report(issues, [...path, "take-over"], "must be a boolean");
-    }
-    for (const key3 of Object.keys(value)) {
-      if (!(["port","take-over"].includes(key3))) {
-        report(issues, [...path, key3], "must not be present");
+    if (Object.hasOwn(value, "ui")) {
+      const value3 = value["ui"];
+      if (!Number.isInteger(value3)) report(issues, [...path, "ui"], "must be an integer");
+      if (typeof value3 === "number") {
+        if (value3 < 0) report(issues, [...path, "ui"], "must be at least 0");
+        if (value3 > 65535) report(issues, [...path, "ui"], "must be at most 65535");
       }
     }
-  }
-  return issues.length === count;
-}
-
-function checkServerUiInput(value: unknown, path: Path, issues: Issues): boolean {
-  const count = issues.length;
-  if (!isJsonObject(value)) report(issues, path, "must be an object");
-  if (isJsonObject(value)) {
-    if (Object.hasOwn(value, "open")) {
-      const value1 = value["open"];
-      if (!(typeof value1 === "boolean")) report(issues, [...path, "open"], "must be a boolean");
-    }
-    for (const key2 of Object.keys(value)) {
-      if (!(["open"].includes(key2))) {
-        report(issues, [...path, key2], "must not be present");
+    for (const key4 of Object.keys(value)) {
+      if (!(["foreground","origin","ui"].includes(key4))) {
+        report(issues, [...path, key4], "must not be present");
       }
     }
   }
@@ -4490,17 +4481,53 @@ export const FailureStatusInUse = app.withJsonSchema(
 );
 export type FailureStatusInUse = typeof FailureStatusInUse.Type;
 
-export const ServerRunInput = app.withJsonSchema(
-  checked(Schema.Struct({ "port": Schema.optionalKey(Schema.Number.annotate({ "description": "The web app's loopback port, 0 letting the system choose. With it, the server reads and keeps no port." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })).check(Schema.isLessThanOrEqualTo(65535).annotate({ "expected": "a value less than or equal to 65535" }))), "take-over": Schema.optionalKey(Schema.Boolean.annotate({ "description": "First stop the server that owns the home, of any build, while no command can start another. A supervisor that keeps the server up runs this." })) }).annotate({ "title": "ServerRunInput" }), checkServerRunInput),
-  { "additionalProperties":false,"properties":{"port":{"description":"The web app's loopback port, 0 letting the system choose. With it, the server reads and keeps no port.","maximum":65535,"minimum":0,"type":"integer"},"take-over":{"description":"First stop the server that owns the home, of any build, while no command can start another. A supervisor that keeps the server up runs this.","type":"boolean"}},"title":"ServerRunInput","type":"object", $defs },
+export const ServerPairOutput = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerPaired" }),
+  { "title":"ServerPaired","type":"object", $defs },
 );
-export type ServerRunInput = typeof ServerRunInput.Type;
+export type ServerPairOutput = typeof ServerPairOutput.Type;
+
+export const FailureNoUi = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "message": Schema.String.annotate({ "description": "What to do: run server.stop, then server.start with `ui`." }), "_tag": Schema.Literal("NoUi") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"message":{"description":"What to do: run server.stop, then server.start with `ui`.","type":"string"}},"required":["message"],"type":"object", $defs },
+);
+export type FailureNoUi = typeof FailureNoUi.Type;
 
 export const ServerSignOutOutput = app.withJsonSchema(
   Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerSignedOut" }),
   { "title":"ServerSignedOut","type":"object", $defs },
 );
 export type ServerSignOutOutput = typeof ServerSignOutOutput.Type;
+
+export const ServerStartInput = app.withJsonSchema(
+  checked(Schema.Struct({ "foreground": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Run the server in this process until SIGINT or SIGTERM, for systemd or launchd. Refused with `AlreadyRunning` while a server runs. Never pass it as an agent." })), "origin": Schema.optionalKey(Schema.String.annotate({ "description": "The address a browser uses to reach the web app through a reverse proxy, such as http://quadratique.localhost: http or https, a host, and a port when it is not the scheme's own. The web app then also answers there, and its links use it. Any name works; the browser's token protects the data. Only with `ui`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(300).annotate({ "expected": "a string with at most 300 code points" }))), "ui": Schema.optionalKey(Schema.Number.annotate({ "description": "Serve the web app on this port of 127.0.0.1, which a reverse proxy can target; 0 lets the system choose. Without it, no TCP port." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(0).annotate({ "expected": "a value greater than or equal to 0" })).check(Schema.isLessThanOrEqualTo(65535).annotate({ "expected": "a value less than or equal to 65535" }))) }).annotate({ "title": "ServerStartInput" }), checkServerStartInput),
+  { "additionalProperties":false,"properties":{"foreground":{"description":"Run the server in this process until SIGINT or SIGTERM, for systemd or launchd. Refused with `AlreadyRunning` while a server runs. Never pass it as an agent.","type":"boolean"},"origin":{"description":"The address a browser uses to reach the web app through a reverse proxy, such as http://quadratique.localhost: http or https, a host, and a port when it is not the scheme's own. The web app then also answers there, and its links use it. Any name works; the browser's token protects the data. Only with `ui`.","maxLength":300,"minLength":1,"type":"string"},"ui":{"description":"Serve the web app on this port of 127.0.0.1, which a reverse proxy can target; 0 lets the system choose. Without it, no TCP port.","maximum":65535,"minimum":0,"type":"integer"}},"title":"ServerStartInput","type":"object", $defs },
+);
+export type ServerStartInput = typeof ServerStartInput.Type;
+
+export const ServerStartOutput = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerStarted" }),
+  { "title":"ServerStarted","type":"object", $defs },
+);
+export type ServerStartOutput = typeof ServerStartOutput.Type;
+
+export const FailureAlreadyRunning = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "message": Schema.String.annotate({ "description": "What to do: run server.stop, then start again." }), "pid": Schema.Int, "_tag": Schema.Literal("AlreadyRunning") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"message":{"description":"What to do: run server.stop, then start again.","type":"string"},"pid":{"type":"integer"}},"required":["pid","message"],"type":"object", $defs },
+);
+export type FailureAlreadyRunning = typeof FailureAlreadyRunning.Type;
+
+export const FailurePortInUse = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "message": Schema.String.annotate({ "description": "What to do: give another port, or stop the program that holds it." }), "port": Schema.Int, "_tag": Schema.Literal("PortInUse") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"message":{"description":"What to do: give another port, or stop the program that holds it.","type":"string"},"port":{"type":"integer"}},"required":["port","message"],"type":"object", $defs },
+);
+export type FailurePortInUse = typeof FailurePortInUse.Type;
+
+export const FailureRunsWithOtherSettings = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "message": Schema.String.annotate({ "description": "What to do: run server.stop, then start again." }), "origin": Schema.optionalKey(Schema.String.annotate({ "description": "The proxy origin of the server that runs, when it has one." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(300).annotate({ "expected": "a string with at most 300 code points" }))), "pid": Schema.Int, "ui": Schema.optionalKey(Schema.Number.annotate({ "description": "The port of the web app of the server that runs, when it has one." }).check(Schema.isInt().annotate({ "expected": "an integer" }))), "_tag": Schema.Literal("RunsWithOtherSettings") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"message":{"description":"What to do: run server.stop, then start again.","type":"string"},"origin":{"description":"The proxy origin of the server that runs, when it has one.","maxLength":300,"minLength":1,"type":"string"},"pid":{"type":"integer"},"ui":{"description":"The port of the web app of the server that runs, when it has one.","type":"integer"}},"required":["pid","message"],"type":"object", $defs },
+);
+export type FailureRunsWithOtherSettings = typeof FailureRunsWithOtherSettings.Type;
 
 export const ServerStatusOutput = app.withJsonSchema(
   Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerStatus" }),
@@ -4513,24 +4540,6 @@ export const ServerStopOutput = app.withJsonSchema(
   { "title":"ServerStopped","type":"object", $defs },
 );
 export type ServerStopOutput = typeof ServerStopOutput.Type;
-
-export const ServerStrictOffOutput = app.withJsonSchema(
-  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerStrict" }),
-  { "title":"ServerStrict","type":"object", $defs },
-);
-export type ServerStrictOffOutput = typeof ServerStrictOffOutput.Type;
-
-export const ServerUiInput = app.withJsonSchema(
-  checked(Schema.Struct({ "open": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Open the browser at the link, and give no link." })) }).annotate({ "title": "ServerUiInput" }), checkServerUiInput),
-  { "additionalProperties":false,"properties":{"open":{"description":"Open the browser at the link, and give no link.","type":"boolean"}},"title":"ServerUiInput","type":"object", $defs },
-);
-export type ServerUiInput = typeof ServerUiInput.Type;
-
-export const ServerUiOutput = app.withJsonSchema(
-  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "ServerUi" }),
-  { "title":"ServerUi","type":"object", $defs },
-);
-export type ServerUiOutput = typeof ServerUiOutput.Type;
 
 export const TokenCreateInput = app.withJsonSchema(
   checked(Schema.Struct({ "file": Schema.String.annotate({ "description": "The absolute path of a file that does not exist yet, outside the server's data folder. The value is written there and nowhere else." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" })), "label": Schema.String.annotate({ "description": "The name of the agent that the token stands for: lowercase letters, digits and single hyphens, as a role. Unique among the tokens, and never the name of one of the server's own actors (`quadratique`, `agent`, `browser`, `human`), else `LabelTaken`." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "title": "TokenCreateInput" }), checkTokenCreateInput),
@@ -4623,8 +4632,8 @@ export const FailureTooManyViews = app.withJsonSchema(
 export type FailureTooManyViews = typeof FailureTooManyViews.Type;
 
 export const WorkspaceInitInput = app.withJsonSchema(
-  checked(Schema.Struct({ "default-branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "dry-run": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Write nothing, start no server, and answer what init would do." })), "key": Schema.optionalKey(Schema.String.annotate({ "description": "The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))), "name": Schema.optionalKey(Schema.String.annotate({ "description": "The project's name. Default: its key." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))) }).annotate({ "title": "WorkspaceInitInput" }), checkWorkspaceInitInput),
-  { "additionalProperties":false,"properties":{"default-branch":{"description":"The branch whose commits are merged work.","maxLength":255,"minLength":1,"type":"string"},"dry-run":{"description":"Write nothing, start no server, and answer what init would do.","type":"boolean"},"key":{"description":"The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything.","maxLength":100,"minLength":1,"type":"string"},"name":{"description":"The project's name. Default: its key.","maxLength":100,"minLength":1,"type":"string"}},"title":"WorkspaceInitInput","type":"object", $defs },
+  checked(Schema.Struct({ "default-branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "dry-run": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Write nothing, and answer what init would do." })), "key": Schema.optionalKey(Schema.String.annotate({ "description": "The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))), "name": Schema.optionalKey(Schema.String.annotate({ "description": "The project's name. Default: its key." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))) }).annotate({ "title": "WorkspaceInitInput" }), checkWorkspaceInitInput),
+  { "additionalProperties":false,"properties":{"default-branch":{"description":"The branch whose commits are merged work.","maxLength":255,"minLength":1,"type":"string"},"dry-run":{"description":"Write nothing, and answer what init would do.","type":"boolean"},"key":{"description":"The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything.","maxLength":100,"minLength":1,"type":"string"},"name":{"description":"The project's name. Default: its key.","maxLength":100,"minLength":1,"type":"string"}},"title":"WorkspaceInitInput","type":"object", $defs },
 );
 export type WorkspaceInitInput = typeof WorkspaceInitInput.Type;
 
@@ -4805,7 +4814,7 @@ export const mcpServe = {
 
 export const programUpgrade = {
   id: "program.upgrade",
-  "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
+  "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
   "audience": ["cli"],
   input: ProgramUpgradeInput,
   output: ProgramUpgradeOutput,
@@ -4837,23 +4846,33 @@ export const projectUpdate = {
   failures: [FailureClaimsHeld, FailureDuplicateStatus, FailureHumanOnly, FailureInvalidMove, FailureMergedBeforeBase, FailureNoWorkingCopy, FailureNotFound, FailureRepositoryBound, FailureStatusInUse],
 } as const;
 
-export const serverRun = {
-  id: "server.run",
-  "description": "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without `port`, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). Writes its pid and database to standard error, and nothing to standard output.",
+export const serverPair = {
+  id: "server.pair",
+  "description": "A one-time link that lets one more browser into the web app (`link`, valid 60 seconds and once), with the address of the web app (`url`): the proxy origin when the server has one. When there is a desktop, it hands the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error. A browser that was let in keeps its token across restarts until server.sign-out. `NoUi` when the server runs without the web app. Starts no server.",
   "audience": ["cli"],
-  input: ServerRunInput,
+  output: ServerPairOutput,
+  failures: [FailureNoUi],
 } as const;
 
 export const serverSignOut = {
   id: "server.sign-out",
-  "description": "A new token for the web app, which signs every browser out; quadratique ui --open lets it in again.",
+  "description": "A new token for the web app, which signs every browser out; server.pair lets one in again. Starts no server.",
   "audience": ["cli"],
   output: ServerSignOutOutput,
 } as const;
 
+export const serverStart = {
+  id: "server.start",
+  "description": "Start the server of this home, the only way to start it: no other command or tool starts one. Its flags are its settings, and nothing is saved. In the background by default: the answer comes once the server serves, with `started: true` and its `pid`. Without `ui`, it listens on no TCP port, and agents and commands reach it on the socket in its data folder. With `ui`, it also serves the web app on 127.0.0.1:<ui> from its start, gives a one-time link that lets a browser in (`link`, valid 60 seconds and once) and opens it when there is a desktop (`opened`). A server that runs already with the same flags is fine: `started: false`, and no link (server.pair gives one). Without any flag, any server that runs is fine. With other flags it is refused with `RunsWithOtherSettings`: run server.stop first. A port that another program holds is `PortInUse`. Agents that are told that no server runs call this with no input.",
+  "audience": ["cli","mcp"],
+  input: ServerStartInput,
+  output: ServerStartOutput,
+  failures: [FailureAlreadyRunning, FailurePortInUse, FailureRunsWithOtherSettings],
+} as const;
+
 export const serverStatus = {
   id: "server.status",
-  "description": "Whether the server of this home runs, and the address of its web app (`web`) while that listens. Starts no server.",
+  "description": "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address of its web app (`web`) and its log. Starts no server.",
   "readOnly": true,
   "audience": ["cli"],
   output: ServerStatusOutput,
@@ -4864,28 +4883,6 @@ export const serverStop = {
   "description": "Stop the server of this home: ask it on the socket, and never signal it.",
   "audience": ["cli"],
   output: ServerStopOutput,
-} as const;
-
-export const serverStrictOff = {
-  id: "server.strict.off",
-  "description": "Back to the default from the next start of the server, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Starts no server.",
-  "audience": ["cli"],
-  output: ServerStrictOffOutput,
-} as const;
-
-export const serverStrictOn = {
-  id: "server.strict.on",
-  "description": "For a machine whose other accounts you do not trust: from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart, and quadratique ui --open lets the browser in again. Starts no server.",
-  "audience": ["cli"],
-  output: ServerStrictOffOutput,
-} as const;
-
-export const serverUi = {
-  id: "server.ui",
-  "description": "Make sure the server runs and its web app listens, and give the address of the web app (`url`), a one-time link that lets a browser in (`link`, valid 60 seconds and once), and `addressKept`: whether the server keeps that address across restarts (false under server strict on). With `open`: instead of giving the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).",
-  "audience": ["cli"],
-  input: ServerUiInput,
-  output: ServerUiOutput,
 } as const;
 
 export const tokenCreate = {
@@ -4949,7 +4946,7 @@ export const viewSave = {
 
 export const workspaceInit = {
   id: "workspace.init",
-  "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
+  "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
   "audience": ["cli"],
   input: WorkspaceInitInput,
   output: WorkspaceInitOutput,
@@ -4989,7 +4986,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectUpdate, serverRun, serverSignOut, serverStatus, serverStop, serverStrictOff, serverStrictOn, serverUi, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceInit, workspaceInitText, workspaceInstructions],
+  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceInit, workspaceInitText, workspaceInstructions],
   events: [issueChanged, viewChanged],
 } as const;
 
@@ -5001,7 +4998,7 @@ export const application = {
       "surfaces": [
         "cli"
       ],
-      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket.",
+      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
       "options": {
         "cli": {
           "aliases": {
@@ -5044,14 +5041,8 @@ export const application = {
             "release": {
               "capability": "issue.release"
             },
-            "serve": {
-              "capability": "server.run"
-            },
             "show": {
               "capability": "issue.get"
-            },
-            "ui": {
-              "capability": "server.ui"
             },
             "upgrade": {
               "capability": "program.upgrade"
@@ -5065,7 +5056,7 @@ export const application = {
       "surfaces": [
         "mcp"
       ],
-      "description": "Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history."
+      "description": "Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history. The MCP server runs `server.start` itself, and calls the server for each other tool."
     },
     "socket": {
       "surfaces": [

@@ -848,30 +848,25 @@ pub struct ProjectUpdateInput {
     pub workflow: Option<Workflow>,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ServerRunInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub port: Option<i64>,
-    #[serde(rename = "take-over")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub take_over: Option<bool>,
-}
+pub type ServerPairOutput = serde_json::Map<String, serde_json::Value>;
 
 pub type ServerSignOutOutput = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ServerStartInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<i64>,
+}
+
+pub type ServerStartOutput = serde_json::Map<String, serde_json::Value>;
 
 pub type ServerStatusOutput = serde_json::Map<String, serde_json::Value>;
 
 pub type ServerStopOutput = serde_json::Map<String, serde_json::Value>;
-
-pub type ServerStrictOffOutput = serde_json::Map<String, serde_json::Value>;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ServerUiInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub open: Option<bool>,
-}
-
-pub type ServerUiOutput = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TokenCreateInput {
@@ -1494,6 +1489,35 @@ impl From<RepositoryBound> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrIn
     fn from(failure: RepositoryBound) -> Self {
         FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::RepositoryBound(failure)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureNoUi {
+    NoUi {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings {
+    AlreadyRunning {
+        message: String,
+        pid: i64,
+    },
+    PortInUse {
+        message: String,
+        port: i64,
+    },
+    RunsWithOtherSettings {
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+        pid: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ui: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -2826,7 +2850,7 @@ pub fn mcp_serve<C>() -> acid_cat_core::Capability<C, (), (), acid_cat_core::NoF
 }
 
 pub fn program_upgrade<C>() -> acid_cat_core::Capability<C, ProgramUpgradeInput, ProgramUpgradeOutput, acid_cat_core::NoFailure, ProgramUpgradeInput> {
-    acid_cat_core::Capability::new("program.upgrade", "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation and the file it runs, and after it asks that generation to stop, so that the next command starts the new build. A server started with quadratique serve is stopped too, and the person restarts it the way they started it. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.")
+    acid_cat_core::Capability::new("program.upgrade", "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.")
         .audience(["cli"])
         .input_schema::<ProgramUpgradeInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3067,30 +3091,31 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
         ])
 }
 
-pub fn server_run<C>() -> acid_cat_core::Capability<C, ServerRunInput, (), acid_cat_core::NoFailure, ServerRunInput> {
-    acid_cat_core::Capability::new("server.run", "Run the server in the foreground, until SIGINT or SIGTERM. Commands and agents reach it on the socket in its data folder; other commands start it in the background when it is not running. Its web app listens on TCP once a browser was let in (quadratique ui): without `port`, on the port this home kept when that port is free, otherwise on one the system chooses, which it keeps (server strict on: a port this home never served, kept nowhere). Writes its pid and database to standard error, and nothing to standard output.")
+pub fn server_pair<C>() -> acid_cat_core::Capability<C, (), ServerPairOutput, FailureNoUi, acid_cat_core::NoInput> {
+    acid_cat_core::Capability::new("server.pair", "A one-time link that lets one more browser into the web app (`link`, valid 60 seconds and once), with the address of the web app (`url`): the proxy origin when the server has one. When there is a desktop, it hands the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error. A browser that was let in keeps its token across restarts until server.sign-out. `NoUi` when the server runs without the web app. Starts no server.")
         .audience(["cli"])
-        .input_schema::<ServerRunInput>(serde_json::json!({
-            "additionalProperties": false,
-            "properties": {
-                "port": {
-                    "description": "The web app's loopback port, 0 letting the system choose. With it, the server reads and keeps no port.",
-                    "maximum": 65535,
-                    "minimum": 0,
-                    "type": "integer"
-                },
-                "take-over": {
-                    "description": "First stop the server that owns the home, of any build, while no command can start another. A supervisor that keeps the server up runs this.",
-                    "type": "boolean"
-                }
-            },
-            "title": "ServerRunInput",
+        .output_schema::<ServerPairOutput>(serde_json::json!({
+            "title": "ServerPaired",
             "type": "object"
         }))
+        .failure_schemas::<FailureNoUi, &str>([
+            ("NoUi", serde_json::json!({
+                "properties": {
+                    "message": {
+                        "description": "What to do: run server.stop, then server.start with `ui`.",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "message"
+                ],
+                "type": "object"
+            })),
+        ])
 }
 
 pub fn server_sign_out<C>() -> acid_cat_core::Capability<C, (), ServerSignOutOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
-    acid_cat_core::Capability::new("server.sign-out", "A new token for the web app, which signs every browser out; quadratique ui --open lets it in again.")
+    acid_cat_core::Capability::new("server.sign-out", "A new token for the web app, which signs every browser out; server.pair lets one in again. Starts no server.")
         .audience(["cli"])
         .output_schema::<ServerSignOutOutput>(serde_json::json!({
             "title": "ServerSignedOut",
@@ -3098,8 +3123,100 @@ pub fn server_sign_out<C>() -> acid_cat_core::Capability<C, (), ServerSignOutOut
         }))
 }
 
+pub fn server_start<C>() -> acid_cat_core::Capability<C, ServerStartInput, ServerStartOutput, FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings, ServerStartInput> {
+    acid_cat_core::Capability::new("server.start", "Start the server of this home, the only way to start it: no other command or tool starts one. Its flags are its settings, and nothing is saved. In the background by default: the answer comes once the server serves, with `started: true` and its `pid`. Without `ui`, it listens on no TCP port, and agents and commands reach it on the socket in its data folder. With `ui`, it also serves the web app on 127.0.0.1:<ui> from its start, gives a one-time link that lets a browser in (`link`, valid 60 seconds and once) and opens it when there is a desktop (`opened`). A server that runs already with the same flags is fine: `started: false`, and no link (server.pair gives one). Without any flag, any server that runs is fine. With other flags it is refused with `RunsWithOtherSettings`: run server.stop first. A port that another program holds is `PortInUse`. Agents that are told that no server runs call this with no input.")
+        .audience(["cli", "mcp"])
+        .input_schema::<ServerStartInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "foreground": {
+                    "description": "Run the server in this process until SIGINT or SIGTERM, for systemd or launchd. Refused with `AlreadyRunning` while a server runs. Never pass it as an agent.",
+                    "type": "boolean"
+                },
+                "origin": {
+                    "description": "The address a browser uses to reach the web app through a reverse proxy, such as http://quadratique.localhost: http or https, a host, and a port when it is not the scheme's own. The web app then also answers there, and its links use it. Any name works; the browser's token protects the data. Only with `ui`.",
+                    "maxLength": 300,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "ui": {
+                    "description": "Serve the web app on this port of 127.0.0.1, which a reverse proxy can target; 0 lets the system choose. Without it, no TCP port.",
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                }
+            },
+            "title": "ServerStartInput",
+            "type": "object"
+        }))
+        .output_schema::<ServerStartOutput>(serde_json::json!({
+            "title": "ServerStarted",
+            "type": "object"
+        }))
+        .failure_schemas::<FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings, &str>([
+            ("AlreadyRunning", serde_json::json!({
+                "properties": {
+                    "message": {
+                        "description": "What to do: run server.stop, then start again.",
+                        "type": "string"
+                    },
+                    "pid": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "pid",
+                    "message"
+                ],
+                "type": "object"
+            })),
+            ("PortInUse", serde_json::json!({
+                "properties": {
+                    "message": {
+                        "description": "What to do: give another port, or stop the program that holds it.",
+                        "type": "string"
+                    },
+                    "port": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "port",
+                    "message"
+                ],
+                "type": "object"
+            })),
+            ("RunsWithOtherSettings", serde_json::json!({
+                "properties": {
+                    "message": {
+                        "description": "What to do: run server.stop, then start again.",
+                        "type": "string"
+                    },
+                    "origin": {
+                        "description": "The proxy origin of the server that runs, when it has one.",
+                        "maxLength": 300,
+                        "minLength": 1,
+                        "type": "string"
+                    },
+                    "pid": {
+                        "type": "integer"
+                    },
+                    "ui": {
+                        "description": "The port of the web app of the server that runs, when it has one.",
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "pid",
+                    "message"
+                ],
+                "type": "object"
+            })),
+        ])
+}
+
 pub fn server_status<C>() -> acid_cat_core::Capability<C, (), ServerStatusOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
-    acid_cat_core::Capability::new("server.status", "Whether the server of this home runs, and the address of its web app (`web`) while that listens. Starts no server.")
+    acid_cat_core::Capability::new("server.status", "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address of its web app (`web`) and its log. Starts no server.")
         .read_only()
         .audience(["cli"])
         .output_schema::<ServerStatusOutput>(serde_json::json!({
@@ -3113,44 +3230,6 @@ pub fn server_stop<C>() -> acid_cat_core::Capability<C, (), ServerStopOutput, ac
         .audience(["cli"])
         .output_schema::<ServerStopOutput>(serde_json::json!({
             "title": "ServerStopped",
-            "type": "object"
-        }))
-}
-
-pub fn server_strict_off<C>() -> acid_cat_core::Capability<C, (), ServerStrictOffOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
-    acid_cat_core::Capability::new("server.strict.off", "Back to the default from the next start of the server, which takes a new address and a new token, so each browser is let in once more with quadratique ui --open; after that the server keeps both across restarts. Starts no server.")
-        .audience(["cli"])
-        .output_schema::<ServerStrictOffOutput>(serde_json::json!({
-            "title": "ServerStrict",
-            "type": "object"
-        }))
-}
-
-pub fn server_strict_on<C>() -> acid_cat_core::Capability<C, (), ServerStrictOffOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
-    acid_cat_core::Capability::new("server.strict.on", "For a machine whose other accounts you do not trust: from the next start of the server, each start takes an address it never served and a new token, so open tabs and bookmarks of the web app stop working at each restart, and quadratique ui --open lets the browser in again. Starts no server.")
-        .audience(["cli"])
-        .output_schema::<ServerStrictOffOutput>(serde_json::json!({
-            "title": "ServerStrict",
-            "type": "object"
-        }))
-}
-
-pub fn server_ui<C>() -> acid_cat_core::Capability<C, ServerUiInput, ServerUiOutput, acid_cat_core::NoFailure, ServerUiInput> {
-    acid_cat_core::Capability::new("server.ui", "Make sure the server runs and its web app listens, and give the address of the web app (`url`), a one-time link that lets a browser in (`link`, valid 60 seconds and once), and `addressKept`: whether the server keeps that address across restarts (false under server strict on). With `open`: instead of giving the link, hand the opener (xdg-open, or open on macOS) a file only this account can read, which sends the browser to the link; `opened: true` means only that the opener ran and exited without an error, not that a browser read the file (a sandboxed browser may not reach the data folder: then run quadratique ui and open its link). A browser that was let in keeps its token, and stays in across restarts until server sign-out (in strict mode, until the next restart).")
-        .audience(["cli"])
-        .input_schema::<ServerUiInput>(serde_json::json!({
-            "additionalProperties": false,
-            "properties": {
-                "open": {
-                    "description": "Open the browser at the link, and give no link.",
-                    "type": "boolean"
-                }
-            },
-            "title": "ServerUiInput",
-            "type": "object"
-        }))
-        .output_schema::<ServerUiOutput>(serde_json::json!({
-            "title": "ServerUi",
             "type": "object"
         }))
 }
@@ -3459,7 +3538,7 @@ pub fn view_save<C>() -> acid_cat_core::Capability<C, ViewSaveInput, SavedViews,
 }
 
 pub fn workspace_init<C>() -> acid_cat_core::Capability<C, WorkspaceInitInput, WorkspaceInitOutput, acid_cat_core::NoFailure, WorkspaceInitInput> {
-    acid_cat_core::Capability::new("workspace.init", "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.")
+    acid_cat_core::Capability::new("workspace.init", "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.")
         .audience(["cli"])
         .input_schema::<WorkspaceInitInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3471,7 +3550,7 @@ pub fn workspace_init<C>() -> acid_cat_core::Capability<C, WorkspaceInitInput, W
                     "type": "string"
                 },
                 "dry-run": {
-                    "description": "Write nothing, start no server, and answer what init would do.",
+                    "description": "Write nothing, and answer what init would do.",
                     "type": "boolean"
                 },
                 "key": {
@@ -3701,13 +3780,11 @@ pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
         .capability(project_create())
         .capability(project_list())
         .capability(project_update())
-        .capability(server_run())
+        .capability(server_pair())
         .capability(server_sign_out())
+        .capability(server_start())
         .capability(server_status())
         .capability(server_stop())
-        .capability(server_strict_off())
-        .capability(server_strict_on())
-        .capability(server_ui())
         .capability(token_create())
         .capability(token_list())
         .capability(token_revoke())
@@ -3730,7 +3807,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "cli",
             acid_cat_core::Target {
                 surfaces: vec!["cli".into()],
-                description: Some("The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket.".into()),
+                description: Some("The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.".into()),
                 options: Some(serde_json::json!({
                     "cli": {
                         "aliases": {
@@ -3773,14 +3850,8 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                             "release": {
                                 "capability": "issue.release"
                             },
-                            "serve": {
-                                "capability": "server.run"
-                            },
                             "show": {
                                 "capability": "issue.get"
-                            },
-                            "ui": {
-                                "capability": "server.ui"
                             },
                             "upgrade": {
                                 "capability": "program.upgrade"
@@ -3795,7 +3866,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "mcp",
             acid_cat_core::Target {
                 surfaces: vec!["mcp".into()],
-                description: Some("Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history.".into()),
+                description: Some("Coding agents, through the MCP server that `quadratique mcp` starts: the agent interface, to find work, claim it, record it, finish it with evidence, and read the history. The MCP server runs `server.start` itself, and calls the server for each other tool.".into()),
                 options: None,
             },
         )

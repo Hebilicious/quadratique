@@ -1,5 +1,5 @@
 //! `server status` gives one answer for each state of the socket (docs/decisions/0004-…, §2), from fake servers on
-//! the socket's name.
+//! the socket's name, and the settings of a real server.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -10,6 +10,8 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::support::{Home, free, outside};
+
+const ORIGIN: &str = "http://quadratique.localhost";
 
 fn status(home: &Home) -> Value {
     home.quadratique(outside().path())
@@ -67,7 +69,7 @@ fn identity(home: &Home, database: &Path, control: u32) -> Value {
         "schema": 1,
         "generation": "0123456789abcdef0123456789abcdef",
         "control": control,
-        "started": "serve",
+        "started": "foreground",
     })
 }
 
@@ -190,4 +192,63 @@ fn the_lock_tells_a_starting_server_from_a_stopped_home() {
         not_ready_while_free.get("starting").is_none(),
         "{not_ready_while_free}"
     );
+}
+
+#[test]
+fn with_no_server_status_says_how_to_start_one_and_where_its_log_goes() {
+    let home = Home::new();
+
+    let answer = status(&home);
+
+    let folder = home.path().canonicalize().expect("a real path");
+    assert_eq!(
+        answer,
+        json!({
+            "running": false,
+            "database": folder.join("workspace.db"),
+            "start": "quadratique server start",
+            "log": folder.join("server.log"),
+        })
+    );
+    assert!(home.servers().is_empty());
+}
+
+#[test]
+fn status_reports_the_settings_the_server_was_started_with() {
+    let home = Home::new();
+    let started = home.start_server(&["--ui", "0", "--origin", ORIGIN]);
+    let pid = started["pid"].as_u64().expect("a pid");
+    let port = started["ui"].as_u64().expect("the port of the web app");
+
+    let answer = status(&home);
+
+    let folder = home.path().canonicalize().expect("a real path");
+    assert_eq!(
+        (&answer["running"], &answer["pid"], &answer["started"]),
+        (&json!(true), &json!(pid), &json!("background")),
+        "{answer}"
+    );
+    assert_eq!(
+        (&answer["ui"], &answer["origin"], &answer["web"]),
+        (
+            &json!(port),
+            &json!(ORIGIN),
+            &json!(format!("http://127.0.0.1:{port}/"))
+        ),
+        "{answer}"
+    );
+    assert_eq!(answer["log"], json!(folder.join("server.log")), "{answer}");
+    assert!(answer.get("addressKept").is_none(), "{answer}");
+}
+
+#[test]
+fn status_of_a_server_without_ui_names_no_web_app() {
+    let home = Home::started();
+
+    let answer = status(&home);
+
+    assert_eq!(answer["running"], true, "{answer}");
+    for absent in ["ui", "origin", "web", "addressKept"] {
+        assert!(answer.get(absent).is_none(), "{absent}: {answer}");
+    }
 }

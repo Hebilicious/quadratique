@@ -14,14 +14,15 @@ It has these parts:
 - The `quadratique` command line, and an MCP server for agents (`quadratique mcp`).
 - A web app (Vue) that the server serves.
 - A skill that `quadratique init` writes into a repository, so agents learn to use Quadratique.
-- An install script with a systemd user unit.
+- An install script that copies the binary, and starts and installs nothing.
 - An evaluation harness that compares Quadratique with the trackers lific and Beads.
 
 ## Quick start
 
 You need:
 
-- Linux with a running systemd user manager (`systemctl --user status` answers).
+- Linux or macOS. On Linux, a systemd user manager (`systemctl --user status` answers) keeps the
+  server running after a reboot; on macOS, launchd does.
 - git, a C compiler and the zlib development files: the store engine is compiled from C. On
   Debian or Ubuntu: `sudo apt install git build-essential zlib1g-dev`.
 - [proto](https://moonrepo.dev/proto), which installs the other tools at the versions that
@@ -32,23 +33,45 @@ git clone https://github.com/Hebilicious/quadratique
 cd quadratique
 proto use                            # installs moon, Node.js, pnpm, Rust, Pkl, Java, Python and uv
 pnpm install                         # installs the JavaScript dependencies
-moon run quadratique-install:install   # builds the binary, installs it and starts the user service
+moon run quadratique-install:install   # builds the binary and installs it
 ```
 
 To install a prebuilt binary instead, with no toolchain, see "Install from a release" in
 [`apps/quadratique/README.md`](apps/quadratique/README.md).
 
 The install puts the binary in `~/.local/bin/quadratique` (or `$XDG_BIN_HOME/quadratique`): that
-folder must be on your `PATH`. Then, in the git repository where your agents work:
+folder must be on your `PATH`. Then three steps, each once:
+
+1. Start the server, with the web app on port 4000 and the address your browser will use:
+
+   ```sh
+   quadratique server start --ui 4000 --origin http://quadratique.localhost
+   ```
+
+   It opens a link that lets this browser in (without a desktop, open the `link` it gives). Both
+   flags are optional: with none, the server serves agents and commands only. Nothing is saved:
+   the flags are the settings.
+2. Keep it running after a reboot: paste the command of "Keep the server running after a reboot" in
+   [`apps/quadratique/README.md`](apps/quadratique/README.md). It writes a systemd user unit (or a
+   LaunchAgent on macOS) that runs `quadratique server start --foreground` with the same flags.
+3. Tell Caddy, once, to send the address to the port:
+
+   ```caddy
+   http://quadratique.localhost {
+   	reverse_proxy 127.0.0.1:4000
+   }
+   ```
+
+The web app is then at `http://quadratique.localhost`. Agents that find no server running start it
+themselves (`quadratique server start`, or the MCP tool `server.start`). Then, in the git
+repository where your agents work:
 
 ```sh
 quadratique init --key ABC --name "My project"
-quadratique ui --open
 ```
 
 `init` writes the skill to `.agents/skills/quadratique/`, adds one line to `AGENTS.md` and creates
-the project. `ui --open` opens the web app in your browser through `xdg-open`; without a desktop,
-`quadratique ui` prints the address to open.
+the project.
 
 ## Documentation
 

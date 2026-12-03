@@ -1,6 +1,6 @@
 #!/bin/sh
 # Puts the quadratique binary on the PATH: copies it to $XDG_BIN_HOME/quadratique, or ~/.local/bin/quadratique. It
-# starts nothing: the first command starts the server. The README says how to keep the server up after a reboot.
+# starts nothing: `quadratique server start` starts the server. The README says how to keep the server up after a reboot.
 set -eu
 
 fail() {
@@ -47,7 +47,7 @@ echo "Installed $installed."
 if [ "$replaced" = yes ]; then
   case $("$installed" server status 2> /dev/null || true) in
     *'"running":true'*)
-      echo "A Quadratique server runs for this data folder: it keeps running the earlier build until \`quadratique server stop\`, and the next command then starts this one."
+      echo "A Quadratique server runs for this data folder: it keeps running the earlier build until \`quadratique server stop\`; then \`quadratique server start\` starts this one."
       ;;
   esac
 fi

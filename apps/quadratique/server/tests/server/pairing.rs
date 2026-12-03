@@ -1,5 +1,5 @@
-//! Pairing through the real server: `ui`'s request on the socket, `POST /session` and the bearer on TCP, the token
-//! file across restarts, the sign-out and strict mode. docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4.
+//! Pairing through the real server: the request of `server start --ui` and `server pair` on the socket, `POST /session`
+//! and the bearer on TCP, the token file across restarts, and the sign-out. docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md, §4.
 
 use std::path::Path;
 
@@ -284,7 +284,7 @@ async fn a_bearer_that_is_not_the_current_one_or_none_gets_401_on_both_targets_a
     assert_eq!(stream.status, 401, "{}", stream.body);
     assert_eq!(stream.header("WWW-Authenticate"), Some("Bearer"));
     assert!(
-        stream.body.contains("quadratique ui --open"),
+        stream.body.contains("quadratique server pair"),
         "{}",
         stream.body
     );
@@ -418,7 +418,7 @@ async fn the_bearer_survives_a_restart_and_a_sign_out_replaces_it() {
     assert_eq!(on_disk.trim(), bearer);
     assert_eq!(after_restart, 200);
     assert!(
-        matches!(signed_out, Ok(Asked::Answered(ref answer)) if answer.signed_out && answer.lasting),
+        matches!(signed_out, Ok(Asked::Answered(ref answer)) if answer.signed_out),
         "{signed_out:?}"
     );
     assert_eq!(after_sign_out, 401);
@@ -428,30 +428,6 @@ async fn the_bearer_survives_a_restart_and_a_sign_out_replaces_it() {
     let kept = admitted(&again, &renewed).await;
     again.shutdown().await;
     assert_eq!(kept, 200, "the new bearer did not survive a restart");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn in_strict_mode_the_bearer_changes_at_each_start_and_no_token_file_is_kept() {
-    let site = Restartable::new();
-    server::set_strict(&prepared(site.home.path()), true).expect("strict on");
-    let first = site.start().await;
-    let bearer = site.bearer(&first).await;
-    first.shutdown().await;
-
-    let restarted = site.start().await;
-    let renewed = site.bearer(&restarted).await;
-    let after_restart = admitted(&restarted, &bearer).await;
-    let renewed_admitted = admitted(&restarted, &renewed).await;
-    restarted.shutdown().await;
-
-    assert_eq!(after_restart, 401);
-    assert_eq!(renewed_admitted, 200);
-    assert!(
-        !prepared(site.home.path())
-            .folder()
-            .join("web-token")
-            .exists()
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -572,89 +548,33 @@ async fn after_a_sign_out_a_stream_of_the_new_token_delivers_and_a_stream_withou
     assert_eq!(without_token, Some(401));
 }
 
-/// A server that only agents use answers them on its socket and listens on no TCP port: its identity names no web app.
-/// The first `quadratique ui` opens the listener, then makes the code.
+/// A server started without a web app answers agents on its socket, listens on no TCP port, and gives no pairing
+/// link: it says how to start it with one, and makes no token.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_server_that_only_agents_use_listens_on_no_tcp_port_until_ui_asks() {
-    let site = Restartable::new();
-    let server = site.start().await;
-    let before = server::identity_over_socket(&prepared(site.home.path()))
-        .await
-        .expect("the identity on the socket");
-    let token_before = prepared(site.home.path())
-        .folder()
-        .join("web-token")
-        .exists();
+async fn a_server_without_a_web_app_gives_no_link_and_makes_no_token() {
+    let home = private_home();
+    let server = within(
+        "the server's start",
+        server::start(
+            &Paths::in_home(home.path()).expect("an absolute home"),
+            None,
+        ),
+    )
+    .await
+    .expect("the server starts");
 
-    let issued = pair(site.home.path(), false).await;
-    let after = server::identity_over_socket(&prepared(site.home.path()))
+    let identity = server::identity_over_socket(&prepared(home.path()))
         .await
         .expect("the identity on the socket");
+    let asked = server::pair_over_socket(&prepared(home.path()), false).await;
     let open = server.web();
     server.shutdown().await;
 
-    assert_eq!(
-        before.web, None,
-        "a server that no browser used listens on TCP"
-    );
-    assert!(!token_before, "a server that no browser used made a token");
-    let open = open.expect("ui opened the web app's listener");
-    assert_eq!(issued.url, format!("http://{}/", open.address));
-    assert_eq!(after.web_address(), Some(open.address));
-}
-
-/// Once a browser was let in, a restart listens at its start, on the address it kept, so that a bookmark and an open
-/// tab work with nothing run, and the bearer the browser keeps is admitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn after_a_pairing_a_restart_listens_at_its_start_on_the_kept_address_and_admits_the_bearer()
-{
-    let site = Restartable::new();
-    let home = prepared(site.home.path());
-    let as_a_person_starts = || {
-        within(
-            "the server's start",
-            server::start_by(&home, server::Listen::Home, server::Started::Serve),
-        )
+    assert_eq!(identity.web, None);
+    assert_eq!(open, None);
+    let Ok(Asked::Refused(reason)) = asked else {
+        panic!("a server without a web app gave a link: {asked:?}");
     };
-    let first = as_a_person_starts().await.expect("the server starts");
-    let bearer = site.bearer(&first).await;
-    let address = listening(&first);
-    first.shutdown().await;
-
-    let restarted = as_a_person_starts().await.expect("the server restarts");
-    let at_start = restarted.web();
-    let admitted = admitted(&restarted, &bearer).await;
-    restarted.shutdown().await;
-
-    assert_eq!(
-        at_start,
-        Some(server::Listening {
-            address,
-            kept: true
-        })
-    );
-    assert_eq!(admitted, 200);
-}
-
-/// In strict mode a restart keeps no bearer, so it listens only once `ui` asks, on an address it never served.
-#[tokio::test(flavor = "multi_thread")]
-async fn in_strict_mode_a_restart_listens_only_once_ui_asks_on_an_address_it_never_served() {
-    let site = Restartable::new();
-    server::set_strict(&prepared(site.home.path()), true).expect("strict on");
-    let first = site.start().await;
-    let bearer = site.bearer(&first).await;
-    let address = listening(&first);
-    first.shutdown().await;
-
-    let restarted = site.start().await;
-    let at_start = restarted.web();
-    let renewed = site.bearer(&restarted).await;
-    let moved = listening(&restarted);
-    let stale = admitted(&restarted, &bearer).await;
-    restarted.shutdown().await;
-
-    assert_eq!(at_start, None);
-    assert_ne!(moved, address);
-    assert_ne!(renewed, bearer);
-    assert_eq!(stale, 401);
+    assert!(reason.contains("--ui"), "{reason}");
+    assert!(!prepared(home.path()).folder().join("web-token").exists());
 }

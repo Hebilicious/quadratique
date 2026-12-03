@@ -1,10 +1,11 @@
 //! One test per row of the state table in docs/decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md,
-//! §2: what `server status`, a command that needs the server ("ensure"), `server stop` and `serve --take-over` do in
-//! each state. Fake servers on the socket's name, and a lock the test holds, make each state; a [`Watch`] on the home
-//! tells the test when a command has looked at the home, so no test sleeps to wait for a state.
+//! §2: what `server status`, a command that needs the server ("find"), `server stop`, `server start` and
+//! `server start --foreground` do in each state. Only `server start` starts a server: a command that finds none fails.
+//! Fake servers on the socket's name, and a lock the test holds, make each state; a [`Watch`] on the home tells the
+//! test when a command has looked at the home, so no test sleeps to wait for a state.
 //!
 //! One row has its test elsewhere: two starters at once (`server_life.rs`,
-//! `commands_that_start_together_in_a_fresh_home_share_one_server`).
+//! `server_starts_that_run_together_in_a_fresh_home_share_one_server_and_one_says_it_started_it`).
 
 use std::fs::{File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,9 +18,12 @@ use serde_json::{Value, json};
 
 use crate::support::{
     HANG_GUARD, Home, Process, Run, Step, Watch, await_exit, free, outside, stop_listening,
+    typed_failure,
 };
 
 const UNAVAILABLE: i32 = 4;
+const NO_SERVER: &str =
+    "No Quadratique server runs. Run `quadratique server start`, then run this command again.";
 const GENERATION: &str = "0123456789abcdef0123456789abcdef";
 const FAKE_PID: u32 = 4242;
 
@@ -78,12 +82,19 @@ fn identity(home: &Home, interface: &str, control: u32, controls: &[u32]) -> Val
         "generation": GENERATION,
         "control": control,
         "controls": controls,
-        "started": "serve",
+        "started": "foreground",
     })
 }
 
 fn this_build(home: &Home) -> Value {
     identity(home, &quadratique_server::app::interface(), 2, &[2])
+}
+
+/// A server of this build started with `--ui 9`.
+fn this_build_with_a_web_app(home: &Home) -> Value {
+    let mut identity = this_build(home);
+    identity["web"] = json!("http://127.0.0.1:9/");
+    identity
 }
 
 fn another_build(home: &Home) -> Value {
@@ -155,7 +166,7 @@ impl Fake {
                     .push(first.clone());
                 let mut stream = stream;
                 if first.starts_with("POST /server/pair ") {
-                    // As a server answers `ui`: the address of its web app, and a link with a code.
+                    // As a server answers `server pair`: the address of its web app, and a link with a code.
                     let paired = json!({
                         "url": "http://127.0.0.1:9/",
                         "link": "http://127.0.0.1:9/#pair=code",
@@ -255,6 +266,17 @@ fn served_by(home: &Home, process: &mut Process) -> u32 {
     pid
 }
 
+/// A command that finds no server fails, names `server start`, and starts nothing.
+fn finds_no_server(home: &Home) {
+    let refused = run(home, &["project", "list"]);
+    assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
+    assert_eq!(message(&refused), NO_SERVER, "{refused:?}");
+}
+
+fn tag(refused: &Run) -> Value {
+    typed_failure(refused)["_tag"].clone()
+}
+
 fn stop_real(home: &Home, pid: u32) {
     let stopped = run(home, &["server", "stop"]).ok();
     assert_eq!(stopped["stopped"], true, "{stopped}");
@@ -263,30 +285,41 @@ fn stop_real(home: &Home, pid: u32) {
 }
 
 #[test]
-fn row_no_socket_and_a_free_lock_status_is_not_running_stop_finds_nothing_ensure_and_take_over_serve()
- {
+fn row_no_socket_and_a_free_lock_is_not_running_a_command_fails_and_server_start_serves() {
     let home = Home::new();
-    assert_eq!(status(&home)["running"], false);
+    let free = status(&home);
+    assert_eq!(
+        (&free["running"], &free["start"]),
+        (&json!(false), &json!("quadratique server start")),
+        "{free}"
+    );
     let stopped = run(&home, &["server", "stop"]).ok();
     assert_eq!(stopped["stopped"], false, "{stopped}");
     assert!(
         !home.path().join("start.lock").exists(),
         "a stop of a free home reserved a start"
     );
+    finds_no_server(&home);
+    nothing_started(&home);
 
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
-    let pid = served_by(&home, &mut take_over);
+    let mut foreground = spawn(&home, &["server", "start", "--foreground"]);
+    let pid = served_by(&home, &mut foreground);
     let serving = status(&home);
     assert_eq!(
         (&serving["running"], &serving["pid"], &serving["started"]),
-        (&json!(true), &json!(pid), &json!("serve")),
+        (&json!(true), &json!(pid), &json!("foreground")),
         "{serving}"
     );
     stop_real(&home, pid);
+    assert_eq!(foreground.finish().ok()["stopped"], true);
 
-    run(&home, &["project", "list"]).ok();
-    let on_demand = status(&home);
-    assert_eq!(on_demand["started"], "on-demand", "{on_demand}");
+    let started = run(&home, &["server", "start"]).ok();
+    let in_the_background = status(&home);
+    assert_eq!(
+        (&in_the_background["pid"], &in_the_background["started"]),
+        (&started["pid"], &json!("background")),
+        "{in_the_background}"
+    );
 }
 
 #[test]
@@ -302,8 +335,10 @@ fn row_a_stale_socket_and_a_free_lock_is_not_running_and_the_next_server_replace
     );
     assert_eq!(status(&home)["running"], false);
     assert_eq!(run(&home, &["server", "stop"]).ok()["stopped"], false);
+    finds_no_server(&home);
+    assert!(home.servers().is_empty());
 
-    run(&home, &["project", "list"]).ok();
+    run(&home, &["server", "start"]).ok();
 
     // A file system may give the new socket the inode number of the stale one, so the proof of the replacement is
     // that the name now reaches a listener.
@@ -314,8 +349,8 @@ fn row_a_stale_socket_and_a_free_lock_is_not_running_and_the_next_server_replace
     stop_real(&home, pid);
 
     stop_listening(fake_socket(&home));
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
-    let pid = served_by(&home, &mut take_over);
+    let mut foreground = spawn(&home, &["server", "start", "--foreground"]);
+    let pid = served_by(&home, &mut foreground);
     assert_eq!(status(&home)["pid"], pid);
     stop_real(&home, pid);
 }
@@ -335,38 +370,77 @@ fn row_a_held_lock_without_a_socket_is_starting_and_each_command_waits_for_ready
         "{starting}"
     );
 
-    // ensure, then ready: it uses the server that answers, and starts nothing.
+    // find, then ready: `server pair` uses the server that answers, and starts nothing.
     let mut watch = Watch::of(&home);
-    let ui = spawn(&home, &["ui"]);
+    let pair = spawn(&home, &["server", "pair"]);
+    watch.await_steps(&[Step::Opened("server.lock")]);
+    let fake = Fake::start(
+        fake_socket(&home),
+        http("200 OK", &this_build_with_a_web_app(&home).to_string()),
+        None,
+    );
+    let answered = pair.finish().ok();
+    assert_eq!(
+        answered,
+        json!({ "url": "http://127.0.0.1:9/", "link": "http://127.0.0.1:9/#pair=code", "opened": false })
+    );
+    // The identity that the wait found, the identity again for its web app, and the pairing.
+    assert_eq!(
+        fake.requests(),
+        [
+            "GET /server HTTP/1.1",
+            "GET /server HTTP/1.1",
+            "POST /server/pair HTTP/1.1"
+        ]
+    );
+    nothing_started(&home);
+    std::fs::remove_file(home.path().join("server.sock")).expect("the fake socket goes");
+
+    // find, then freed: no server, and the command starts none.
+    watch.clear();
+    let command = spawn(&home, &["project", "list"]);
+    watch.await_steps(&[Step::Opened("server.lock")]);
+    free(held);
+    let refused = command.finish();
+    assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
+    assert_eq!(message(&refused), NO_SERVER, "{refused:?}");
+    nothing_started(&home);
+
+    // server start, then ready: it finds the server that answers, and starts none.
+    let held = hold_the_home(&home);
+    watch.clear();
+    let start = spawn(&home, &["server", "start"]);
     watch.await_steps(&[Step::Opened("server.lock")]);
     let fake = Fake::start(
         fake_socket(&home),
         http("200 OK", &this_build(&home).to_string()),
         None,
     );
-    let answered = ui.finish().ok();
-    assert_eq!(answered["url"], "http://127.0.0.1:9/", "{answered}");
-    // The identity, the pairing, and the identity again for whether the address is kept.
+    let found = start.finish().ok();
     assert_eq!(
-        fake.requests(),
-        [
-            "GET /server HTTP/1.1",
-            "POST /server/pair HTTP/1.1",
-            "GET /server HTTP/1.1"
-        ]
+        (&found["started"], &found["pid"]),
+        (&json!(false), &json!(FAKE_PID)),
+        "{found}"
+    );
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|request| request.starts_with("GET /server ")),
+        "{:?}",
+        fake.requests()
     );
     nothing_started(&home);
     std::fs::remove_file(home.path().join("server.sock")).expect("the fake socket goes");
 
-    // ensure, then freed: back to the first row under the start lock.
+    // server start, then freed: back to the first row, under the start lock.
     watch.clear();
-    let ui = spawn(&home, &["ui"]);
+    let start = spawn(&home, &["server", "start"]);
     watch.await_steps(&[Step::Opened("server.lock")]);
-    drop(held);
-    let started = ui.finish().ok();
-    let serving = status(&home);
-    assert_eq!(serving["web"], started["url"], "{serving}");
-    let pid = serving["pid"].as_u64().expect("a pid") as u32;
+    free(held);
+    let started = start.finish().ok();
+    assert_eq!(started["started"], true, "{started}");
+    let pid = started["pid"].as_u64().expect("a pid") as u32;
+    assert_eq!(status(&home)["pid"], pid);
     stop_real(&home, pid);
 
     // stop, then freed: nothing to stop.
@@ -399,13 +473,13 @@ fn row_a_held_lock_without_a_socket_is_starting_and_each_command_waits_for_ready
     );
     std::fs::remove_file(home.path().join("server.sock")).expect("the fake socket goes");
 
-    // take-over: as for stop, then serve.
+    // server start --foreground, then freed: it reserves the start, waits for the home, then serves.
     let held = hold_the_home(&home);
     watch.clear();
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
+    let mut foreground = spawn(&home, &["server", "start", "--foreground"]);
     watch.await_steps(&[Step::Opened("start.lock"), Step::Opened("server.lock")]);
-    drop(held);
-    let pid = served_by(&home, &mut take_over);
+    free(held);
+    let pid = served_by(&home, &mut foreground);
     assert_eq!(status(&home)["pid"], pid);
     stop_real(&home, pid);
 }
@@ -420,12 +494,14 @@ fn row_a_stalled_socket_is_never_replaced_and_its_message_says_how_to_recover() 
     assert_eq!(status(&home)["stalled"], true);
     let ensured = run(&home, &["project", "list"]);
     let stopped = run(&home, &["server", "stop"]);
-    let taken_over = run(&home, &["serve", "--take-over"]);
+    let started = run(&home, &["server", "start"]);
+    let foreground = run(&home, &["server", "start", "--foreground"]);
 
     for (refused, outcome) in [
         (&ensured, "Nothing was started."),
         (&stopped, "Nothing was stopped."),
-        (&taken_over, "Nothing was started."),
+        (&started, "Nothing was started."),
+        (&foreground, "Nothing was started."),
     ] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
         let message = message(refused);
@@ -449,9 +525,10 @@ fn row_a_malformed_identity_is_never_replaced_nor_stopped() {
     assert_eq!(status(&home)["malformed"], true);
     let ensured = run(&home, &["project", "list"]);
     let stopped = run(&home, &["server", "stop"]);
-    let taken_over = run(&home, &["serve", "--take-over"]);
+    let started = run(&home, &["server", "start"]);
+    let foreground = run(&home, &["server", "start", "--foreground"]);
 
-    for refused in [&ensured, &stopped, &taken_over] {
+    for refused in [&ensured, &stopped, &started, &foreground] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
         assert!(
             message(refused).contains("is not a Quadratique server"),
@@ -485,9 +562,10 @@ fn row_a_server_of_another_database_is_never_replaced_nor_stopped() {
     assert_eq!(status(&home)["otherDatabase"], "/elsewhere/workspace.db");
     let ensured = run(&home, &["project", "list"]);
     let stopped = run(&home, &["server", "stop"]);
-    let taken_over = run(&home, &["serve", "--take-over"]);
+    let started = run(&home, &["server", "start"]);
+    let foreground = run(&home, &["server", "start", "--foreground"]);
 
-    for refused in [&ensured, &stopped, &taken_over] {
+    for refused in [&ensured, &stopped, &started, &foreground] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
         assert!(
             message(refused).contains("serves another database, /elsewhere/workspace.db"),
@@ -504,8 +582,8 @@ fn row_a_server_of_another_database_is_never_replaced_nor_stopped() {
     assert!(!home.path().join("server.log").exists());
 }
 
-/// Same control version, another interface: commands refuse it and name `server stop`, which stops its generation;
-/// a take-over stops it, then serves.
+/// Same control version, another interface: commands and `server start` refuse it and name `server stop`, which stops
+/// its generation; `server start --foreground` finds a server that runs. Then `server start` starts this build's.
 #[test]
 fn row_a_server_of_another_build_is_refused_by_commands_and_stopped_by_its_generation() {
     let home = Home::new();
@@ -518,12 +596,25 @@ fn row_a_server_of_another_build_is_refused_by_commands_and_stopped_by_its_gener
 
     assert_eq!(status(&home)["sameInterface"], false);
     let ensured = run(&home, &["project", "list"]);
-    assert_eq!(ensured.code, UNAVAILABLE, "{ensured:?}");
-    assert!(
-        message(&ensured).contains("Run `quadratique server stop`"),
-        "{ensured:?}"
-    );
+    let started = run(&home, &["server", "start"]);
+    for refused in [&ensured, &started] {
+        assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
+        assert!(
+            message(refused).contains("Run `quadratique server stop`"),
+            "{refused:?}"
+        );
+    }
     nothing_started(&home);
+    let foreground = run(&home, &["server", "start", "--foreground"]);
+    assert_eq!(tag(&foreground), "AlreadyRunning");
+    assert_eq!(typed_failure(&foreground)["pid"], FAKE_PID);
+    assert!(
+        fake.requests()
+            .iter()
+            .all(|request| request.starts_with("GET /server ")),
+        "{:?}",
+        fake.requests()
+    );
 
     let stopped = run(&home, &["server", "stop"]).ok();
     assert_eq!(
@@ -537,18 +628,8 @@ fn row_a_server_of_another_build_is_refused_by_commands_and_stopped_by_its_gener
     );
     std::fs::remove_file(home.path().join("server.sock")).expect("the fake socket goes");
 
-    let held = hold_the_home(&home);
-    let fake = Fake::start(
-        fake_socket(&home),
-        http("200 OK", &another_build(&home).to_string()),
-        Some(held),
-    );
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
-    let pid = served_by(&home, &mut take_over);
-    assert_eq!(
-        fake.requests().last().map(String::as_str),
-        Some("POST /server/stop HTTP/1.1")
-    );
+    let started = run(&home, &["server", "start"]).ok();
+    let pid = started["pid"].as_u64().expect("a pid") as u32;
     let serving = status(&home);
     assert_eq!(
         (&serving["pid"], &serving["sameInterface"]),
@@ -593,10 +674,10 @@ fn row_a_server_without_this_control_version_is_another_build_and_stopped_by_its
     );
 }
 
-/// A control version this build does not know: commands say to upgrade; a stop happens only when the server still
-/// lists this build's version; a take-over never replaces a newer server with an older one.
+/// A control version this build does not know: commands and `server start` say to upgrade; a stop happens only when the
+/// server still lists this build's version; `server start --foreground` finds a server that runs.
 #[test]
-fn row_a_newer_server_is_stopped_only_when_it_lists_this_control_version_and_never_taken_over() {
+fn row_a_newer_server_is_stopped_only_when_it_lists_this_control_version_and_never_replaced() {
     let home = Home::new();
     let held = hold_the_home(&home);
     let interface = quadratique_server::app::interface();
@@ -609,7 +690,8 @@ fn row_a_newer_server_is_stopped_only_when_it_lists_this_control_version_and_nev
     assert_eq!(status(&home)["newer"], true);
     let ensured = run(&home, &["project", "list"]);
     let refused_stop = run(&home, &["server", "stop"]);
-    for refused in [&ensured, &refused_stop] {
+    let refused_start = run(&home, &["server", "start"]);
+    for refused in [&ensured, &refused_stop, &refused_start] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
         assert!(
             message(refused).contains("Upgrade this command line"),
@@ -635,12 +717,9 @@ fn row_a_newer_server_is_stopped_only_when_it_lists_this_control_version_and_nev
         ),
         Some(held),
     );
-    let taken_over = run(&home, &["serve", "--take-over"]);
-    assert_eq!(taken_over.code, UNAVAILABLE, "{taken_over:?}");
-    assert!(
-        message(&taken_over).contains("Nothing was started."),
-        "{taken_over:?}"
-    );
+    let foreground = run(&home, &["server", "start", "--foreground"]);
+    assert_eq!(tag(&foreground), "AlreadyRunning");
+    assert!(home.servers().is_empty());
     let stopped = run(&home, &["server", "stop"]).ok();
     assert_eq!(
         (&stopped["stopped"], &stopped["generation"]),
@@ -654,44 +733,47 @@ fn row_a_newer_server_is_stopped_only_when_it_lists_this_control_version_and_nev
     assert!(home.servers().is_empty());
 }
 
-/// The server of this build: commands use it, `server stop` stops its generation, and a take-over stops it, waits
-/// for the home to be free, then serves with a new generation.
+/// The server of this build: commands use it, `server start` finds it, `server start --foreground` refuses to serve
+/// beside it, and `server stop` stops its generation.
 #[test]
-fn row_a_server_of_this_build_is_used_stopped_by_its_generation_and_taken_over_by_a_new_generation()
-{
+fn row_a_server_of_this_build_is_used_found_by_server_start_and_stopped_by_its_generation() {
     let home = Home::new();
+    run(&home, &["server", "start"]).ok();
+    let serving = status(&home);
+    let pid = serving["pid"].as_u64().expect("a pid") as u32;
     run(&home, &["project", "list"]).ok();
-    let old = status(&home);
-    let old_pid = old["pid"].as_u64().expect("a pid") as u32;
-    run(&home, &["project", "list"]).ok();
-    assert_eq!(home.servers(), vec![old_pid]);
 
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
-    let new_pid = served_by(&home, &mut take_over);
-
-    await_exit(old_pid);
-    let old_log =
-        std::fs::read_to_string(home.path().join("server.log")).expect("the old server's log");
-    assert!(
-        !old_log.contains("could not stop listening"),
-        "the stopped server could not close a listener: {old_log}"
-    );
-    let new = status(&home);
+    let found = run(&home, &["server", "start"]).ok();
     assert_eq!(
-        (&new["pid"], &new["started"]),
-        (&json!(new_pid), &json!("serve")),
-        "{new}"
+        (&found["started"], &found["pid"]),
+        (&json!(false), &json!(pid)),
+        "{found}"
     );
-    assert_ne!(new["generation"], old["generation"]);
-    assert_eq!(home.servers(), vec![new_pid]);
-    stop_real(&home, new_pid);
+    let foreground = run(&home, &["server", "start", "--foreground"]);
+    assert_eq!(tag(&foreground), "AlreadyRunning");
+    assert_eq!(typed_failure(&foreground)["pid"], pid);
+    let after = status(&home);
+    assert_eq!(
+        (&after["pid"], &after["generation"]),
+        (&json!(pid), &serving["generation"]),
+        "{after}"
+    );
+    assert_eq!(home.servers(), vec![pid]);
+
+    stop_real(&home, pid);
+    let log = std::fs::read_to_string(home.path().join("server.log")).expect("the server's log");
+    assert!(
+        !log.contains("could not stop listening"),
+        "the stopped server could not close a listener: {log}"
+    );
+    assert!(home.servers().is_empty());
 }
 
-/// The handoff of a take-over, held at a step the test controls: the old server has accepted the stop and still
-/// holds the home. The take-over keeps `start.lock` through it, so a `serve` started then waits for the lock, and
-/// once the take-over's server is ready, finds the home owned. A command started then uses the new server.
+/// A stop, held at a step the test controls: the old server has accepted the stop and still holds the home. The stop
+/// keeps `start.lock` through it, so a `server start` started then waits, and once the home is free, starts the new
+/// server.
 #[test]
-fn a_take_over_hands_off_with_no_other_starter_in_between() {
+fn a_server_start_behind_a_stop_waits_for_the_home_to_be_free_then_starts_once() {
     let home = Home::new();
     let held = hold_the_home(&home);
     let (release, released) = mpsc::channel();
@@ -701,33 +783,30 @@ fn a_take_over_hands_off_with_no_other_starter_in_between() {
         Some(held),
         OnStop::HoldUntil(released),
     );
-    let mut watch = Watch::of(&home);
-    let mut take_over = spawn(&home, &["serve", "--take-over"]);
+    let stop = spawn(&home, &["server", "stop"]);
     old.await_stop_request();
     assert!(
         !start_lock_is_free(&home),
-        "a command could start a server while the take-over hands the home over"
+        "a command could start a server while the stop waits for the home"
     );
+    crate::support::await_until("the old server stops listening", || {
+        UnixStream::connect(home.path().join("server.sock")).is_err()
+    });
 
-    watch.clear();
-    let contender = spawn(&home, &["serve"]);
-    watch.await_steps(&[Step::Opened("start.lock")]);
-    let during = spawn(&home, &["ui"]);
+    let start = spawn(&home, &["server", "start"]);
     release.send(()).expect("the old server lets go");
-    let new_pid = served_by(&home, &mut take_over);
 
-    let refused = contender.finish();
-    assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
-    assert!(
-        message(&refused).contains("another server owns the database"),
-        "{refused:?}"
+    let stopped = stop.finish().ok();
+    assert_eq!(
+        (&stopped["stopped"], &stopped["pid"]),
+        (&json!(true), &json!(FAKE_PID)),
+        "{stopped}"
     );
-    let answered = during.finish().ok();
-    let new = status(&home);
-    assert_eq!(new["pid"], new_pid, "{new}");
-    assert_eq!(answered["url"], new["web"], "{answered}");
-    assert_eq!(home.servers(), vec![new_pid]);
-    stop_real(&home, new_pid);
+    let started = start.finish().ok();
+    assert_eq!(started["started"], true, "{started}");
+    let pid = started["pid"].as_u64().expect("a pid") as u32;
+    assert_eq!(home.servers(), vec![pid]);
+    stop_real(&home, pid);
 }
 
 /// A stop that saw generation A, then waited for `start.lock` while a handoff published B, stops nothing: it says
@@ -915,7 +994,7 @@ fn a_server_that_does_not_serve_the_stop_request_is_named_with_how_to_end_it() {
 }
 
 /// A lock that cannot be looked at is the row "reachable: false" with a reason that names it: status answers, and no
-/// command starts or stops anything.
+/// command, `server start` included, starts or stops anything.
 #[test]
 fn a_lock_path_that_cannot_be_used_is_unreachable_and_named() {
     let home = Home::new();
@@ -924,17 +1003,20 @@ fn a_lock_path_that_cannot_be_used_is_unreachable_and_named() {
 
     let status = status(&home);
     let ensured = run(&home, &["project", "list"]);
+    let started = run(&home, &["server", "start"]);
     let stopped = run(&home, &["server", "stop"]);
 
     assert_eq!(status["reachable"], false, "{status}");
     let reason = status["reason"].as_str().expect("a reason");
     let lock = lock.canonicalize().expect("the lock's path");
     assert!(reason.contains(&lock.display().to_string()), "{reason}");
-    assert_eq!(ensured.code, UNAVAILABLE, "{ensured:?}");
-    assert!(
-        message(&ensured).contains("Nothing was started"),
-        "{ensured:?}"
-    );
+    for refused in [&ensured, &started] {
+        assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
+        assert!(
+            message(refused).contains("Nothing was started"),
+            "{refused:?}"
+        );
+    }
     assert_eq!(stopped.code, UNAVAILABLE, "{stopped:?}");
     assert!(
         message(&stopped).contains("Nothing was stopped"),

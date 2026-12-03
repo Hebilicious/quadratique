@@ -6,7 +6,7 @@ const LINE: &str = "We use Quadratique for issues: every task is an issue there.
 #[test]
 fn init_writes_the_skill_and_the_line_and_creates_the_bound_project_and_a_second_run_changes_nothing()
  {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
 
     let first = home
@@ -86,7 +86,7 @@ fn init_writes_the_skill_and_the_line_and_creates_the_bound_project_and_a_second
 
 #[test]
 fn init_appends_the_line_to_an_agents_file_and_takes_the_key_from_the_folder_and_commits_nothing() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     std::fs::write(
         repository.root.join("AGENTS.md"),
@@ -138,7 +138,7 @@ fn stdout_of(directory: &std::path::Path, command: &str) -> String {
 
 #[test]
 fn the_printed_commit_commits_only_the_two_files_and_leaves_other_staged_work_staged() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     std::fs::write(repository.root.join("notes.txt"), "staged, not mine\n").unwrap();
     git(&repository.root, &["add", "notes.txt"]);
@@ -162,7 +162,7 @@ fn the_printed_commit_commits_only_the_two_files_and_leaves_other_staged_work_st
 
 #[test]
 fn a_skill_file_the_person_changed_is_left_as_it_is_and_reported_different() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let skill = repository.root.join(".agents/skills/quadratique/SKILL.md");
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
@@ -188,7 +188,7 @@ fn a_skill_file_the_person_changed_is_left_as_it_is_and_reported_different() {
 
 #[test]
 fn the_printed_commit_runs_from_a_subdirectory_and_reads_its_paths_literally() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let docs = repository.root.join("docs");
     std::fs::create_dir(&docs).unwrap();
@@ -208,7 +208,7 @@ fn the_printed_commit_runs_from_a_subdirectory_and_reads_its_paths_literally() {
 
 #[test]
 fn an_agents_file_that_links_outside_the_repository_is_refused_before_any_change() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let outside = tempfile::tempdir().unwrap();
     let configuration = outside.path().join("CLAUDE.md");
@@ -233,7 +233,7 @@ fn an_agents_file_that_links_outside_the_repository_is_refused_before_any_change
 
 #[test]
 fn a_project_key_the_catalog_refuses_is_refused_before_any_change() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
 
     let refused = home
@@ -258,7 +258,7 @@ fn a_project_key_the_catalog_refuses_is_refused_before_any_change() {
 
 #[test]
 fn a_project_key_that_another_repository_has_is_refused_before_any_change() {
-    let home = Home::new();
+    let home = Home::started();
     let first = Repository::new();
     let second = Repository::new();
     home.quadratique(&first.root)
@@ -283,7 +283,7 @@ fn a_project_key_that_another_repository_has_is_refused_before_any_change() {
 #[test]
 fn an_agents_file_that_leads_to_a_path_that_is_not_utf8_is_refused_before_any_change() {
     use std::os::unix::ffi::OsStrExt;
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let target = repository
         .root
@@ -304,7 +304,7 @@ fn an_agents_file_that_leads_to_a_path_that_is_not_utf8_is_refused_before_any_ch
 
 #[test]
 fn an_agents_file_that_links_to_the_skills_path_is_refused_before_any_change() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     std::os::unix::fs::symlink(
         ".agents/skills/quadratique/SKILL.md",
@@ -330,7 +330,7 @@ fn an_agents_file_that_links_to_the_skills_path_is_refused_before_any_change() {
 
 #[test]
 fn an_agents_file_that_links_inside_the_repository_is_written_through() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     std::fs::create_dir(repository.root.join("docs")).unwrap();
     std::fs::write(repository.root.join("docs/AGENTS.md"), "# Agents\n").unwrap();
@@ -354,7 +354,7 @@ fn an_agents_file_that_links_inside_the_repository_is_written_through() {
 #[test]
 fn when_the_last_write_fails_the_answer_says_what_was_done_and_a_second_run_finishes() {
     use std::os::unix::fs::PermissionsExt;
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let agents = repository.root.join("AGENTS.md");
     std::fs::write(&agents, "# Agents\n").unwrap();
@@ -391,7 +391,7 @@ fn when_the_last_write_fails_the_answer_says_what_was_done_and_a_second_run_fini
 
 #[test]
 fn the_default_branch_comes_from_the_flag_else_from_the_branch_of_the_main_worktree() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     git(&repository.root, &["branch", "-m", "main", "master"]);
 

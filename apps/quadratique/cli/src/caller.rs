@@ -78,11 +78,11 @@ impl Lost {
     }
 
     pub fn for_a_command(&self) -> String {
-        self.said("Run the command again: it starts the server.")
+        self.said("Run `quadratique server start`, then run the command again.")
     }
 
     pub fn for_a_tool(&self) -> String {
-        self.said("Call the tool again: the next call starts the server.")
+        self.said("Call the Quadratique MCP tool `server.start`, then call this tool again.")
     }
 }
 
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(
             lost.for_a_command(),
             format!(
-                "The Quadratique server stopped after it was found on {}, before it answered. Run the command again: it starts the server.",
+                "The Quadratique server stopped after it was found on {}, before it answered. Run `quadratique server start`, then run the command again.",
                 socket.display()
             )
         );

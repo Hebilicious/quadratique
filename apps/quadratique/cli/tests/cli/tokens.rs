@@ -6,7 +6,7 @@ fn holds(text: &str, value: &str) -> bool {
 
 #[test]
 fn the_owner_creates_lists_and_revokes_a_token_and_its_value_stays_in_its_file() {
-    let home = Home::new();
+    let home = Home::started();
     let elsewhere = outside();
     let file = elsewhere.path().join("deploy.token");
     let file_text = file.display().to_string();

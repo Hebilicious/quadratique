@@ -8,7 +8,7 @@ const WORDS: &str = "Yes, MIT. Close it.";
 #[test]
 fn rule_4_an_agent_on_the_command_line_moves_an_issue_assigned_to_the_human_only_at_high_confidence()
  {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "DEM", "--name", "Demo"])
@@ -131,7 +131,7 @@ fn rule_4_the_skill_says_the_words_are_what_the_human_said_to_the_agent_in_this_
 
 #[test]
 fn rule_4_the_old_name_issue_close_takes_the_humans_words_as_issue_finish_does() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let worktree = repository.worktree("audit");
     home.quadratique(&repository.root)
@@ -209,7 +209,7 @@ fn rule_4_the_old_name_issue_close_takes_the_humans_words_as_issue_finish_does()
 
 #[test]
 fn rule_4_the_commands_over_several_issues_take_no_humans_words() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     home.quadratique(&repository.root)
         .args(["project", "create", "--key", "DEM", "--name", "Demo"])

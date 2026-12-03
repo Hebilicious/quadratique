@@ -79,9 +79,9 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, String)> {
 
 #[test]
 fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_by_init() {
-    let home = Home::new();
+    let home = Home::started();
     let versions = earlier_versions("quadratique");
-    assert_eq!(versions.len(), 11, "{versions:?}");
+    assert_eq!(versions.len(), 12, "{versions:?}");
     let started = Repository::new();
     home.quadratique(&started.root)
         .args(["project", "list"])
@@ -160,7 +160,7 @@ fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_b
 
 #[test]
 fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_reported_kept() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let root = &repository.root;
     let (_, older_skill) = earlier_versions("quadratique").remove(0);
@@ -207,7 +207,7 @@ fn a_skill_file_a_person_changed_after_an_older_build_wrote_it_is_kept_and_repor
 
 #[test]
 fn a_repository_with_no_changed_file_gets_no_warnings() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
 
     let answer = home
@@ -290,7 +290,7 @@ fn a_dry_run_with_no_server_running_starts_none_and_writes_nothing_in_the_home_o
 
 #[test]
 fn an_update_replaces_the_file_so_a_hard_link_outside_the_repository_keeps_its_bytes() {
-    let home = Home::new();
+    let home = Home::started();
     let repository = Repository::new();
     let root = &repository.root;
     let (_, older_skill) = earlier_versions("quadratique").remove(0);
@@ -316,7 +316,7 @@ fn an_update_replaces_the_file_so_a_hard_link_outside_the_repository_keeps_its_b
 #[test]
 fn a_dry_run_reports_a_read_only_skill_and_a_skill_that_is_not_utf8_is_kept_with_a_warning() {
     use std::os::unix::fs::PermissionsExt;
-    let home = Home::new();
+    let home = Home::started();
     let read_only = Repository::new();
     let (_, older_skill) = earlier_versions("quadratique").remove(0);
     write(&read_only.root, SKILL_PATH, &older_skill);

@@ -65,7 +65,7 @@ function started(ports: Ports, start: PairingStart) {
 }
 
 describe("the page's pairing", () => {
-  test("a code from quadratique ui is redeemed, the token saved, and the app opened with it", async () => {
+  test("a code from quadratique server pair is redeemed, the token saved, and the app opened with it", async () => {
     const ports = new Ports();
 
     const actor = started(ports, { code: "abc", saved: undefined });

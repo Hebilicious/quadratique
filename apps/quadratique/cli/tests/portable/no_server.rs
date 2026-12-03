@@ -45,23 +45,45 @@ fn init_print_writes_the_build_text_of_each_file_as_it_is_and_refuses_an_unknown
 }
 
 #[test]
-fn serve_refuses_a_port_that_is_not_a_number() {
+fn server_start_refuses_a_ui_port_that_is_not_a_number() {
     let home = tempfile::tempdir().expect("a temporary home");
 
-    let run = quadratique(home.path(), &["serve", "--port", "web"]);
+    let run = quadratique(home.path(), &["server", "start", "--ui", "web"]);
 
     assert!(!run.status.success(), "{run:?}");
     assert_no_server(home.path());
 }
 
-/// On Windows, `serve` refuses before it creates anything: the data folder is not even made.
+#[test]
+fn server_start_refuses_an_origin_without_ui_with_exit_3() {
+    let home = tempfile::tempdir().expect("a temporary home");
+
+    let run = quadratique(
+        home.path(),
+        &[
+            "server",
+            "start",
+            "--origin",
+            "http://quadratique.localhost",
+        ],
+    );
+
+    assert_eq!(run.status.code(), Some(3), "{run:?}");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("origin needs ui"),
+        "{run:?}"
+    );
+    assert_no_server(home.path());
+}
+
+/// On Windows, `server start` refuses before it creates anything: the data folder is not even made.
 #[cfg(windows)]
 #[test]
-fn serve_on_windows_refuses_before_it_creates_the_data_folder() {
+fn server_start_on_windows_refuses_before_it_creates_the_data_folder() {
     let parent = tempfile::tempdir().expect("a temporary folder");
     let home = parent.path().join("home");
 
-    let run = quadratique(&home, &["serve"]);
+    let run = quadratique(&home, &["server", "start"]);
 
     assert!(!run.status.success(), "{run:?}");
     assert!(
@@ -70,6 +92,6 @@ fn serve_on_windows_refuses_before_it_creates_the_data_folder() {
     );
     assert!(
         !home.exists(),
-        "serve created the data folder before it refused"
+        "server start created the data folder before it refused"
     );
 }

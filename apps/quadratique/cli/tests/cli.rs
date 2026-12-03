@@ -21,6 +21,8 @@ mod init;
 mod init_update;
 #[path = "cli/mcp.rs"]
 mod mcp;
+#[path = "cli/pair.rs"]
+mod pair;
 #[path = "cli/server_life.rs"]
 mod server_life;
 #[path = "cli/socket_only.rs"]
@@ -33,8 +35,6 @@ mod status;
 mod tokens;
 #[path = "cli/traces.rs"]
 mod traces;
-#[path = "cli/ui.rs"]
-mod ui;
 #[path = "cli/unreachable.rs"]
 mod unreachable;
 #[path = "cli/upgrade.rs"]

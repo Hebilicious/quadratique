@@ -3,7 +3,7 @@ export const TOKEN_KEY = "quadratique.token";
 
 /** The one sentence of a page that is not paired: the server says the same in its `401`. */
 export const NOT_PAIRED_BEFORE = "To open Quadratique in this browser, run ";
-export const PAIR_COMMAND = "quadratique ui --open";
+export const PAIR_COMMAND = "quadratique server pair";
 export const NOT_PAIRED_AFTER = " in a terminal.";
 
 const PAIR_FRAGMENT = /^#pair=([A-Za-z0-9_-]{1,128})(?:&(.*))?$/u;

@@ -79,8 +79,24 @@ impl Home {
         }
     }
 
+    /// A new home whose server runs, started as a person starts it: `quadratique server start`.
+    pub fn started() -> Home {
+        let home = Home::new();
+        home.start_server(&[]);
+        home
+    }
+
     pub fn path(&self) -> &Path {
         self.directory.path()
+    }
+
+    /// Runs `quadratique server start` with `flags` from the home's folder, and gives its answer.
+    pub fn start_server(&self, flags: &[&str]) -> Value {
+        self.quadratique(self.path())
+            .args(["server", "start"])
+            .args(flags)
+            .run()
+            .ok()
     }
 
     /// The identity that the home's server answers on its socket, or nothing when no server listens there.
@@ -151,7 +167,9 @@ impl Home {
             .filter(|pid| {
                 let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
                 let words = words(&cmdline);
-                words.len() >= 2 && words[0].ends_with(b"quadratique") && words[1] == b"serve"
+                words.len() >= 4
+                    && words[0].ends_with(b"quadratique")
+                    && words[1..4] == [b"server".as_slice(), b"start", b"--foreground"]
             })
             .collect()
     }
@@ -574,4 +592,49 @@ impl Watch {
             }
         }
     }
+}
+
+/// A loopback port that the system hands to no other socket while this lives, and that a server asked for it by number
+/// can still take. The socket has `SO_REUSEADDR` and never listens, and Linux lets another socket with `SO_REUSEADDR`
+/// bind the same port then. A test that stops a server and starts it again on the same port keeps one, so that no other
+/// program gets the port in between.
+pub struct HeldPort {
+    pub port: u16,
+    _socket: std::net::TcpListener,
+}
+
+impl HeldPort {
+    pub fn new() -> HeldPort {
+        use rustix::net::{AddressFamily, SocketType, bind, socket, sockopt};
+
+        let socket = socket(AddressFamily::INET, SocketType::STREAM, None).expect("a socket");
+        sockopt::set_socket_reuseaddr(&socket, true).expect("SO_REUSEADDR");
+        bind(
+            &socket,
+            &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0),
+        )
+        .expect("a loopback port");
+        // Only to read the port: the socket never listens.
+        let socket = std::net::TcpListener::from(socket);
+        let port = socket.local_addr().expect("its address").port();
+        HeldPort {
+            port,
+            _socket: socket,
+        }
+    }
+}
+
+/// The call failure that a command wrote as the last line of its standard error: `{"kind", "message"}`.
+pub fn call_failure(failed: &Run) -> Value {
+    serde_json::from_str(failed.stderr.lines().last().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("standard error is not JSON ({error}): {failed:?}"))
+}
+
+/// The typed failure of a command, such as `{"_tag": "PortInUse", ...}`: it exits 1 and writes it on its standard
+/// output.
+pub fn typed_failure(failed: &Run) -> Value {
+    assert_eq!(failed.code, 1, "{failed:?}");
+    let failure = failed.json();
+    assert!(failure["_tag"].is_string(), "{failed:?}");
+    failure
 }

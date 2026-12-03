@@ -129,7 +129,7 @@ async fn run(check: bool, allow_downgrade: bool) -> Result<Value, String> {
             let mut then = vec!["quadratique upgrade --skills"];
             if let Some(pid) = running_server(home.as_ref()).await {
                 answer["server"] = json!(format!(
-                    "a server of this home (pid {pid}) runs: after the manager's upgrade, it keeps running the earlier build until `quadratique server stop`, and the next command then starts the new one"
+                    "a server of this home (pid {pid}) runs: after the manager's upgrade, it keeps running the earlier build until `quadratique server stop`; then `quadratique server start` starts the new one"
                 ));
                 then.insert(0, "quadratique server stop");
             }
