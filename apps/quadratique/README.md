@@ -652,10 +652,13 @@ A tool that reports findings, such as a linter or a checker, records each run wi
 `key`. The next complete run finishes the issue of a finding that is gone:
 
 ```sh
-quadratique findings import --tool linter --findings "$(cat findings.json)" --project ABC
+quadratique findings import --tool linter --findings - --project ABC < findings.json
 ```
 
-Here `findings.json` is a file that your tool writes.
+Here `findings.json` is a file that your tool writes; a pipe from the tool works the same way.
+`--findings -` reads the run from standard input. The run can also be the value itself
+(`--findings '[...]'`), but Linux limits one argument to 128 KiB, so a large run gives
+"argument list too long" there.
 
 `--findings` takes a JSON array. Each finding has a `key`, a `title` and a `description`, and
 can have an `assignee`, a `priority`, `labels`, `links` and `decision`. The type `Finding` in

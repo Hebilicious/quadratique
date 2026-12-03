@@ -59,6 +59,10 @@ Group the parts of a large outcome under one issue with `--parent`. Order them w
 - Accepted: merge as `AGENTS.md` says; after a merge on GitHub, `git fetch`. Quadratique sees the merge and moves the issue to `merged`, which gives it a new `revision`. `quadratique show --issue ABC-12` waits up to 2 seconds for the repository: while it still says review, run it again; if it stays there, it waits for an issue it is stacked on to merge (nothing to do), or the commit on the default branch lacks `Refs: ABC-12`: tell the human. When the default branch's checks pass, or at once when it has none: `quadratique issue update --issue ABC-12 --revision <revision from that show> --status done`.
 - A claim left by an agent that ended: for feedback, add a note. In review, any agent may free it: `quadratique release --issue ABC-12 --reason "..."`. In progress, only its holder's session or the human may: ask one of them.
 
+## Recording a tool's findings
+
+`quadratique findings import --tool <tool> --findings - < findings.json` records one run of a tool, such as a linter: each finding becomes an issue. `--findings -` reads the run's JSON array from standard input; give the run that way, because a large run does not fit in one command-line argument. `quadratique findings import --help` describes the rest. The MCP tools do not offer the import.
+
 ## Blocked
 
 With a human in the session, ask there. Unattended, create the question as an issue for the human that blocks yours, then `quadratique release --issue ABC-12 --reason "..."`.
