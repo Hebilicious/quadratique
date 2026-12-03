@@ -53,7 +53,10 @@ test("the human finishes an issue with evidence, and the history reads a finish 
     const form = issue.getByRole("region", { name: "Finish with evidence" });
     await form.getByRole("textbox", { name: "Evidence" }).fill("Read it twice.");
     await form.getByRole("button", { name: "Finish the issue" }).click();
-    await expect(issue.getByRole("combobox", { name: "Status" })).toHaveValue("merged");
+    await expect(issue.getByRole("combobox", { name: "Status" })).toHaveAttribute(
+      "data-value",
+      "merged",
+    );
     await expect(issue).toContainText("Read it twice.");
     await expect(issue.getByRole("region", { name: "Finish with evidence" })).toHaveCount(0);
     const changes = issue.getByRole("region", { name: "Changes" });
@@ -64,7 +67,10 @@ test("the human finishes an issue with evidence, and the history reads a finish 
   await test.step("DEM-2, finished by the old command, reads the same in its history, and is in review", async () => {
     await page.goto(workspace.url("/issues/DEM-2"));
     await expect(issue).toContainText("published");
-    await expect(issue.getByRole("combobox", { name: "Status" })).toHaveValue("in-review");
+    await expect(issue.getByRole("combobox", { name: "Status" })).toHaveAttribute(
+      "data-value",
+      "in-review",
+    );
     const changes = issue.getByRole("region", { name: "Changes" });
     await changes.getByRole("button", { name: "Show the changes" }).click();
     await expect(changes).toContainText(/claude-code@agent-2\s*finished with evidence/u);

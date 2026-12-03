@@ -90,11 +90,13 @@ function showThen(event: Event): void {
           @input="onTyped"
         />
       </label>
-      <button class="ghost-button" type="submit" :disabled="typedMoment === undefined">Show that board</button>
+      <button class="ghost-button" type="submit" :disabled="typedMoment === undefined"
+      >Show that board</button>
     </form>
     <p v-if="state === 'failed'" class="empty">
       The changes did not load.
-      <button class="link-button" type="button" @click="board.send({ type: 'retry' })">Retry</button>
+      <button class="link-button" type="button" @click="board.send({ type: 'retry' })"
+      >Retry</button>
     </p>
     <p v-else-if="state === 'loading'" class="empty" aria-busy="true">Loading the changes…</p>
     <template v-else>
@@ -102,12 +104,18 @@ function showThen(event: Event): void {
       <ol class="board-changes" aria-label="Changes, newest first">
         <li v-for="change in changes" :key="changeKey(change)" class="board-change">
           <p class="change-head">
-            <span class="change-what"><span class="change-author">{{ change.author.name }}</span> <span class="change-operation" :title="change.operation">{{ operationText(change.operation) }}</span> <a
+            <span class="change-what"><span class="change-author">{{ change.author.name }}</span> <span
+                class="change-operation"
+                :title="change.operation"
+              >{{ operationText(change.operation) }}</span> <a
                 v-if="change.issue !== undefined"
                 class="issue-id"
                 :href="paths.issue(change.issue)"
                 @click="follow"
-              >{{ change.issue }}</a><span v-else class="muted">{{ change.project }}</span><span v-if="change.branch !== undefined" class="muted"> on <code>{{ change.branch }}</code></span></span>
+              >{{ change.issue }}</a><span v-else class="muted">{{ change.project }}</span><span
+                v-if="change.branch !== undefined"
+                class="muted"
+              > on <code>{{ change.branch }}</code></span></span>
             <span class="muted change-when" :title="when(change.at)">{{ ago(change.at) }}</span>
             <a
               class="change-then"
@@ -128,7 +136,8 @@ function showThen(event: Event): void {
       </ol>
       <p v-if="moreFailed" class="empty" role="alert">
         The older changes did not load.
-        <button class="link-button" type="button" @click="board.send({ type: 'moreChanges' })">Retry</button>
+        <button class="link-button" type="button" @click="board.send({ type: 'moreChanges' })"
+        >Retry</button>
       </p>
       <button
         v-else-if="more"

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 
 import type { IssuePatch } from "../core/quadratique.ts";
 import { failureText } from "../views/present.ts";
+import SelectField from "../views/select-field.vue";
 import type { IssueEditor } from "./issue-editor.ts";
 import { useEdit } from "./use-edit.ts";
 
@@ -24,10 +25,9 @@ const edit = useEdit({
 });
 const { actor, phase, refreshed } = edit;
 
-function onChange(event: Event): void {
-  const target = event.target;
-  if (target instanceof HTMLSelectElement && target.value !== props.value) {
-    chosen.value = target.value;
+function onChange(value: string): void {
+  if (value !== props.value) {
+    chosen.value = value;
     actor.send({ type: "submit" });
   }
 }
@@ -40,17 +40,17 @@ const labelOf = (value: string | undefined) =>
 
 <template>
   <div class="choice" :data-phase="phase">
-    <label class="choice-label">
-      <span>{{ label }}</span>
-      <select class="choice-select" :value="shown" :disabled="phase === 'saving'" @change="onChange">
-        <option
-          v-for="option in options"
-          :key="option.value"
-          :value="option.value"
-          :selected="option.value === shown"
-        >{{ option.label }}</option>
-      </select>
-    </label>
+    <div class="choice-label">
+      <span aria-hidden="true">{{ label }}</span>
+      <SelectField
+        look="choice"
+        :label="label"
+        :value="shown"
+        :options="options"
+        :disabled="phase === 'saving'"
+        @change="onChange"
+      />
+    </div>
     <div v-if="phase === 'refused' || phase === 'stale'" class="choice-problem" role="alert">
       <p class="field-error">{{ failureText(edit.error.value) }}</p>
       <p class="field-now">
@@ -70,7 +70,8 @@ const labelOf = (value: string | undefined) =>
         >
           {{ phase === "stale" ? `Set ${labelOf(chosen)} again` : "Try again" }}
         </button>
-        <button class="ghost-button" type="button" @click="actor.send({ type: 'cancel' })">Dismiss</button>
+        <button class="ghost-button" type="button" @click="actor.send({ type: 'cancel' })"
+        >Dismiss</button>
       </div>
     </div>
   </div>

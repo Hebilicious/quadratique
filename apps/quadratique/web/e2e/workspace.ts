@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
-import { test as base } from "@playwright/test";
+import { test as base, type Locator } from "@playwright/test";
 
 import { HANG_GUARD_MS } from "./hang-guard.ts";
 
@@ -295,3 +295,12 @@ export const test = base.extend<{ workspace: Workspace }>({
 });
 
 export { expect } from "@playwright/test";
+
+/** Chooses an option of a joki-ui select: opens it from its trigger and presses the option. */
+export async function choose(trigger: Locator, option: string | RegExp): Promise<void> {
+  await trigger.click();
+  await trigger
+    .page()
+    .getByRole("option", { name: option, exact: typeof option === "string" })
+    .click();
+}

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { expect, test } from "./workspace.ts";
+import { choose, expect, test } from "./workspace.ts";
 
 test("the human edits an issue, relates it, and loses nothing typed when the issue changed meanwhile", async ({
   page,
@@ -88,7 +88,7 @@ test("the human edits an issue, relates it, and loses nothing typed when the iss
   });
 
   await test.step("DEM-1 blocks DEM-2, and DEM-2 shows that it is not ready, and why", async () => {
-    await issue.getByRole("combobox", { name: "Related issue" }).selectOption("DEM-2");
+    await choose(issue.getByRole("button", { name: "Related issue" }), /^DEM-2 /u);
     await issue.getByRole("button", { name: "Add", exact: true }).click();
     const relations = issue.getByRole("region", { name: "Relations" });
     await expect(relations).toContainText("Blocks");

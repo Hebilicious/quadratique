@@ -15,10 +15,31 @@ export default defineConfig({
   plugins: [
     cssforge({ config: here("cssforge.config.ts") }),
     vize({
-      configFile: here("vize.config.ts"),
       scanPatterns: ["src/**/*.vue"],
       vapor: true,
     }),
   ],
   root: here("."),
+  // The settings vize's compiler, linter, formatter and type checker share.
+  vue: {
+    compiler: {
+      vapor: true,
+    },
+    formatter: {
+      printWidth: 100,
+      sortAttributes: false,
+    },
+    linter: {
+      preset: "essential",
+      rules: {
+        "vue/no-unsafe-url": "off",
+      },
+    },
+    typeChecker: {
+      enabled: true,
+    },
+    vite: {
+      scanPatterns: ["src/**/*.vue"],
+    },
+  },
 });

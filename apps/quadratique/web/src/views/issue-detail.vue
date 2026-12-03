@@ -170,7 +170,8 @@ function follow(event: MouseEvent): void {
     <div class="issue-main">
       <p v-if="outdated" class="field-error" role="alert">
         The issue changed, and it did not load again: what you see may be out of date.
-        <button class="link-button" type="button" @click="detail.send({ type: 'retry' })">Load it again</button>
+        <button class="link-button" type="button" @click="detail.send({ type: 'retry' })"
+        >Load it again</button>
       </p>
 
       <section v-if="explainsNotReady(issue)" class="readiness" aria-label="Why it is not ready">
@@ -212,7 +213,8 @@ function follow(event: MouseEvent): void {
       <NotesField :notes="issue.notes" :editor="editor" />
       <section class="field">
         <h3 class="field-label">Evidence</h3>
-        <p v-if="issue.evidence !== undefined" class="field-value" data-multiline="true"><LinkedText :text="issue.evidence" /></p>
+        <p v-if="issue.evidence !== undefined" class="field-value" data-multiline="true"
+          ><LinkedText :text="issue.evidence" /></p>
         <p v-else class="field-value field-empty">No evidence yet: it comes with the finish.</p>
       </section>
       <FinishForm v-if="finishChanges(issue, project)" :editor="editor" :focus="finishing" />
@@ -266,7 +268,9 @@ function follow(event: MouseEvent): void {
             <dt>Holder</dt>
             <dd>
               <span class="claim-holder">{{ issue.claim.holder.name }}</span>
-              <span v-for="part in actorDetails(issue.claim.holder)" :key="part" class="claim-part">{{ part }}</span>
+              <span v-for="part in actorDetails(issue.claim.holder)" :key="part" class="claim-part">{{
+                part
+              }}</span>
             </dd>
             <dt>Branch</dt>
             <dd><code>{{ issue.claim.branch }}</code></dd>
@@ -325,7 +329,8 @@ function follow(event: MouseEvent): void {
           <span class="source-name">{{ issue.source.name }}</span>
           <code class="wrap">{{ issue.source.key }}</code>
         </p>
-        <p class="muted">The next complete import from {{ issue.source.name }} finishes it when it is gone.</p>
+        <p class="muted"
+        >The next complete import from {{ issue.source.name }} finishes it when it is gone.</p>
         <ul v-if="issue.links.length > 0" class="links source-links" aria-label="Links">
           <li v-for="link in issue.links" :key="`${link.kind} ${link.id}`">
             <span class="muted">{{ link.kind }}</span>
@@ -340,14 +345,18 @@ function follow(event: MouseEvent): void {
           <li v-for="child in children" :key="child.id">
             <a class="issue-link" :href="paths.issue(child.id)" @click="follow">{{ child.id }}</a>
             <span v-if="child.summary !== undefined">{{ child.summary.title }}</span>
-            <span v-if="child.summary !== undefined" class="muted">{{ statusName(child.summary.status) }}</span>
+            <span v-if="child.summary !== undefined" class="muted">{{
+              statusName(child.summary.status)
+            }}</span>
           </li>
         </ul>
         <p v-else class="field-empty">No children.</p>
       </section>
 
       <p class="created muted">
-        Created by {{ issue.createdBy.name }} <span :title="when(issue.createdAt)">{{ ago(issue.createdAt) }}</span>
+        Created by {{ issue.createdBy.name }} <span :title="when(issue.createdAt)">{{
+          ago(issue.createdAt)
+        }}</span>
       </p>
     </aside>
   </article>

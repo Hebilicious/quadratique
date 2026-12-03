@@ -21,7 +21,7 @@ export type Key =
   | "mod+k"
   | "mod+b";
 
-/** A select is its own kind: the browser makes it answer letters by choosing the option they start. */
+/** A select is its own kind: it answers letters by choosing the option they start, as a joki-ui select does too. */
 export type Focus = "field" | "select" | "control" | "page";
 
 export interface Pressed {
@@ -101,7 +101,10 @@ export function focusOf(element: Element | null): Focus {
   ) {
     return "field";
   }
-  if (element instanceof HTMLSelectElement) {
+  if (
+    element instanceof HTMLSelectElement ||
+    element.closest('[role="combobox"], [role="listbox"]') !== null
+  ) {
     return "select";
   }
   if (

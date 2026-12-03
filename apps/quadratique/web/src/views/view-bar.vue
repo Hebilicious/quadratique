@@ -23,6 +23,7 @@ import { firstCharacters, LIMITS, withQuery, type Route } from "../route.ts";
 import { useSnapshot } from "../use-actor.ts";
 import { useWorkspace } from "../workspace.ts";
 import { priorityLabel, viewProblemText } from "./present.ts";
+import SelectField from "./select-field.vue";
 
 const props = defineProps<{
   readonly route: Extract<Route, { view: "list" | "board" }>;
@@ -67,14 +68,36 @@ function toggled<T>(values: readonly T[], value: T): readonly T[] {
   return values.includes(value) ? values.filter((each) => each !== value) : [...values, value];
 }
 
-function group(event: Event): void {
-  if (event.target instanceof HTMLSelectElement && isGrouping(event.target.value)) {
-    router.go(withQuery(props.route, { ...props.route.query, group: event.target.value }));
+function group(value: string): void {
+  if (isGrouping(value)) {
+    router.go(withQuery(props.route, { ...props.route.query, group: value }));
   }
 }
 
 const assigneeValue = (assignee: AssigneeFilter | undefined): string =>
   assignee === undefined ? "" : assignee.kind === "role" ? `role:${assignee.role}` : assignee.kind;
+
+const groupings = GROUPINGS.map((grouping) => ({
+  value: grouping,
+  label: GROUPING_NAMES[grouping],
+}));
+const assignees = computed(() => [
+  { value: "", label: "Any assignee" },
+  { value: "nobody", label: "Assigned to nobody" },
+  { value: "human", label: "Assigned to you" },
+  ...assigneeRoles.value.map((role) => ({ value: `role:${role}`, label: `Assigned to ${role}` })),
+]);
+const CLAIMS = [
+  { value: "", label: "Claimed or not" },
+  { value: "mine", label: "Claimed by you" },
+  { value: "any", label: "Claimed by anyone" },
+  { value: "none", label: "Claimed by nobody" },
+];
+const READINESS = [
+  { value: "", label: "Ready or not" },
+  { value: "true", label: "Ready" },
+  { value: "false", label: "Not ready" },
+];
 
 const assigneeRoles = computed(() => {
   const chosen = filter.value.assignee;
@@ -83,11 +106,7 @@ const assigneeRoles = computed(() => {
     : props.roles;
 });
 
-function assignee(event: Event): void {
-  if (!(event.target instanceof HTMLSelectElement)) {
-    return;
-  }
-  const value = event.target.value;
+function assignee(value: string): void {
   const role = value.startsWith("role:") ? value.slice("role:".length) : undefined;
   setFilter({
     ...filter.value,
@@ -100,22 +119,15 @@ function assignee(event: Event): void {
   });
 }
 
-function claim(event: Event): void {
-  if (!(event.target instanceof HTMLSelectElement)) {
-    return;
-  }
-  const value = event.target.value;
+function claim(value: string): void {
   setFilter({
     ...filter.value,
     claim: value === "mine" || value === "any" || value === "none" ? value : undefined,
   });
 }
 
-function ready(event: Event): void {
-  if (event.target instanceof HTMLSelectElement) {
-    const value = event.target.value;
-    setFilter({ ...filter.value, ready: value === "" ? undefined : value === "true" });
-  }
+function ready(value: string): void {
+  setFilter({ ...filter.value, ready: value === "" ? undefined : value === "true" });
 }
 
 function search(event: Event): void {
@@ -217,12 +229,16 @@ function cancelSaving(event: KeyboardEvent): void {
 
 <template>
   <div class="view-bar" role="toolbar" aria-label="How the issues are shown">
-    <label class="bar-field">
-      <span class="bar-label">Group by</span>
-      <select class="bar-select" :value="route.query.group" @change="group">
-        <option v-for="grouping in GROUPINGS" :key="grouping" :value="grouping">{{ GROUPING_NAMES[grouping] }}</option>
-      </select>
-    </label>
+    <div class="bar-field">
+      <span class="bar-label" aria-hidden="true">Group by</span>
+      <SelectField
+        look="bar"
+        label="Group by"
+        :value="route.query.group"
+        :options="groupings"
+        @change="group"
+      />
+    </div>
     <span class="bar-divider" aria-hidden="true"></span>
     <details class="bar-menu" :data-active="statusCount > 0">
       <summary>Status<span v-if="statusCount > 0" class="bar-count">{{ statusCount }}</span></summary>
@@ -232,7 +248,9 @@ function cancelSaving(event: KeyboardEvent): void {
           <input
             type="checkbox"
             :checked="filter.categories.includes(each.category)"
-            @change="setFilter({ ...filter, categories: toggled(filter.categories, each.category) })"
+            @change="
+              setFilter({ ...filter, categories: toggled(filter.categories, each.category) })
+            "
           />
           <span class="status-icon" :data-category="each.category" aria-hidden="true"></span>
           {{ each.name }}
@@ -255,7 +273,9 @@ function cancelSaving(event: KeyboardEvent): void {
       </fieldset>
     </details>
     <details class="bar-menu" :data-active="filter.priorities.length > 0">
-      <summary>Priority<span v-if="filter.priorities.length > 0" class="bar-count">{{ filter.priorities.length }}</span></summary>
+      <summary>Priority<span v-if="filter.priorities.length > 0" class="bar-count">{{
+          filter.priorities.length
+        }}</span></summary>
       <fieldset class="bar-panel" aria-label="Priority">
         <label v-for="priority in PRIORITY_ORDER" :key="priority" class="bar-check">
           <input
@@ -269,7 +289,9 @@ function cancelSaving(event: KeyboardEvent): void {
       </fieldset>
     </details>
     <details class="bar-menu" :data-active="filter.labels.length > 0">
-      <summary>Label<span v-if="filter.labels.length > 0" class="bar-count">{{ filter.labels.length }}</span></summary>
+      <summary>Label<span v-if="filter.labels.length > 0" class="bar-count">{{
+          filter.labels.length
+        }}</span></summary>
       <fieldset class="bar-panel" aria-label="Label">
         <p v-if="labelChoices.length === 0" class="bar-panel-heading">No issue has a label.</p>
         <p v-if="labelsFull" id="label-cap" class="bar-panel-note">
@@ -287,47 +309,30 @@ function cancelSaving(event: KeyboardEvent): void {
         </label>
       </fieldset>
     </details>
-    <label class="bar-field">
-      <span class="visually-hidden">Assignee</span>
-      <select
-        class="bar-select"
-        :data-active="filter.assignee !== undefined"
-        :value="assigneeValue(filter.assignee)"
-        @change="assignee"
-      >
-        <option value="">Any assignee</option>
-        <option value="nobody">Assigned to nobody</option>
-        <option value="human">Assigned to you</option>
-        <option v-for="role in assigneeRoles" :key="role" :value="`role:${role}`">Assigned to {{ role }}</option>
-      </select>
-    </label>
-    <label class="bar-field">
-      <span class="visually-hidden">Claim</span>
-      <select
-        class="bar-select"
-        :data-active="filter.claim !== undefined"
-        :value="filter.claim ?? ''"
-        @change="claim"
-      >
-        <option value="">Claimed or not</option>
-        <option value="mine">Claimed by you</option>
-        <option value="any">Claimed by anyone</option>
-        <option value="none">Claimed by nobody</option>
-      </select>
-    </label>
-    <label class="bar-field">
-      <span class="visually-hidden">Ready</span>
-      <select
-        class="bar-select"
-        :data-active="filter.ready !== undefined"
-        :value="filter.ready === undefined ? '' : String(filter.ready)"
-        @change="ready"
-      >
-        <option value="">Ready or not</option>
-        <option value="true">Ready</option>
-        <option value="false">Not ready</option>
-      </select>
-    </label>
+    <SelectField
+      look="bar"
+      label="Assignee"
+      :active="filter.assignee !== undefined"
+      :value="assigneeValue(filter.assignee)"
+      :options="assignees"
+      @change="assignee"
+    />
+    <SelectField
+      look="bar"
+      label="Claim"
+      :active="filter.claim !== undefined"
+      :value="filter.claim ?? ''"
+      :options="CLAIMS"
+      @change="claim"
+    />
+    <SelectField
+      look="bar"
+      label="Ready"
+      :active="filter.ready !== undefined"
+      :value="filter.ready === undefined ? '' : String(filter.ready)"
+      :options="READINESS"
+      @change="ready"
+    />
     <label class="bar-field bar-search">
       <span class="visually-hidden">Search</span>
       <input
@@ -341,7 +346,8 @@ function cancelSaving(event: KeyboardEvent): void {
         @keydown="leaveSearch"
       />
     </label>
-    <button v-if="filtered" class="ghost-button" type="button" @click="setFilter(NO_FILTER)">Clear</button>
+    <button v-if="filtered" class="ghost-button" type="button" @click="setFilter(NO_FILTER)"
+    >Clear</button>
     <form v-if="saving.kind === 'naming'" class="bar-save" @submit="save" @keydown="cancelSaving">
       <label class="bar-field">
         <span class="visually-hidden">Name of the view</span>

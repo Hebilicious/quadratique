@@ -8,7 +8,9 @@
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",
     "@acid-cat/spec-ts": "catalog:",
+    "@xstate/vue": "catalog:",
     "effect": "catalog:",
+    "joki-ui": "catalog:",
     "quadratique-catalog": "workspace:*",
     "vue": "catalog:",
     "xstate": "catalog:"

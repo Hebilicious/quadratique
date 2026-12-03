@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test } from "./workspace.ts";
+import { choose, expect, test } from "./workspace.ts";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -64,7 +64,7 @@ test("the human filters the list by label and readiness, sees it follow the agen
     await expect(rows(page)).toHaveText([/DEM-1/u, /DEM-2/u, /DEM-3/u]);
     await page.getByText("Label", { exact: true }).click();
     await page.getByRole("group", { name: "Label" }).getByLabel("web").check();
-    await page.getByRole("combobox", { name: "Ready", exact: true }).selectOption("true");
+    await choose(page.getByRole("combobox", { name: "Ready", exact: true }), "Ready");
     await expect(page).toHaveURL(/\/projects\/DEM\?label=web&ready=true$/u);
     await expect(rows(page)).toHaveText([/DEM-1/u, /DEM-2/u]);
   });

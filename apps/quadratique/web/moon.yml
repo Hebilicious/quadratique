@@ -23,7 +23,6 @@ fileGroups:
     - "index.html"
     - "cssforge.config.ts"
     - "vite.config.ts"
-    - "vize.config.ts"
     - "tsconfig.json"
     - "/tsconfig.base.json"
     - "package.json"

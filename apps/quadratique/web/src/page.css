@@ -808,6 +808,94 @@ textarea.field-input {
   font-weight: 400;
 }
 
+.choice-select,
+.bar-select {
+  display: inline-flex;
+  gap: var(--spacing-size-2);
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+  text-align: start;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.choice-select::after,
+.bar-select::after {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.7em;
+  content: "▾";
+}
+
+.choice-select:disabled,
+.bar-select:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.select-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--joki-anchor-width);
+  max-width: min(28rem, calc(100vw - 16px));
+  max-height: min(20rem, var(--joki-available-height, 20rem));
+  padding: var(--spacing-size-1);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--corner-radius-small);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--font-size-body);
+  box-shadow: 0 8px 24px color-mix(in srgb, #000 20%, transparent);
+}
+
+.select-panel > [role="listbox"] {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.select-search {
+  margin-bottom: var(--spacing-size-1);
+  padding: var(--spacing-size-1) var(--spacing-size-2);
+  border: 1px solid var(--line);
+  border-radius: var(--corner-radius-small);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.select-option {
+  padding: var(--spacing-size-1) var(--spacing-size-2);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--corner-radius-small);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.select-option[data-highlighted] {
+  background: var(--sunken);
+}
+
+.select-option[aria-selected="true"] {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.select-empty {
+  margin: 0;
+  padding: var(--spacing-size-2);
+  color: var(--muted);
+}
+
 .readiness {
   margin: 0;
   padding: var(--spacing-size-2) var(--spacing-size-3);
@@ -1131,29 +1219,32 @@ textarea.field-input {
   font-size: var(--font-size-small);
 }
 
-.backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 12vh var(--spacing-size-4) var(--spacing-size-4);
-  background: color-mix(in srgb, #000 45%, transparent);
-}
-
 .dialog {
-  display: flex;
   flex-direction: column;
   gap: var(--spacing-size-3);
-  width: min(40rem, 100%);
+  width: min(40rem, calc(100% - 2 * var(--spacing-size-4)));
+  max-width: none;
   max-height: 76vh;
+  margin: 12vh auto auto;
   padding: var(--spacing-size-4);
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--corner-radius-large);
   background: var(--surface);
+  color: var(--ink);
   box-shadow: 0 16px 48px color-mix(in srgb, #000 30%, transparent);
+}
+
+.dialog[open] {
+  display: flex;
+}
+
+.dialog::backdrop {
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.create-form {
+  display: contents;
 }
 
 .dialog-head {

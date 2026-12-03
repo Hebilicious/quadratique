@@ -67,7 +67,8 @@ function finish(): void {
   <section class="field finish-form" aria-label="Finish with evidence">
     <div class="field-head">
       <h3 class="field-label">Finish with evidence</h3>
-      <button v-if="phase === 'idle'" class="ghost-button" type="button" @click="open">Finish…</button>
+      <button v-if="phase === 'idle'" class="ghost-button" type="button" @click="open"
+      >Finish…</button>
     </div>
     <textarea
       v-if="phase !== 'idle'"
@@ -91,8 +92,10 @@ function finish(): void {
         :disabled="phase === 'saving' || draft.trim().length === 0"
         @click="finish"
       >{{ phase === "saving" ? "Finishing…" : "Finish the issue" }}</button>
-      <button class="ghost-button" type="button" :disabled="phase === 'saving'" @click="cancel">Cancel</button>
-      <span class="field-hint">It moves to the merge status of the workflow, and the claim ends.</span>
+      <button class="ghost-button" type="button" :disabled="phase === 'saving'" @click="cancel"
+      >Cancel</button>
+      <span class="field-hint"
+      >It moves to the merge status of the workflow, and the claim ends.</span>
     </div>
   </section>
 </template>

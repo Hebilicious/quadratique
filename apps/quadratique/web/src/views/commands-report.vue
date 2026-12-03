@@ -22,7 +22,8 @@ const failed = computed(() =>
           <strong v-if="each.issue !== ''">{{ each.issue }}:</strong> {{ failureText(each.error) }}
         </li>
       </ul>
-      <button class="ghost-button" type="button" @click="commands.send({ type: 'dismiss' })">Dismiss</button>
+      <button class="ghost-button" type="button" @click="commands.send({ type: 'dismiss' })"
+      >Dismiss</button>
     </div>
   </div>
 </template>

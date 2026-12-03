@@ -10,15 +10,17 @@ catalog:
   "@hebilicious/cssforge-unplugin": 0.1.1
   "@playwright/test": 1.64.1
   "@types/node": 26.6.6
-  "@vizejs/vite-plugin": 0.429.2
+  "@vizejs/vite-plugin": 0.838.0
+  "@xstate/vue": 6.0.0-alpha.3
   effect: 4.1.4
+  joki-ui: 0.3.2
   oxfmt: 0.71.0
   oxlint: 1.86.0
   typescript: 6.0.3
   vite: 8.3.3
   vitest: 5.0.3
-  vize: 0.429.2
-  vue: 3.6.0-rc.10
+  vize: 0.838.0
+  vue: 3.6.0-rc.17
   xstate: 6.0.0-alpha.63
 
 minimumReleaseAgeExclude:
@@ -27,3 +29,15 @@ minimumReleaseAgeExclude:
   - "@acid-cat/core-effect@0.22.0"
   - "@acid-cat/mcp-handshake@0.22.0"
   - "@acid-cat/spec-ts@0.22.0"
+  - "@vizejs/native-darwin-arm64@0.838.0"
+  - "@vizejs/native-darwin-x64@0.838.0"
+  - "@vizejs/native-linux-arm64-gnu@0.838.0"
+  - "@vizejs/native-linux-arm64-musl@0.838.0"
+  - "@vizejs/native-linux-x64-gnu@0.838.0"
+  - "@vizejs/native-linux-x64-musl@0.838.0"
+  - "@vizejs/native-win32-arm64-msvc@0.838.0"
+  - "@vizejs/native-win32-x64-msvc@0.838.0"
+  - "@vizejs/native@0.838.0"
+  - "@vizejs/unplugin@0.838.0"
+  - "@vizejs/vite-plugin@0.838.0"
+  - vize@0.838.0

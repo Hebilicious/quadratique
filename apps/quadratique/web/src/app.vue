@@ -347,7 +347,9 @@ const phaseLabel = {
         @click="follow"
       >
         <span>Now</span>
-        <span v-if="waiting > 0" class="nav-count" :aria-label="`${waiting} wait on you`">{{ waiting }}</span>
+        <span v-if="waiting > 0" class="nav-count" :aria-label="`${waiting} wait on you`">{{
+          waiting
+        }}</span>
       </a>
       <a
         class="nav-link"
@@ -359,7 +361,8 @@ const phaseLabel = {
       </a>
       <p class="nav-heading">Projects</p>
       <p v-if="projectsState === 'failed'" class="nav-note">
-        The projects did not load. <button class="link-button" type="button" @click="retry">Retry</button>
+        The projects did not load. <button class="link-button" type="button" @click="retry"
+        >Retry</button>
       </p>
       <p v-else-if="projectsState === 'ready' && projects.length === 0" class="nav-note">
         No project yet. Run <code>quadratique project create</code> in a repository.
@@ -468,9 +471,11 @@ const phaseLabel = {
             :roles="scopeRoles"
             :views="views"
           />
-          <p v-if="milestonesState === 'reading'" class="bar-note" aria-busy="true">Reading the milestones…</p>
+          <p v-if="milestonesState === 'reading'" class="bar-note" aria-busy="true"
+          >Reading the milestones…</p>
           <p v-else-if="milestonesState === 'failed'" class="bar-note" role="alert">
-            The milestones did not load. <button class="link-button" type="button" @click="retry">Retry</button>
+            The milestones did not load. <button class="link-button" type="button" @click="retry"
+            >Retry</button>
           </p>
           <div class="issues">
             <IssueList
@@ -519,7 +524,8 @@ const phaseLabel = {
             :section="route.section"
             @retry="retry"
           />
-          <p v-else-if="route.view === 'missing'" class="empty">There is no page at this address.</p>
+          <p v-else-if="route.view === 'missing'" class="empty"
+          >There is no page at this address.</p>
           <p
             v-else-if="scope?.kind === 'project' && !scopeKnown && projectsState === 'ready'"
             class="empty"
@@ -533,8 +539,14 @@ const phaseLabel = {
           aria-label="Peek"
         >
           <div class="peek-bar">
-            <a class="peek-open" :href="paths.issue(openIssue)" @click="follow">Open {{ openIssue }} <kbd>↵</kbd></a>
-            <button class="ghost-button" type="button" aria-label="Close the peek" @click="closePeek">
+            <a class="peek-open" :href="paths.issue(openIssue)" @click="follow">Open {{ openIssue }} <kbd
+              >↵</kbd></a>
+            <button
+              class="ghost-button"
+              type="button"
+              aria-label="Close the peek"
+              @click="closePeek"
+            >
               Close <kbd>Esc</kbd>
             </button>
           </div>
@@ -549,9 +561,9 @@ const phaseLabel = {
       </div>
     </main>
 
-    <CommandMenu v-if="overlay === 'menu'" :surface="surface" :moment="moment" />
-    <CreateDialog v-if="overlay === 'create'" :project="project" />
-    <HelpDialog v-if="overlay === 'help'" />
+    <CommandMenu :open="overlay === 'menu'" :surface="surface" :moment="moment" />
+    <CreateDialog :open="overlay === 'create'" :project="project" />
+    <HelpDialog :open="overlay === 'help'" />
     <CommandsReport />
   </div>
 </template>
