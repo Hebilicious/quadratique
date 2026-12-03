@@ -1,0 +1,14 @@
+name = "doltlite-wasm-spike"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-11-01"
+
+[build]
+command = "./scripts/build.sh"
+
+[[durable_objects.bindings]]
+name = "PROJECT_STORE"
+class_name = "ProjectStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProjectStore"]

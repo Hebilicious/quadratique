@@ -1,0 +1,5 @@
+# Standalone: this spike is not a member of the repository's workspace.
+packages: []
+allowBuilds:
+  esbuild: true
+  workerd: true

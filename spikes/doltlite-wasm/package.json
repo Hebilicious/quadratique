@@ -1,0 +1,10 @@
+{
+  "name": "doltlite-wasm-spike",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev --port 8799"
+  },
+  "devDependencies": {
+    "wrangler": "4.170.0"
+  }
+}
