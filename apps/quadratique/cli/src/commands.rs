@@ -178,15 +178,17 @@ impl Settings {
     }
 }
 
-/// What a server's identity says about its settings, as `server start` and `server status` give them.
+/// What a server's identity says about its settings, as `server start` and `server status` give them. `web` is the
+/// address a person opens, as `server pair` gives it: the proxy origin when the server has one, else the numeric
+/// address. `ui` gives the port, so the numeric address that a proxy targets.
 fn described(value: &mut Value, identity: &server::Identity) {
     if let Some(address) = identity.web_address() {
         value["ui"] = json!(address.port());
     }
     if let Some(origin) = &identity.origin {
         value["origin"] = json!(origin);
-    }
-    if let Some(web) = &identity.web {
+        value["web"] = json!(format!("{origin}/"));
+    } else if let Some(web) = &identity.web {
         value["web"] = json!(web);
     }
 }

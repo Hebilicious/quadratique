@@ -422,7 +422,7 @@ fn with_an_origin_the_web_app_answers_under_it_and_its_numeric_address_and_nothi
         (
             &json!(format!("{ORIGIN}/")),
             &json!(ORIGIN),
-            &json!(format!("{origin}/"))
+            &json!(format!("{ORIGIN}/"))
         ),
         "{started}"
     );

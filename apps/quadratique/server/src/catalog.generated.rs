@@ -3216,7 +3216,7 @@ pub fn server_start<C>() -> acid_cat_core::Capability<C, ServerStartInput, Serve
 }
 
 pub fn server_status<C>() -> acid_cat_core::Capability<C, (), ServerStatusOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
-    acid_cat_core::Capability::new("server.status", "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address of its web app (`web`) and its log. Starts no server.")
+    acid_cat_core::Capability::new("server.status", "Whether the server of this home runs, with its `pid`, the port of its web app (`ui`), its proxy origin (`origin`), the address to open its web app at (`web`: the proxy origin when it has one, else `http://127.0.0.1:<ui>/`) and its log. Starts no server.")
         .read_only()
         .audience(["cli"])
         .output_schema::<ServerStatusOutput>(serde_json::json!({

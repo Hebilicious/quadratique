@@ -56,7 +56,7 @@ The owner's decisions (2026-12-03, QUA-99) are fixed:
 
 | Command | What it does |
 | --- | --- |
-| `server start [--ui <port>] [--origin <url>]` | Starts the server in the background and answers once it serves: `started: true`, `pid`, `log`. With `--ui`, also `ui`, `web`, `origin` when given, and a pairing link (`url`, `link`, `opened`). |
+| `server start [--ui <port>] [--origin <url>]` | Starts the server in the background and answers once it serves: `started: true`, `pid`, `log`. With `--ui`, also `ui`, `web` (the address to open: the origin when given, else `http://127.0.0.1:<port>/`), `origin` when given, and a pairing link (`url`, `link`, `opened`). |
 | `server start --foreground [--ui <port>] [--origin <url>]` | Runs the server in this process until SIGINT, SIGTERM or a stop request, for systemd or launchd. Its identity says `started: foreground`; the background child says `background`. |
 | `server pair` | A pairing link from the running server. `NoUi` when it runs without `--ui`. |
 | `server status`, `server stop`, `server sign-out` | As in 0004, without `addressKept`, `lasting` or strict. None starts a server. |
