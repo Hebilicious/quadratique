@@ -1,6 +1,6 @@
 import { createCallbackLogic, setup, types } from "xstate";
 
-import type { Change, Quadratique } from "../core/quadratique.ts";
+import type { Change, Missed, Quadratique } from "../core/quadratique.ts";
 import type { IssueChanged } from "./model.ts";
 
 export type ConnectionNews = { type: "changed"; payload: IssueChanged } | { type: "resync" };
@@ -38,7 +38,7 @@ export function connectionMachine(quadratique: Pick<Quadratique, "changes">) {
       context: types<{ cursor: string | undefined; attempts: number }>(),
       events: {
         opened: types<void>(),
-        change: types<{ change: Change }>(),
+        change: types<{ change: Change | Missed }>(),
         lost: types<void>(),
       },
     },
@@ -70,6 +70,10 @@ export function connectionMachine(quadratique: Pick<Quadratique, "changes">) {
         on: {
           change: ({ context, event, parent }, enq) => {
             const { change } = event;
+            if ("missed" in change) {
+              enq.sendTo(parent, { type: "resync" } satisfies ConnectionNews);
+              return undefined;
+            }
             const news: ConnectionNews =
               change.truncated || change.payload.cut === true
                 ? { type: "resync" }

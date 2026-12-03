@@ -32,6 +32,11 @@ export interface Change {
   readonly payload: IssueChanged;
 }
 
+/** In place of a change: changes may have been missed, so the page reads them again. */
+export interface Missed {
+  readonly missed: true;
+}
+
 export type ClearableField = "parent" | "milestone" | "assignee" | "description";
 
 export interface IssuePatch {
@@ -97,7 +102,7 @@ export interface Quadratique {
   readonly changes: (
     cursor: string | undefined,
     signal: AbortSignal,
-  ) => Promise<AsyncIterable<Change>>;
+  ) => Promise<AsyncIterable<Change | Missed>>;
   readonly views: Omit<SavedViewPorts, "legacy" | "newSource">;
   readonly dispose: () => Promise<void>;
 }

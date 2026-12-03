@@ -6,6 +6,7 @@ import { createActor } from "xstate";
 
 import App from "./app.vue";
 import { boardMachine } from "./board/board.machine.ts";
+import { liveBrowser, shareLive } from "./board/live.ts";
 import { commandsMachine, type Command } from "./board/commands.machine.ts";
 import { savedViewsMachine } from "./board/saved-views.machine.ts";
 import { openQuadratique } from "./core/quadratique.ts";
@@ -38,12 +39,22 @@ async function startApp(
   unauthorized: () => void,
   mount: HTMLElement,
 ): Promise<() => Promise<void>> {
-  const quadratique = await openQuadratique({
+  const served = await openQuadratique({
     origin: location.origin,
     access: { token, unauthorized },
     modelContext: findHost(),
     writable: () => !atPast(router.route.value),
   });
+  // One tab of the browser holds the streams that never end; the others follow it.
+  const live = shareLive(
+    { changes: served.changes, viewChanges: served.views.changes },
+    liveBrowser(window),
+  );
+  const quadratique: typeof served = {
+    ...served,
+    changes: live.sources.changes,
+    views: { ...served.views, changes: live.sources.viewChanges },
+  };
 
   const board = createActor(boardMachine(quadratique));
   const commands = createActor(
@@ -168,7 +179,8 @@ async function startApp(
     for (const actor of [savedViews, keys, commands, board]) {
       actor.stop();
     }
-    await quadratique.dispose();
+    live.dispose();
+    await served.dispose();
   };
 }
 
