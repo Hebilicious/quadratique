@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.9.0](https://github.com/Hebilicious/quadratique/compare/v0.8.0...v0.9.0) (2026-12-03)
+
+
+### Features
+
+* **web:** dialogs, the command menu and every select use joki-ui ([#96](https://github.com/Hebilicious/quadratique/issues/96)) ([de31493](https://github.com/Hebilicious/quadratique/commit/de31493dc3eebd43f8682d4127f7dd65c5a17a69))
+
+
+### Bug Fixes
+
+* server status and server start give the address to open as web, the origin when the server has one ([#95](https://github.com/Hebilicious/quadratique/issues/95)) ([613d19c](https://github.com/Hebilicious/quadratique/commit/613d19c0389d9a3e045721b8b7c374371748b400))
+
 ## [0.8.0](https://github.com/Hebilicious/quadratique/compare/v0.7.0...v0.8.0) (2026-12-03)
 
 
