@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/Hebilicious/quadratique/compare/v0.5.0...v0.6.0) (2026-12-03)
+
+
+### Features
+
+* the store collects its garbage chunks with dolt_gc ([#85](https://github.com/Hebilicious/quadratique/issues/85)) ([633654b](https://github.com/Hebilicious/quadratique/commit/633654bffe8c2a196ce7037c8bc4e3a7978fe7b4))
+
 ## [0.5.0](https://github.com/Hebilicious/quadratique/compare/v0.4.0...v0.5.0) (2026-12-03)
 
 
