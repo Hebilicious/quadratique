@@ -122,3 +122,33 @@ async fn each_field_of_where_keeps_the_issues_with_its_values_and_drops_them_wit
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_most_filters_where_takes_run_with_every_other_filter_and_one_more_is_refused() {
+    let board = two_projects().await;
+    let filters = |count: usize| -> Vec<Value> {
+        (0..count)
+            .map(|_| json!({ "field": "priority", "op": "!=", "values": [3] }))
+            .collect()
+    };
+    let labels: Vec<String> = (0..10).map(|index| format!("label{index}")).collect();
+    let longest_text = "a ".repeat(100);
+
+    let most = board
+        .call(
+            &board.human(),
+            "issue.list",
+            json!({ "where": filters(500), "labels": labels, "text": longest_text.trim_end() }),
+        )
+        .await;
+    let one_more = board
+        .client(&board.human())
+        .invoke("issue.list", &json!({ "where": filters(501) }))
+        .await;
+
+    assert_eq!(most, Ok(json!({ "items": [] })));
+    assert!(
+        matches!(&one_more, acid_cat_core::Outcome::CallFailure(failure) if failure.kind == acid_cat_core::Kind::InvalidInput),
+        "{one_more:?}"
+    );
+}

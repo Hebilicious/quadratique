@@ -905,7 +905,8 @@ capabilities {
       title = "IssueListInput"
       additionalProperties = false
       properties {
-        where = module.where(storedSummary)
+        // At most 500 filters: with the other filters, the store's query stays within SQLite's expression depth of 1000.
+        where = (module.where(storedSummary)) { maxItems = 500 }
         labels = array(module.ref("Label"), 10, "Only issues with every one of these labels.")
         assignee = module.ref("Assignee")
         claim {

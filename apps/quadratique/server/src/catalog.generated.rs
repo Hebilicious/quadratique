@@ -2693,6 +2693,7 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                             }
                         ]
                     },
+                    "maxItems": 500,
                     "type": "array"
                 }
             },
