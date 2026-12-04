@@ -112,7 +112,7 @@ test("a page of another origin can neither write through the web route nor frame
   }
 
   expect(
-    workspace.quadratique("human", repository, "issue", "list", "--project", "DEM"),
+    workspace.quadratique("human", repository, "issue", "list", "--where", "project=DEM"),
   ).toMatchObject({
     items: [],
   });
