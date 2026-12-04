@@ -12,7 +12,7 @@ Quadratique is evaluated in two ways:
 ## Before you start
 
 - The Rust toolchain, to build `quadratique` (see "Before you start" in the
-  [Quadratique README](../README.md)).
+  [Quadratique README](../../apps/quadratique/README.md)).
 - `git`, `bash` and `jq`: the seed scripts read the id of each issue they create with `jq`.
 - For the comparison harness: Linux on x86-64, because the pinned releases are
   `lific-linux-x86_64` and `beads_1.3.4_linux_amd64`; Python 3.14 and uv (the harness's

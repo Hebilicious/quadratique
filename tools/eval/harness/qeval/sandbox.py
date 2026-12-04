@@ -18,7 +18,7 @@ from pathlib import Path
 from qeval import processes
 
 HARNESS = Path(__file__).resolve().parents[1]
-QUADRATIQUE_SRC = HARNESS.parents[1]
+QUADRATIQUE_SRC = HARNESS.parents[2] / "apps" / "quadratique"
 CACHE = HARNESS / ".cache"
 RUNS = Path(os.environ.get("QEVAL_RUNS", Path.home() / ".cache" / "quadratique-eval" / "runs"))
 

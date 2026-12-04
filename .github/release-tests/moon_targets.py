@@ -7,7 +7,7 @@ import yaml
 
 root = pathlib.Path(sys.argv[1])
 tasks = {}
-for file in root.glob("apps/**/moon.yml"):
+for file in [*root.glob("apps/**/moon.yml"), *root.glob("tools/**/moon.yml")]:
     if "node_modules" in file.parts:
         continue
     project = yaml.safe_load(file.read_text())

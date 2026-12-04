@@ -114,7 +114,7 @@ jobs:
                 missing="$missing $archive"
               fi
             done
-            [ -z "$missing" ] || fail "the release $tag is public, but these archives are missing or do not match their SHA-256 file:$missing. Nothing was changed. Attach them by hand as the README's \"When a release stops half-way\" says."
+            [ -z "$missing" ] || fail "the release $tag is public, but these archives are missing or do not match their SHA-256 file:$missing. Nothing was changed. Attach them by hand as \"When a release stops half-way\" in docs/development.md says."
             echo "The release $tag is published with its four files: no archive to build."
             sha=$(gh api "$repo/commits/refs/tags/$tag" --jq .sha) || fail "the release $tag has no tag $tag"
             target=$(jq -r '.[0].target_commitish' <<< "$releases")
@@ -328,7 +328,7 @@ jobs:
           state=$(release)
           [ "$(jq -r .tag_name <<< "$state")" = "$TAG" ] || fail "the release $RELEASE is not $TAG"
           if [ "$(jq -r .draft <<< "$state")" = false ]; then
-            [ "$(attached)" = "$local" ] || fail "the release $TAG is already public, and its files are not the four checked ones. Nothing was changed. Attach them by hand as the README's \"When a release stops half-way\" says."
+            [ "$(attached)" = "$local" ] || fail "the release $TAG is already public, and its files are not the four checked ones. Nothing was changed. Attach them by hand as \"When a release stops half-way\" in docs/development.md says."
             echo "The release $TAG is already public with these four files: nothing to do."
             exit 0
           fi

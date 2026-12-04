@@ -6,7 +6,7 @@ mkdir -p "$repo" && cd "$repo"
 git init -q -b main
 
 mkdir -p tally tests prd .agents/skills/quadratique .claude
-cp "$here"/../skill/quadratique/*.md .agents/skills/quadratique/
+cp "$here"/../../apps/quadratique/skill/quadratique/*.md .agents/skills/quadratique/
 ln -s ../.agents/skills .claude/skills
 ln -s AGENTS.md CLAUDE.md
 touch prd/.gitkeep tests/__init__.py

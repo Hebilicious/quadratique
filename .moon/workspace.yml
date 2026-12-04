@@ -1,6 +1,7 @@
-# Each folder of apps/quadratique/ that has a moon.yml is a moon project.
+# Each folder of apps/quadratique/ (what ships) and of tools/ (what does not) that has a moon.yml is a moon project.
 projects:
   - "apps/quadratique/*/moon.yml"
+  - "tools/*/moon.yml"
 
 telemetry: false
 

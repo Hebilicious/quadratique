@@ -203,7 +203,7 @@ Quadratique, lific and Beads run the same scripted scenarios, and Quadratique is
 it wins or ties on each measure, except two that were accepted after the first evaluation: one
 setup step more than Beads (since then tied), and a whole MCP tool list larger than lific's. A
 change is kept only if the scores improve. The harness and the latest results are in
-[`apps/quadratique/eval/README.md`](../apps/quadratique/eval/README.md).
+[`tools/eval/README.md`](../tools/eval/README.md).
 
 - **Scenarios:** several agents in parallel worktrees pick ready work, claim, hit a blocker,
   discover a new issue, finish, merge, move the issue on after a deploy; the human triages from the UI; a checker
