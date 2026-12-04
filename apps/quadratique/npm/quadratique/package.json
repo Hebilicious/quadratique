@@ -1,0 +1,24 @@
+{
+  "name": "quadratique",
+  "version": "0.9.0",
+  "description": "A local issue tracker for one human and many AI agents in the same git repository.",
+  "license": "MIT",
+  "homepage": "https://github.com/Hebilicious/quadratique",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Hebilicious/quadratique.git"
+  },
+  "keywords": ["issue-tracker", "ai-agents", "mcp", "git", "cli"],
+  "bin": {
+    "quadratique": "bin/quadratique.js"
+  },
+  "files": ["bin"],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@quadratique/darwin-arm64": "0.9.0",
+    "@quadratique/linux-arm64": "0.9.0",
+    "@quadratique/linux-x64": "0.9.0"
+  }
+}

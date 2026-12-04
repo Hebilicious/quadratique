@@ -76,6 +76,7 @@ jobs:
           quadratique-cli:test quadratique-cli:lint quadratique-cli:fmt-check
           quadratique-server:test quadratique-server:lint quadratique-server:fmt-check quadratique-server:package-test
           quadratique-install:test
+          quadratique-npm:test
           quadratique-eval:test
           quadratique-catalog:check
           quadratique-web:typecheck quadratique-web:lint quadratique-web:format-check quadratique-web:test quadratique-web:e2e
@@ -160,6 +161,9 @@ jobs:
       - name: Install test
         if: ${{ !cancelled() }}
         run: moon run quadratique-install:test
+      - name: npm packages test
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-npm:test
       - name: Eval test
         if: ${{ !cancelled() }}
         run: moon run quadratique-eval:test

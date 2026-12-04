@@ -6,6 +6,8 @@
 //!   backend whose folder name is `<tool>`;
 //! - cargo: the file is `<root>/bin/quadratique`, and `<root>/.crates2.json`, which `cargo install`
 //!   and `cargo binstall` keep, lists a `quadratique` package with that binary;
+//! - npm: the file is `node_modules/@quadratique/<platform>/bin/quadratique`, and the
+//!   `package.json` next to its `bin` folder names that package;
 //! - else a file that `quadratique upgrade` may replace.
 //!
 //! When there is a sign of a manager that does not hold up (a mise marker that cannot be read or
@@ -25,6 +27,7 @@ pub enum Route {
     File,
     Mise { tool: String },
     Cargo { root: PathBuf },
+    Npm,
     Unclear(String),
 }
 
@@ -36,6 +39,9 @@ impl Route {
         if let Some(route) = cargo(binary) {
             return route;
         }
+        if let Some(route) = npm(binary) {
+            return route;
+        }
         Route::File
     }
 
@@ -44,6 +50,7 @@ impl Route {
             Route::File | Route::Unclear(_) => None,
             Route::Mise { .. } => Some("mise"),
             Route::Cargo { .. } => Some("cargo"),
+            Route::Npm => Some("npm"),
         }
     }
 
@@ -56,6 +63,7 @@ impl Route {
                 "cargo install --root {} quadratique",
                 shell_word(&root.display().to_string())
             ),
+            Route::Npm => "npm install --global quadratique@latest".to_owned(),
         }
     }
 }
@@ -173,6 +181,38 @@ fn cargo(binary: &Path) -> Option<Route> {
     }
 }
 
+/// The scope of the platform packages that the npm package `quadratique` depends on.
+const NPM_SCOPE: &str = "@quadratique";
+
+fn npm(binary: &Path) -> Option<Route> {
+    let package = binary.parent()?.parent()?;
+    let scope = package.parent()?;
+    if scope.file_name()? != NPM_SCOPE || scope.parent()?.file_name()? != "node_modules" {
+        return None;
+    }
+    let manifest = package.join("package.json");
+    let unclear = |why: &str| {
+        Some(Route::Unclear(format!(
+            "{} is in the npm package folder {}, but {} {why}: the binary was left as it is",
+            binary.display(),
+            package.display(),
+            manifest.display()
+        )))
+    };
+    let Ok(text) = std::fs::read(&manifest) else {
+        return unclear("cannot be read");
+    };
+    let Ok(manifest) = serde_json::from_slice::<Value>(&text) else {
+        return unclear("is not JSON");
+    };
+    let folder = package.file_name()?.to_str()?;
+    if manifest["name"].as_str() == Some(&format!("{NPM_SCOPE}/{folder}")) {
+        Some(Route::Npm)
+    } else {
+        unclear("names another package")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Route;
@@ -240,6 +280,40 @@ mod tests {
             Route::of(&binary).command(),
             format!("cargo install --root '{}' quadratique", root.display())
         );
+    }
+
+    #[test]
+    fn npm_is_taken_from_the_platform_package_that_holds_the_binary() {
+        let folder = tempfile::tempdir().unwrap();
+        let package = folder
+            .path()
+            .join("lib/node_modules/@quadratique/linux-x64");
+        let binary = binary_in(&package, "bin/quadratique");
+
+        assert!(
+            matches!(Route::of(&binary), Route::Unclear(_)),
+            "no package.json"
+        );
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@other/linux-x64"}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(Route::of(&binary), Route::Unclear(why) if why.contains("another package"))
+        );
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@quadratique/linux-x64"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Route::of(&binary).command(),
+            "npm install --global quadratique@latest"
+        );
+
+        let elsewhere = binary_in(folder.path(), "opt/@quadratique/linux-x64/bin/quadratique");
+        assert!(matches!(Route::of(&elsewhere), Route::File));
     }
 
     #[test]

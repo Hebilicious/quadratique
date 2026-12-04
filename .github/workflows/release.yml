@@ -14,6 +14,7 @@ on:
       - ".release-please-manifest.json"
       - ".github/release-tests/**"
       - "apps/quadratique/install/**"
+      - "apps/quadratique/npm/**"
       - ".cargo/config.toml"
 
 permissions:
@@ -168,7 +169,9 @@ jobs:
       - run: node .github/release-tests/release-please.cjs
       - run: bash .github/release-tests/steps.sh
 
-  # Builds and packages one binary per platform. Holds no token: a build dependency it runs cannot write anything.
+  # Builds one binary per platform. On Linux it also packages the release archive. Every binary goes to npm; the
+  # release archives are for Linux only, because package.sh needs GNU tar and sha256sum (QUA-36). Holds no token: a
+  # build dependency it runs cannot write anything.
   binaries:
     name: binary for ${{ matrix.target }}
     needs: pending
@@ -177,7 +180,7 @@ jobs:
         github.event_name == 'pull_request' ||
         needs.pending.outputs.tag != ''
       )
-    # The oldest hosted images (glibc 2.35), so that the binary runs on older distributions too.
+    # The oldest hosted Linux images (glibc 2.35), so that the binary runs on older distributions too.
     strategy:
       fail-fast: false
       matrix:
@@ -186,6 +189,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
+          - runner: macos-latest
+            target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     # Only stops a hang.
     timeout-minutes: 60
@@ -204,8 +209,9 @@ jobs:
           TAG: ${{ needs.pending.outputs.tag }}
         run: test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
 
-      # The store engine is compiled from C and links zlib.
+      # The store engine is compiled from C and links zlib. macOS has both.
       - name: Install the system packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends build-essential zlib1g-dev
@@ -236,6 +242,7 @@ jobs:
           echo "BINARY=$binary" >> "$GITHUB_ENV"
 
       - name: Show the libraries and the newest glibc the binary needs
+        if: runner.os == 'Linux'
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -249,6 +256,7 @@ jobs:
           "$BINARY" --version
 
       - name: Package the archive and its SHA-256 file
+        if: runner.os == 'Linux'
         env:
           VERSION: ${{ steps.build.outputs.version }}
           TARGET: ${{ matrix.target }}
@@ -257,6 +265,7 @@ jobs:
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: quadratique-${{ matrix.target }}
           path: |
@@ -264,6 +273,66 @@ jobs:
             ${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
           # A re-run of this job keeps the run, and so the artifact's name.
+          overwrite: true
+
+      # The bare binary, for its npm package. Its name does not match the pattern of the archives (quadratique-*).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-binary-${{ matrix.target }}
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+          overwrite: true
+
+  # Packs the npm packages from the binaries of this run: one per platform, and `quadratique`, which runs the one of
+  # its platform. Runs project code (pack.mjs), so it holds no token. It also runs on a pull request, to check the
+  # packing.
+  npm-pack:
+    name: pack the npm packages
+    needs: [pending, binaries]
+    if: >-
+      !cancelled() && needs.binaries.result == 'success' && (
+        github.event_name == 'pull_request' ||
+        needs.pending.outputs.tag != ''
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Read the Node.js version that .prototools pins
+        id: node
+        run: echo "version=$(sed -n 's/^node = "\(.*\)"$/\1/p' .prototools)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: npm-binary-*
+          path: binaries
+
+      - name: Pack the packages
+        env:
+          RELEASED: ${{ needs.pending.outputs.version }}
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./apps/quadratique/npm/quadratique/package.json").version')
+          if [ -n "$RELEASED" ]; then test "$version" = "$RELEASED"; fi
+          node apps/quadratique/npm/pack.mjs --version "$version" --out "$RUNNER_TEMP/npm" \
+            x86_64-unknown-linux-gnu=binaries/npm-binary-x86_64-unknown-linux-gnu/quadratique \
+            aarch64-unknown-linux-gnu=binaries/npm-binary-aarch64-unknown-linux-gnu/quadratique \
+            aarch64-apple-darwin=binaries/npm-binary-aarch64-apple-darwin/quadratique
+          test "$(jq length "$RUNNER_TEMP/npm/packages.json")" = 4
+          test "$(jq -r '.[-1].name' "$RUNNER_TEMP/npm/packages.json")" = quadratique
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/npm
+          if-no-files-found: error
           overwrite: true
 
   # Attaches the archives to the draft release and publishes it. Checks out nothing and runs no project code: it only
@@ -627,3 +696,66 @@ jobs:
             [ "$sum" = "$(built "$crate")" ] || fail "crates.io holds $crate $VERSION with the SHA-256 $sum, not the $(built "$crate") of the package built from the tag."
           done
           echo "crates.io has both crates at $VERSION, with the SHA-256 of the packages built from the tag."
+
+  # Publishes the npm packages once the GitHub release is public with its files. The only job that may ask for an
+  # OpenID Connect token in the environment `npm`, which only `main` may deploy to; npm trusts this workflow file in
+  # that environment (trusted publishing), so no npm token is stored anywhere. It checks out only .prototools, runs no
+  # project code and no package script, and publishes the tarballs that `pack the npm packages` made: the platform
+  # packages first, `quadratique` last, so that `quadratique` never names a package that npm lacks. A version that
+  # npm already holds with the same integrity is skipped, so a run of the failed jobs goes on where it stopped.
+  # A release that was already complete when the run started builds no binaries, and so publishes nothing to npm.
+  npm-publish:
+    name: publish the npm packages
+    needs: [pending, publish, npm-pack]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.publish.result == 'success' && needs.npm-pack.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.pending.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: .prototools
+          sparse-checkout-cone-mode: false
+
+      # Trusted publishing needs npm 11.5.1 or newer, which the pinned Node.js bundles.
+      - name: Read the Node.js version that .prototools pins
+        id: node
+        run: echo "version=$(sed -n 's/^node = "\(.*\)"$/\1/p' .prototools)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: npm
+
+      - name: Publish the packages that npm lacks
+        working-directory: npm
+        env:
+          VERSION: ${{ needs.pending.outputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          npm --version
+          [ "$(jq length packages.json)" = 4 ] || fail "packages.json does not list four packages"
+          jq -r '.[] | "\(.name) \(.version) \(.file) \(.integrity)"' packages.json | while read -r name version file integrity; do
+            [ "$version" = "$VERSION" ] || fail "$file is $name $version, not $VERSION"
+            local_integrity="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w 0)"
+            [ "$local_integrity" = "$integrity" ] || fail "$file is not the tarball that was packed"
+            published=$(npm view "$name@$version" dist.integrity 2> /dev/null || true)
+            if [ -z "$published" ]; then
+              npm publish "./$file" --access public --ignore-scripts
+              echo "Published $name $version."
+            elif [ "$published" = "$integrity" ]; then
+              echo "$name $version is already on npm, as packed: skipped."
+            else
+              fail "npm holds $name $version with the integrity $published, not the $integrity of the tarball packed from the tag. Nothing more was published. Find out who published it before you go on."
+            fi
+          done
