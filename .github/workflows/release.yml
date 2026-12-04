@@ -167,10 +167,10 @@ jobs:
         with:
           auto-install: true
       - run: node .github/release-tests/release-please.cjs
-      - run: bash .github/release-tests/steps.sh
+      - run: nu .github/release-tests/steps.nu
 
   # Builds one binary per platform. On Linux it also packages the release archive. Every binary goes to npm; the
-  # release archives are for Linux only, because package.sh needs GNU tar and sha256sum (QUA-36). Holds no token: a
+  # release archives are for Linux only, because package.nu needs GNU tar and sha256sum (QUA-36). Holds no token: a
   # build dependency it runs cannot write anything.
   binaries:
     name: binary for ${{ matrix.target }}
@@ -238,7 +238,7 @@ jobs:
       - name: Build the web app and the release binary with it inside
         run: |
           moon run quadratique-web:build
-          binary=$(sh apps/quadratique/install/build.sh apps/quadratique/web/dist apps/quadratique/target)
+          binary=$(nu apps/quadratique/install/build.nu apps/quadratique/web/dist apps/quadratique/target)
           echo "BINARY=$binary" >> "$GITHUB_ENV"
 
       - name: Show the libraries and the newest glibc the binary needs
@@ -261,7 +261,7 @@ jobs:
           VERSION: ${{ steps.build.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          archive=$(sh apps/quadratique/install/package.sh "$BINARY" "$VERSION" "$TARGET" "$RUNNER_TEMP/release")
+          archive=$(nu apps/quadratique/install/package.nu "$BINARY" "$VERSION" "$TARGET" "$RUNNER_TEMP/release")
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -536,7 +536,7 @@ jobs:
           cd apps/quadratique/server
           rm -rf web-dist
           cp -R ../web/dist web-dist
-          sh preflight.sh
+          nu preflight.nu
 
       # Packs both crates and builds each one from its package, as cargo publish would.
       - name: Package and build both crates as crates.io will serve them

@@ -204,7 +204,7 @@ You need:
 ```sh
 git clone https://github.com/Hebilicious/quadratique
 cd quadratique
-proto use                              # installs moon, Node.js, pnpm, Rust, Pkl, Java, Python and uv
+proto use                              # installs moon, Node.js, pnpm, Rust, Pkl, Java, Python, uv and Nushell
 pnpm install                           # installs the JavaScript dependencies
 moon run quadratique-install:install   # builds the binary and copies it to ~/.local/bin
 ```

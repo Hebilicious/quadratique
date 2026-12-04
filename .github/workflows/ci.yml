@@ -156,8 +156,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           moon run quadratique-web:build
-          sh apps/quadratique/install/build.sh apps/quadratique/web/dist apps/quadratique/target/release-build
-      # On macOS the test skips the release archive, which package.sh makes with GNU tar and sha256sum (QUA-36).
+          nu apps/quadratique/install/build.nu apps/quadratique/web/dist apps/quadratique/target/release-build
+      # On macOS the test skips the release archive, which package.nu makes with GNU tar and sha256sum (QUA-36).
       - name: Install test
         if: ${{ !cancelled() }}
         run: moon run quadratique-install:test

@@ -31,7 +31,7 @@ agent worktrees see it. Beads commits by itself; for lific this commits `.mcp.js
 plaintext key that `lific connect` wrote. That commit is not a setup step: the "Setup steps" row
 counts only the tracker's own commands.
 
-Then the maintainer creates the eight issues of `seed-tally.sh` with their priorities, the
+Then the maintainer creates the eight issues of `seed-tally.nu` with their priorities, the
 human's decision issue, and the four `blocks` links. The human acts through each tracker's own
 command line. lific and Beads have no roles: the issue for the role `docs` stays free for any
 agent in both (another issue blocks it at the start, in all three).

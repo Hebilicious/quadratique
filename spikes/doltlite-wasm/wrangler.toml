@@ -3,7 +3,7 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-11-01"
 
 [build]
-command = "./scripts/build.sh"
+command = "nu scripts/build.nu"
 
 [[durable_objects.bindings]]
 name = "PROJECT_STORE"

@@ -12,7 +12,7 @@ fileGroups:
 tasks:
   test:
     command: "uv run --directory harness python -W error::ResourceWarning -m unittest"
-    inputs: ["@group(harness)", "harness/tests/**/*.py", "seed-tally.sh"]
+    inputs: ["@group(harness)", "harness/tests/**/*.py", "seed-tally.nu"]
   scripted:
     command: "uv run --directory harness qeval scripted"
     inputs: ["@group(harness)"]

@@ -22,7 +22,7 @@ fn main() {
     let clang = wasi_sdk.join("bin/clang");
     let ar = wasi_sdk.join("bin/llvm-ar");
     let sysroot = wasi_sdk.join("share/wasi-sysroot");
-    assert!(clang.exists(), "{} missing: run scripts/fetch-wasi-sdk.sh", clang.display());
+    assert!(clang.exists(), "{} missing: run `nu scripts/fetch-wasi-sdk.nu`", clang.display());
 
     let source = find_doltlite_source();
     println!("cargo:rerun-if-changed={}", source.display());
