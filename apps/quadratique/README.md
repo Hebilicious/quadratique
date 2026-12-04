@@ -171,7 +171,7 @@ Without `--origin`, `web` is the numeric address.
 ## Before you start
 
 The install and every task run through [moon](https://moonrepo.dev/moon), with the tools that
-`.prototools` pins: moon, Node.js, pnpm, Rust, Pkl and the Java runtime it needs, Python and uv.
+`.prototools` pins: moon, Node.js, pnpm, Rust, Pkl and the Java runtime it needs, Python, uv and Nushell (the build and test scripts are Nushell).
 [proto](https://moonrepo.dev/proto) installs them. The Rust build also needs a C compiler and the
 zlib development files, because the store engine is compiled from C (on Debian or Ubuntu:
 `sudo apt install build-essential zlib1g-dev`). Once, from the root of the repository:

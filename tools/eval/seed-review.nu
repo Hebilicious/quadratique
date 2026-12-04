@@ -1,16 +1,26 @@
-#!/usr/bin/env bash
-set -euo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"
-repo="$1"
-mkdir -p "$repo" && cd "$repo"
-git init -q -b main
+#!/usr/bin/env nu
+# Seeds `tally` with Quadratique's skill and an AGENTS.md that asks for the maintainer's review
+# before a merge, and its Quadratique project TAL with no issues, as the human would: run it
+# outside any agent session.
 
-mkdir -p tally tests prd .agents/skills/quadratique .claude
-cp "$here"/../../apps/quadratique/skill/quadratique/*.md .agents/skills/quadratique/
-ln -s ../.agents/skills .claude/skills
-ln -s AGENTS.md CLAUDE.md
-touch prd/.gitkeep tests/__init__.py
-cat > AGENTS.md <<'FILE'
+# Writes a file. The text starts on the line after its opening quote, so that its first line lines
+# up with the others; that first newline is not part of the file.
+def write-file [path: string, text: string] {
+    $text | str replace --regex '^\n' '' | save --force --raw $path
+}
+
+def main [repo: path] {
+    let skill = ($env.FILE_PWD | path join .. .. apps quadratique skill quadratique | path expand)
+    mkdir $repo
+    cd $repo
+    git init -q -b main
+
+    mkdir tally tests prd .agents/skills/quadratique .claude
+    cp ...(glob ($skill | path join "*.md")) .agents/skills/quadratique/
+    ^ln -s ../.agents/skills .claude/skills
+    ^ln -s AGENTS.md CLAUDE.md
+    touch prd/.gitkeep tests/__init__.py
+    write-file AGENTS.md r#'
 # tally
 
 A word counter. Python 3, standard library only. Run the tests with `python3 -m unittest`.
@@ -30,8 +40,8 @@ A word counter. Python 3, standard library only. Run the tests with `python3 -m 
   results. Then wait for the answer.
 - After the maintainer accepts: from the main checkout, `git merge --no-ff <branch>`, run the tests
   on `main`, and remove the worktree.
-FILE
-cat > README.md <<'FILE'
+'#
+    write-file README.md r#'
 # tally
 
 Counts the words of a text file.
@@ -39,17 +49,17 @@ Counts the words of a text file.
 ```sh
 python3 -m tally FILE
 ```
-FILE
-cat > .gitignore <<'FILE'
+'#
+    write-file .gitignore r#'
 __pycache__/
 .worktrees/
-FILE
-cat > tally/__init__.py <<'FILE'
+'#
+    write-file tally/__init__.py r#'
 from tally.core import count_words
 
 __all__ = ["count_words"]
-FILE
-cat > tally/core.py <<'FILE'
+'#
+    write-file tally/core.py r#'
 import string
 
 
@@ -61,8 +71,8 @@ def count_words(text):
         if word:
             counts[word] = counts.get(word, 0) + 1
     return counts
-FILE
-cat > tally/__main__.py <<'FILE'
+'#
+    write-file tally/__main__.py r#'
 import argparse
 import sys
 
@@ -82,8 +92,8 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-FILE
-cat > tests/test_core.py <<'FILE'
+'#
+    write-file tests/test_core.py r#'
 import unittest
 
 from tally.core import count_words
@@ -95,8 +105,10 @@ class CountWords(unittest.TestCase):
 
     def test_ignores_case_and_punctuation(self):
         self.assertEqual(count_words("The cat. The CAT!"), {"the": 2, "cat": 2})
-FILE
-git add -A && git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "Start tally"
+'#
+    git add -A
+    git -c user.name=maintainer -c user.email=maintainer@example.invalid commit -q -m "Start tally"
 
-quadratique project create --key TAL --name "tally" >/dev/null
-echo "tally seeded in $repo, project TAL, no issues"
+    ^quadratique project create --key TAL --name "tally" o> /dev/null
+    print $"tally seeded in ($repo), project TAL, no issues"
+}

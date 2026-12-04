@@ -131,8 +131,8 @@ runs on every push to `main`:
    and builds the web app and the release binary with it inside: Linux on x86-64 and arm64 on the
    oldest hosted Ubuntu (22.04), and macOS on arm64 on `macos-latest`. It keeps each bare binary
    as a workflow artifact for npm. On Linux it also keeps the archive and its SHA-256 file
-   (`install/package.sh` makes the archive) and prints the libraries and the newest glibc that the
-   binary needs. macOS gets no archive yet: `package.sh` needs GNU tar and sha256sum (QUA-36). It
+   (`install/package.nu` makes the archive) and prints the libraries and the newest glibc that the
+   binary needs. macOS gets no archive yet: `package.nu` needs GNU tar and sha256sum (QUA-36). It
    holds no token. Then "pack the npm packages" runs `npm/pack.mjs` on the three binaries and
    keeps the four tarballs (one per platform, and `quadratique`) with `packages.json`, which
    records the integrity of each. It holds no token.
@@ -149,7 +149,7 @@ runs on every push to `main`:
      version. When both are there, the next two jobs do not run.
    - "build the crates" checks out the tag's commit by its SHA, checks that both crates have the
      release's version, builds the web app, stages it in the server crate and runs
-     `preflight.sh` (the steps of the task `quadratique-server:preflight`, which moon does not
+     `preflight.nu` (the steps of the task `quadratique-server:preflight`, which moon does not
      run in a workflow), then runs `cargo package --workspace`, which builds each crate from its
      package, and records the SHA-256 of each package. It runs project code, so it holds no
      token.
@@ -203,18 +203,21 @@ organization `quadratique`, then add its trusted publisher:
 
 ```sh
 npm login
-sh apps/quadratique/npm/reserve.sh @quadratique/<platform>
+nu apps/quadratique/npm/reserve.nu @quadratique/<platform>
+npm trust github @quadratique/<platform> --file release.yml --repo Hebilicious/quadratique --env npm --allow-publish --yes
 ```
 
-`reserve.sh` publishes version `0.0.0` of each package it is given, holding only a README that
-says to install `quadratique`.
+`reserve.nu` publishes version `0.0.0` of each package it is given, holding only a README that
+says to install `quadratique`. npm asks for your second factor in the browser for each publish and
+each trust. A new trusted publisher must publish once within two days, or npm drops it: add it
+shortly before a release.
 
 A pull request that changes the release workflow, its configuration, `.github/release-tests/`,
 `install/` or `npm/` builds the archives and the npm packages too, as workflow artifacts, and releases nothing. It also runs
 `node .github/release-tests/release-please.cjs`, which runs release-please as the pinned action
 bundles it on this configuration and checks that it opens `chore(release): release <version>` and
 that the merged pull request yields the draft release `v<version>`, and
-`bash .github/release-tests/steps.sh`, which runs the jobs' scripts against a fake `gh`, a fake
+`nu .github/release-tests/steps.nu`, which runs the jobs' scripts against a fake `gh`, a fake
 crates.io index and a fake `cargo`. Both run locally too, with no token.
 
 ### When a release stops half-way
@@ -250,8 +253,8 @@ release, so a crates.io failure never holds back the release's files.
   usual.
 - **By hand**, if the workflow cannot run, in this order:
   1. On each platform: `git checkout refs/tags/v<version>`, `moon run quadratique-web:build`,
-     then `sh apps/quadratique/install/build.sh apps/quadratique/web/dist apps/quadratique/target`
-     and `sh apps/quadratique/install/package.sh <binary> <version> <target triple> <folder>`.
+     then `nu apps/quadratique/install/build.nu apps/quadratique/web/dist apps/quadratique/target`
+     and `nu apps/quadratique/install/package.nu <binary> <version> <target triple> <folder>`.
   2. Put the four files in one folder and check them there: `sha256sum --check --strict *.sha256`.
   3. Check that the release is still a draft:
      `gh release view v<version> --json isDraft --jq .isDraft` must print `true`. If it prints
@@ -277,7 +280,7 @@ repository without asking:
   `build.rs` fails, and says to stage it, when that copy is missing, and ignores
   `QUADRATIQUE_WEB_DIST`. It tells a package from the repository by `server/moon.yml`, which the
   package leaves out.
-- In the repository, the release build (`install/build.sh`) asks for it with the feature
+- In the repository, the release build (`install/build.nu`) asks for it with the feature
   `embedded-web`, which embeds the folder that `QUADRATIQUE_WEB_DIST` names, else `web/dist`.
 - Any other build in the repository embeds nothing and reads `web/dist` at each request, as "See a
   change in the web app" describes.

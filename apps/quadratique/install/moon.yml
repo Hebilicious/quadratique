@@ -1,5 +1,5 @@
 id: "quadratique-install"
-language: "bash"
+language: "unknown"
 layer: "automation"
 tags: ["quadratique"]
 
@@ -7,12 +7,13 @@ project:
   title: "Quadratique install"
   description: "Builds the quadratique binary, with the web app inside it, and puts it on the PATH of the current user."
 
-# The task scripts are POSIX shell: on Windows they run in Git's bash, not PowerShell.
+# The scripts are Nushell, except install.sh, which ships in the release archive and runs with sh. The inline task
+# scripts are POSIX shell: on Windows they run in Git's bash, not PowerShell.
 taskOptions:
   windowsShell: "bash"
 
 fileGroups:
-  scripts: ["*.sh"]
+  scripts: ["*.nu", "install.sh"]
   rust:
     - "/apps/quadratique/cli/src/**/*"
     - "/apps/quadratique/cli/Cargo.toml"
@@ -31,14 +32,14 @@ tasks:
     description: "Build the release binary with the web app inside it, and copy it to $XDG_BIN_HOME/quadratique (else ~/.local/bin/quadratique). It starts nothing."
     script: |
       set -eu
-      sh install.sh "$(sh build.sh ../web/dist ../target)"
+      sh install.sh "$(nu build.nu ../web/dist ../target)"
     deps: ["quadratique-web:build"]
     options:
       cache: false
       runInCI: false
   test:
     description: "Install on a temporary home: the binary serves the web app with no source tree, a release archive installs with no Rust toolchain over a running older build, and the readiness check of an earlier upgrader passes against the new binary."
-    command: "sh test.sh"
+    command: "nu test.nu"
     deps: ["quadratique-web:build"]
     inputs: ["$CFLAGS", "@group(scripts)", "@group(rust)", "/apps/quadratique/web/dist/**/*", "/apps/quadratique/README.md", "/LICENSE"]
     tags: ["candidate"]

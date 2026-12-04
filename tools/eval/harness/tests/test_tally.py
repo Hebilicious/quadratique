@@ -6,21 +6,21 @@ from pathlib import Path
 
 from qeval import tally
 
-SEED_SCRIPT = Path(__file__).resolve().parents[2] / "seed-tally.sh"
+SEED_SCRIPT = Path(__file__).resolve().parents[2] / "seed-tally.nu"
 TRACKER_LINE = "\nTasks live in Quadratique. Run `quadratique instructions`.\n"
 
 
 def script_files(script: str) -> dict[str, str]:
-    heredocs = re.finditer(r"^cat > (\S+) <<'(\w+)'\n(.*?)^\2$", script, re.MULTILINE | re.DOTALL)
-    return {path: body for path, _, body in (match.groups() for match in heredocs)}
+    files = re.finditer(r"^ *write-file (\S+) r#'\n(.*?)^'#$", script, re.MULTILINE | re.DOTALL)
+    return {path: body for path, body in (match.groups() for match in files)}
 
 
 def script_issues(script: str) -> dict[str, dict]:
     issues = {}
-    for key, arguments in re.findall(r"^(t\d+)=\$\(q create (.*?) \| id\)", script, re.MULTILINE | re.DOTALL):
-        words = shlex.split(arguments.replace("\\\n", " "))
+    for key, arguments in re.findall(r"^ *let (t\d+) = \(q create (.*?) \| id\)", script, re.MULTILINE | re.DOTALL):
+        words = shlex.split(arguments)
         issues[key] = {flag.removeprefix("--"): value for flag, value in zip(words[::2], words[1::2])}
-    for blocker, blocked in re.findall(r'^q issue link --issue "\$(t\d+)" --kind blocks --target "\$(t\d+)"', script, re.MULTILINE):
+    for blocker, blocked in re.findall(r"^ *q issue link --issue \$(t\d+) --kind blocks --target \$(t\d+)", script, re.MULTILINE):
         issues[blocker].setdefault("blocks", []).append(blocked)
     return issues
 

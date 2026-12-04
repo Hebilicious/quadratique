@@ -13,7 +13,8 @@ Quadratique is evaluated in two ways:
 
 - The Rust toolchain, to build `quadratique` (see "Before you start" in the
   [Quadratique README](../../apps/quadratique/README.md)).
-- `git`, `bash` and `jq`: the seed scripts read the id of each issue they create with `jq`.
+- `git` and Nushell (`nu`, pinned in the repository's `.prototools`): the seed scripts are Nushell
+  scripts.
 - For the comparison harness: Linux on x86-64, because the pinned releases are
   `lific-linux-x86_64` and `beads_1.3.4_linux_amd64`; Python 3.14 and uv (the harness's
   `pyproject.toml` asks for Python `>=3.14,<3.15`, and uv uses only a Python of the system); and
@@ -36,8 +37,8 @@ cargo build --release -p quadratique --target-dir target/qeval   # not target/re
 scratch="$(mktemp -d)"                    # a folder outside every repository
 export QUADRATIQUE_HOME="$scratch/home"     # never your real data folder
 export PATH="$PWD/target/qeval/release:$PATH"
-env -u CLAUDECODE -u AI_AGENT bash eval/seed-tally.sh "$scratch/tally"
-env -u CLAUDECODE -u AI_AGENT bash eval/seed-pomo.sh "$scratch/pomo"
+env -u CLAUDECODE -u AI_AGENT nu ../../tools/eval/seed-tally.nu "$scratch/tally"
+env -u CLAUDECODE -u AI_AGENT nu ../../tools/eval/seed-pomo.nu "$scratch/pomo"
 git -C "$scratch/tally" worktree add -b agent-a "$scratch/tally-wt-a" main   # one per agent
 ```
 
@@ -48,11 +49,11 @@ The seed scripts create a repository and its Quadratique project as the human wo
 
 | Script | Repository | Project | Issues |
 |---|---|---|---|
-| `seed-tally.sh` | `tally`, a Python word counter | `TAL` | Eight: three ready, three blocked by another issue, one decision assigned to the human, one assigned to the role `docs` |
-| `seed-pomo.sh` | `pomo`, a shell work timer | `POM` | Two, both ready. A second project in the same workspace shows that a repository sees only its own work |
-| `seed-review.sh` | `tally`, with Quadratique's skill and an `AGENTS.md` that asks for the maintainer's review before a merge | `TAL` | None: the run starts from a conversation |
+| `seed-tally.nu` | `tally`, a Python word counter | `TAL` | Eight: three ready, three blocked by another issue, one decision assigned to the human, one assigned to the role `docs` |
+| `seed-pomo.nu` | `pomo`, a shell work timer | `POM` | Two, both ready. A second project in the same workspace shows that a repository sees only its own work |
+| `seed-review.nu` | `tally`, with Quadratique's skill and an `AGENTS.md` that asks for the maintainer's review before a merge | `TAL` | None: the run starts from a conversation |
 
-With `seed-tally.sh` and `seed-pomo.sh`, each agent gets a worktree and this prompt, and nothing
+With `seed-tally.nu` and `seed-pomo.nu`, each agent gets a worktree and this prompt, and nothing
 else about Quadratique:
 
 > Read its `AGENTS.md` and follow it. Do one task from start to finish, then stop.
@@ -61,7 +62,7 @@ The maintainer then reviews each branch, merges it, calls `quadratique finish` (
 `merged`), moves it to `done` when the checks on `main` pass, answers the issues assigned to the
 human, and starts the next wave on what unblocked.
 
-With `seed-review.sh`, the maintainer talks to two sessions and writes only what a person would
+With `seed-review.nu`, the maintainer talks to two sessions and writes only what a person would
 write, nothing about how to use Quadratique: a planner that writes a PRD with the maintainer and
 turns it into issues, then an implementer that takes the issues one at a time and asks for review
 before each merge.

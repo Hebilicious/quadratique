@@ -8,5 +8,5 @@ project:
 
 tasks:
   test:
-    command: "sh test.sh"
-    inputs: ["pack.mjs", "test.sh", "quadratique/**/*", "/LICENSE"]
+    command: "nu test.nu"
+    inputs: ["pack.mjs", "test.nu", "quadratique/**/*", "/LICENSE"]
