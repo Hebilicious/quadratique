@@ -210,8 +210,12 @@ check "$(packagings) $(publications)" " " "before anything is packaged or publis
 
 echo "# what each crates job holds"
 job() { uv run --quiet --with pyyaml==6.0.3 python -I -c "import sys, yaml; jobs = yaml.safe_load(open(sys.argv[1]))['jobs']; job = jobs[sys.argv[2]]; text = str(job['steps']); print(eval(sys.argv[3]))" "$workflow" "$1" "$2"; }
-check "$(job crates "sorted(n for n, j in jobs.items() if 'environment' in j or 'id-token' in j.get('permissions', {}))")" "['crates-publish']" "only the publish job runs in an environment or may ask for an OpenID Connect token"
+check "$(job crates "sorted(n for n, j in jobs.items() if 'environment' in j or 'id-token' in j.get('permissions', {}))")" "['crates-publish', 'npm-publish']" "only the two publish jobs run in an environment or may ask for an OpenID Connect token"
 check "$(job crates-publish "sorted(job['permissions'].items())")" "[('contents', 'read'), ('id-token', 'write')]" "the publish job may only read the repository and ask for an OpenID Connect token"
+check "$(job npm-publish "sorted(job['permissions'].items()), job['environment']")" "([('contents', 'read'), ('id-token', 'write')], 'npm')" "the npm publish job may only read the repository and ask for an OpenID Connect token, in the environment npm"
+check "$(job npm-publish "'secrets.' in text or 'create-github-app-token' in text or 'moon' in text or 'pnpm' in text")" "False" "the npm publish job reads no secret, mints no App token and runs no project task"
+check "$(job npm-publish "job['steps'][0]['with']['persist-credentials'], job['steps'][0]['with']['sparse-checkout']")" "(False, '.prototools')" "the npm publish job checks out only .prototools and keeps no credentials"
+check "$(job npm-publish "'--ignore-scripts' in text and 'needs.publish.result' in job['if']")" "True" "the npm publish job runs no package script, and only once the GitHub release is public"
 check "$(job crates "sorted(n for n in ('crates', 'crates-build', 'crates-publish') if 'timeout-minutes' not in jobs[n])")" "[]" "each crates job has a time limit, so a run that hangs does not hold the next push to main"
 check "$(grep -c 'curl ' "$workflow") $(grep -c 'curl .*--connect-timeout 10 --max-time 60 ' "$workflow")" "3 3" "every read of crates.io's index gives up after a minute"
 check "$(uv run --quiet --with pyyaml==6.0.3 python -I "$here/moon_targets.py" "$here/../..")" "" "every moon task that a workflow runs is one that moon runs in CI"
