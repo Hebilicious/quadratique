@@ -1,97 +1,234 @@
-# Quadratique
+<div align="center">
 
-Quadratique is a local issue tracker for one human and many AI agents that work in the same git
-repository. Agents claim issues, record what they did and finish them from their own worktrees.
-The human follows the board in a web app, answers the issues that wait on a person, and reviews
-the work. Quadratique watches the repository, so a merge moves the issue it names.
+# 🟪 Quadratique
 
-Quadratique is for a developer who runs several coding agents on one machine and wants one record
-of who works on what, with no hosted service.
+**A local issue tracker for one human and many AI agents in the same git repository.**
 
-It has these parts:
+[![CI](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml/badge.svg)](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/quadratique)](https://www.npmjs.com/package/quadratique)
+[![crates.io](https://img.shields.io/crates/v/quadratique)](https://crates.io/crates/quadratique)
+[![Release](https://img.shields.io/github/v/release/Hebilicious/quadratique)](https://github.com/Hebilicious/quadratique/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)
+![macOS](https://img.shields.io/badge/macOS-000000?logo=apple&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-B7410E?logo=rust&logoColor=white)
+![Vue](https://img.shields.io/badge/Vue-4FC08D?logo=vuedotjs&logoColor=white)
+![MCP](https://img.shields.io/badge/MCP-server-111111)
+[![AcidCat](https://img.shields.io/badge/built_with-AcidCat-ff69b4)](https://github.com/Hebilicious/acidcat)
+[![doltlite](https://img.shields.io/badge/store-doltlite-2c6eb5)](https://github.com/dolthub/doltlite)
+![Moon](https://img.shields.io/badge/monorepo-moon-6E56CF)
 
-- A server, written in Rust, that owns the store (doltlite) and listens only on `127.0.0.1`.
-- The `quadratique` command line, and an MCP server for agents (`quadratique mcp`).
-- A web app (Vue) that the server serves.
-- A skill that `quadratique init` writes into a repository, so agents learn to use Quadratique.
-- An install script that copies the binary, and starts and installs nothing.
-- An evaluation harness that compares Quadratique with the trackers lific and Beads.
+</div>
 
-## Quick start
+> [!WARNING]
+> Quadratique is experimental and `0.x`. A minor release can change the commands and the store.
+> Upgrade the command line, the server, the web app and the skill together.
 
-You need:
+## ✨ Why Quadratique
 
-- Linux or macOS. On Linux, a systemd user manager (`systemctl --user status` answers) keeps the
-  server running after a reboot; on macOS, launchd does.
-- git, a C compiler and the zlib development files: the store engine is compiled from C. On
-  Debian or Ubuntu: `sudo apt install git build-essential zlib1g-dev`.
-- [proto](https://moonrepo.dev/proto), which installs the other tools at the versions that
-  `.prototools` pins.
+You run several coding agents on one machine. Each agent works in its own worktree. You need one
+record of who works on what. You do not want a hosted service.
 
-```sh
-git clone https://github.com/Hebilicious/quadratique
-cd quadratique
-proto use                            # installs moon, Node.js, pnpm, Rust, Pkl, Java, Python and uv
-pnpm install                         # installs the JavaScript dependencies
-moon run quadratique-install:install   # builds the binary and installs it
+Quadratique gives you that record:
+
+| Who | What they do |
+| --- | --- |
+| 🤖 Agents | Find ready work, claim an issue, write notes and finish the issue, from their own worktree |
+| 🧑 You | Follow the board in the web app, answer the issues that wait on a person, review the work |
+| 🌿 git | A merge moves the issue that the commit names (`Refs: ABC-12`). You do nothing |
+
+Everything stays on your machine. The server listens only on `127.0.0.1`.
+
+## 🔄 How an issue moves
+
+```mermaid
+flowchart LR
+  todo["📋 Todo"] -- "agent claims" --> progress["🛠️ In progress"]
+  progress -- "agent finishes" --> review["👀 In review"]
+  review -- "you merge" --> merged["🌿 Merged"]
+  merged -- "deploy or check" --> done["✅ Done"]
+  progress -. "agent releases" .-> todo
 ```
 
-To install a prebuilt binary instead, with no toolchain, see "Install from a release" in
-[`apps/quadratique/README.md`](apps/quadratique/README.md).
+Two claims on one issue cannot both win. After the merge, a project can add more statuses, for
+example a deploy, before done.
 
-The install puts the binary in `~/.local/bin/quadratique` (or `$XDG_BIN_HOME/quadratique`): that
-folder must be on your `PATH`. Then three steps, each once:
+## 🚀 Start with a prompt
 
-1. Start the server, with the web app on port 4000 and the address your browser will use:
+The quickest start: ask your coding agent. Open the agent in the repository where you want
+Quadratique, and paste this prompt:
 
-   ```sh
-   quadratique server start --ui 4000 --origin http://quadratique.localhost
-   ```
+```text
+Set up Quadratique (https://github.com/Hebilicious/quadratique) as the issue tracker for this project.
+```
 
-   It opens a link that lets this browser in (without a desktop, open the `link` it gives). Both
-   flags are optional: with none, the server serves agents and commands only. Nothing is saved:
-   the flags are the settings.
-2. Keep it running after a reboot: paste the command of "Keep the server running after a reboot" in
-   [`apps/quadratique/README.md`](apps/quadratique/README.md). It writes a systemd user unit (or a
-   LaunchAgent on macOS) that runs `quadratique server start --foreground` with the same flags.
-3. Tell Caddy, once, to send the address to the port:
+The agent reads this README and does the steps of [Install](#-install) and
+[Set up a repository](#-set-up-a-repository). Read what it changes before you accept it.
 
-   ```caddy
-   http://quadratique.localhost {
-   	reverse_proxy 127.0.0.1:4000
-   }
-   ```
+## 📦 Install
 
-The web app is then at `http://quadratique.localhost`. Agents that find no server running start it
-themselves (`quadratique server start`, or the MCP tool `server.start`). Then, in the git
-repository where your agents work:
+You need Linux or macOS. On Linux, use a systemd user manager. On macOS, launchd does the same job.
+Support for Windows is in progress.
+
+### 1. Get the binary
+
+Choose one method:
+
+| Method | Command | Notes |
+| --- | --- | --- |
+| npm | `npm install --global quadratique` | Linux on x86-64 and arm64, macOS on arm64. Needs Node.js 18 or newer |
+| mise | `mise use -g github:Hebilicious/quadratique` | Linux, x86-64 and arm64 |
+| cargo | `cargo install quadratique` | Linux and macOS. Builds from source: needs Rust, a C compiler and the zlib development files |
+| Release archive | See [Install from a release](apps/quadratique/README.md#install-from-a-release) | Linux, x86-64 and arm64. Checks the SHA-256 |
+| From source | See [Build from source](#build-from-source) | Linux and macOS |
+
+Every prebuilt binary has the web app inside it. Prebuilt binaries for macOS on x64 are in
+progress: on that platform, use cargo or build from source.
+
+The release archive and the build from source put the binary in `~/.local/bin/quadratique` (or
+`$XDG_BIN_HOME/quadratique`). That folder must be on your `PATH`. npm, mise and cargo put the
+command on your `PATH` themselves.
+
+### 2. Start the server
+
+```sh
+quadratique server start --ui 4000 --origin http://quadratique.localhost
+```
+
+- `--ui 4000` serves the web app on port 4000.
+- `--origin` is the address that your browser uses.
+- The command opens a link that lets this browser in. With no desktop, open the `link` that it
+  prints, in 60 seconds or less.
+
+Both flags are optional. With no flag, the server serves only agents and commands. The server saves
+no settings: the flags are the settings.
+
+### 3. Keep the server running after a reboot
+
+Paste the command in
+[Keep the server running after a reboot](apps/quadratique/README.md#2-keep-the-server-running-after-a-reboot).
+It writes a systemd user unit (Linux) or a LaunchAgent (macOS) with the same flags.
+
+### 4. Give the web app its own address
+
+Tell your reverse proxy to send the address to the port. With [Caddy](https://caddyserver.com):
+
+```caddy
+http://quadratique.localhost {
+	reverse_proxy 127.0.0.1:4000
+}
+```
+
+Open `http://quadratique.localhost`. ✅
+
+## 🗂️ Set up a repository
+
+In the git repository where your agents work:
 
 ```sh
 quadratique init --key ABC --name "My project"
 ```
 
-`init` writes the skill to `.agents/skills/quadratique/`, adds one line to `AGENTS.md` and creates
-the project.
+`init` does three things:
 
-## Documentation
+1. It writes the skill to `.agents/skills/quadratique/SKILL.md`. The skill teaches agents the
+   workflow.
+2. It adds one line to `AGENTS.md` that points agents to the skill.
+3. It creates the project `ABC`, bound to the repository.
 
-- [`apps/quadratique/README.md`](apps/quadratique/README.md): install, upgrade, uninstall, backups,
-  security and agents in a sandbox.
-- [`docs/development.md`](docs/development.md): how to develop, test and release Quadratique.
-- [`tools/eval/README.md`](tools/eval/README.md): how Quadratique is evaluated,
-  and a saved comparison with lific and Beads.
-- [`docs/prd.md`](docs/prd.md): the product requirements: goals, data model, lifecycle and
-  milestones.
-- [`docs/decisions/`](docs/decisions/): the decision records.
+`init` makes no commit. Its answer gives the `git add` and `git commit` commands to run.
 
-## Repository layout
+An agent that finds no server starts one itself (`quadratique server start`, or the MCP tool
+`server.start`).
+
+## 🧩 What is in the box
+
+```mermaid
+flowchart LR
+  agents["🤖 Agents<br/>quadratique CLI · MCP"] -- "Unix socket" --> server
+  web["🌐 Web app<br/>Vue Vapor · Effect · XState"] -- "HTTP + token<br/>live channel" --> server
+  server["🦀 Quadratique server<br/>Rust · AcidCat"] --> store[("🗃️ doltlite<br/>one file, one commit per change")]
+  server -. "reads refs and commit messages" .-> git["🌿 git repository"]
+```
+
+One process, the **server**, owns everything. Every other part is a client of it.
+
+| Part | What it is |
+| --- | --- |
+| 🦀 **Server** | Rust, on Tokio and hyper. It holds the issue lifecycle: ready work, atomic claims, statuses, relations. It is the only process that opens the store. It listens on a Unix socket for commands, and on `127.0.0.1` for the web app only when you start it with `--ui` |
+| 🗃️ **Store** | [doltlite](https://github.com/dolthub/doltlite): SQLite with git-style version control, in one file. Each change is one database commit. Its author is the agent or the human, and its message is the event (`issue.claim ABC-12`). So each issue has its full history: who changed what, when, and the exact row diff |
+| 🐱 **Catalog** | [AcidCat](https://github.com/Hebilicious/acidcat) describes every operation of Quadratique once, in Pkl: its input, its output and its failures. The server, the command line, the MCP tools and the web app all use this one catalog. So a command and the MCP tool of the same name take the same input and give the same errors |
+| 💻 **Command line** | `quadratique`. A thin client of the server. Every command prints JSON. `quadratique --help` lists them |
+| 🤖 **MCP server** | `quadratique mcp`. It gives agents the same operations as MCP tools. An agent that finds no server starts one with the tool `server.start` |
+| 🌐 **Web app** | Vue Vapor, Effect, XState and joki-ui. List, board and issue pages with live updates. The binary has it inside. A browser gets in once, with a one-time link, and keeps its token |
+| 🌿 **git watcher** | The server reads the refs and the commit messages of each repository. It never writes to them. A commit with `Refs: ABC-12` that lands on the default branch moves the issue to merged, even after a squash |
+| 📘 **Skill** | The text that `quadratique init` writes into a repository, so that agents learn the workflow |
+
+## 💡 Inspiration
+
+Quadratique takes ideas from these trackers. [`docs/prd.md`](docs/prd.md) lists what it takes and
+what it leaves.
+
+| Tracker | What Quadratique takes from it |
+| --- | --- |
+| [Linear](https://linear.app) | Status categories with named statuses inside them, priority 0 to 4, sub-issues, `blocks` relations, and a list and board that you use with the keyboard |
+| [Beads](https://github.com/gastownhall/beads) | A dependency graph where only some links block, "ready" as the main query, the atomic claim, `discovered-from` links, and one store for all worktrees |
+| [lific](https://github.com/VoidNullable/lific) | One server that owns one database, a web app and MCP built in, an identity for each agent, and closing an issue with evidence |
+
+Quadratique adds what none of them has: it knows git and worktrees, an issue lives on after the
+merge, and every change is a database commit with its diff. The
+[evaluation](tools/eval/README.md) runs the same agent sessions on Quadratique, lific and Beads, and
+compares the results.
+
+## 📚 Documentation
+
+| Document | Contents |
+| --- | --- |
+| [`apps/quadratique/README.md`](apps/quadratique/README.md) | Install, upgrade, uninstall, backups, security, agents in a sandbox |
+| [`docs/development.md`](docs/development.md) | How to develop, test and release Quadratique |
+| [`tools/eval/README.md`](tools/eval/README.md) | How Quadratique is evaluated, and a saved comparison with lific and Beads |
+| [`docs/prd.md`](docs/prd.md) | The product requirements: goals, data model, lifecycle and milestones |
+| [`docs/decisions/`](docs/decisions/) | The decision records |
+
+## 🛠️ Development
+
+### Build from source
+
+You need:
+
+- git, a C compiler and the zlib development files. The store engine is compiled from C. On Debian
+  or Ubuntu: `sudo apt install git build-essential zlib1g-dev`.
+- [proto](https://moonrepo.dev/proto). It installs the other tools at the versions that
+  `.prototools` pins.
+
+```sh
+git clone https://github.com/Hebilicious/quadratique
+cd quadratique
+proto use                              # installs moon, Node.js, pnpm, Rust, Pkl, Java, Python and uv
+pnpm install                           # installs the JavaScript dependencies
+moon run quadratique-install:install   # builds the binary and copies it to ~/.local/bin
+```
+
+Then go to [2. Start the server](#2-start-the-server).
+
+### Layout
 
 The repository is a [moon](https://moonrepo.dev/moon) workspace with a pnpm workspace. `apps/`
-holds what ships and `tools/` what does not. The product is in `apps/quadratique/`, in five moon
-projects: `quadratique-server`, `quadratique-cli`, `quadratique-catalog`, `quadratique-web` and
-`quadratique-install`. The evaluation is the moon project `quadratique-eval`, in `tools/eval/`. Run every task
-through moon from the root, for example `moon run quadratique-server:test`.
+holds what ships, and `tools/` what does not.
 
-## License
+| Project | Folder | Contents | Ships |
+| --- | --- | --- | --- |
+| `quadratique-server` | `apps/quadratique/server` | The server and the store | ✅ crates.io |
+| `quadratique-cli` | `apps/quadratique/cli` | The command line and the MCP server | ✅ crates.io, npm, release archives |
+| `quadratique-catalog` | `apps/quadratique/catalog` | The AcidCat catalog, shared by the server and the web app | ✅ inside the binary |
+| `quadratique-web` | `apps/quadratique/web` | The web app | ✅ inside the binary |
+| `quadratique-install` | `apps/quadratique/install` | The build, package and install scripts | ✅ release archives |
+| `quadratique-npm` | `apps/quadratique/npm` | The npm packages | ✅ npm |
+| `quadratique-eval` | `tools/eval` | The evaluation harness | ❌ |
+
+Run every task through moon from the root, for example `moon run quadratique-server:test`.
+[`docs/development.md`](docs/development.md) lists the tasks.
+
+## 📄 License
 
 MIT. See [`LICENSE`](LICENSE).
