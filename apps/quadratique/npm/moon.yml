@@ -1,0 +1,12 @@
+id: "quadratique-npm"
+language: "javascript"
+layer: "automation"
+tags: ["quadratique"]
+
+project:
+  description: "The npm packages: quadratique, which runs the binary of its platform, and one package for each platform binary."
+
+tasks:
+  test:
+    command: "sh test.sh"
+    inputs: ["pack.mjs", "test.sh", "quadratique/**/*", "/LICENSE"]

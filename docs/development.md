@@ -40,6 +40,7 @@ these folders:
 | `web` | The web app (Vue, Effect, XState) that the server serves |
 | `skill/quadratique` | The skill that `quadratique init` writes into a repository; the binary embeds it |
 | `install` | The build, package and install scripts |
+| `npm` | The npm packages: the launcher package `quadratique`, and `pack.mjs`, which makes one package per platform binary |
 
 The evaluation, which nothing publishes, is in [`tools/eval/`](../tools/eval/README.md): end-to-end runs and a
 harness that compares Quadratique with other trackers.
@@ -56,6 +57,7 @@ Run every task through moon, for example `moon run quadratique-server:test`:
 | `quadratique-web:test`, `quadratique-web:e2e` | The web app's headless tests, and its journeys in Chromium against the real binary |
 | `quadratique-web:typecheck`, `quadratique-web:lint`, `quadratique-web:format-check` | Static checks of the web app |
 | `quadratique-install:test` | Installs on a temporary home: the binary serves with no source tree, and a release installs with no Rust toolchain over a running older build |
+| `quadratique-npm:test` | Packs the npm packages with a stand-in binary, installs them from the tarballs, and runs the launcher |
 | `quadratique-eval:test` | The evaluation harness's own tests |
 | `quadratique-server:package-test` | The packaging preflight's cases, and how `build.rs` embeds the web app in the repository and in a packaged crate (see "The crates") |
 
@@ -111,8 +113,8 @@ commits. The workflow [`.github/workflows/release.yml`](../.github/workflows/rel
 runs on every push to `main`:
 
 1. release-please opens or updates the release pull request. It sets the new version in
-   `Cargo.toml`, `Cargo.lock` and the three `package.json` files
-   together, and adds the changes to `CHANGELOG.md`. It writes the pull request again at every
+   `Cargo.toml`, `Cargo.lock`, the three `package.json` files and the npm package's
+   `npm/quadratique/package.json` (its version and the version of each platform package) together, and adds the changes to `CHANGELOG.md`. It writes the pull request again at every
    push (`always-update`), also when the push adds nothing to the changelog, so the pull request
    always contains `main`.
 2. When that pull request is merged, release-please creates the tag `v<version>` on the merge
@@ -126,10 +128,14 @@ runs on every push to `main`:
    the tag points at, which must be the commit that the release records as its target. A public
    release whose tag was moved fails this job, and nothing is published.
 4. One job per platform checks out that commit by its SHA, checks that the tag points at it,
-   builds the web app and the release binary with it inside on the oldest hosted Ubuntu (22.04),
-   and keeps the archive and its SHA-256 file as workflow artifacts. `install/package.sh` makes
-   the archive. The job prints the libraries and the newest glibc that the binary needs. It holds
-   no token.
+   and builds the web app and the release binary with it inside: Linux on x86-64 and arm64 on the
+   oldest hosted Ubuntu (22.04), and macOS on arm64 on `macos-latest`. It keeps each bare binary
+   as a workflow artifact for npm. On Linux it also keeps the archive and its SHA-256 file
+   (`install/package.sh` makes the archive) and prints the libraries and the newest glibc that the
+   binary needs. macOS gets no archive yet: `package.sh` needs GNU tar and sha256sum (QUA-36). It
+   holds no token. Then "pack the npm packages" runs `npm/pack.mjs` on the three binaries and
+   keeps the four tarballs (one per platform, and `quadratique`) with `packages.json`, which
+   records the integrity of each. It holds no token.
 5. A last job, which checks out nothing and runs no project code, checks that the four files are
    there and that each archive matches its SHA-256 file. It works on the release by its ID and
    changes files only while the release is a draft: it removes any file whose name or digest is
@@ -159,6 +165,14 @@ runs on every push to `main`:
    A crate version that the index already lists, with the recorded SHA-256, is skipped. When the
    index already lists both crates, nothing is built and nothing compares their bytes. No job
    holds an App token and a crates.io token together, and no secret is stored for crates.io.
+7. Once the release is public, "publish the npm packages" publishes the tarballs that npm lacks:
+   the three platform packages first and `quadratique` last, so that `quadratique` never names a
+   package that npm lacks. It checks out only `.prototools`, runs no project code and no package
+   script (`npm publish --ignore-scripts` on each tarball), and checks each tarball against the
+   integrity that the pack job recorded. A version that npm already holds with that integrity is
+   skipped; with another one, the job fails and publishes nothing more. It runs only in a run that
+   built the binaries: for a release that was already complete when the run started, it does not
+   run. When it fails, run the failed jobs of the same run again: the artifacts are still there.
 
 The workflow writes with tokens of a GitHub App, not with `GITHUB_TOKEN`: GitHub starts no
 workflow for a tag that `GITHUB_TOKEN` pushes, and holds the checks of a pull request that it
@@ -175,8 +189,28 @@ reviewer, no wait. It exists because crates.io does not check the branch and thi
 runs on pull requests; GitHub refuses the environment to a pull request, so a pull request that
 edits the workflow gets no crates.io token.
 
-A pull request that changes the release workflow, its configuration, `.github/release-tests/` or
-`install/` builds the archives too, as workflow artifacts, and releases nothing. It also runs
+npm accepts the npm job the same way: each of the four packages (`quadratique`,
+`@quadratique/linux-x64`, `@quadratique/linux-arm64`, `@quadratique/darwin-arm64`) has a trusted
+publisher on npmjs.com with organization or user `Hebilicious`, repository `quadratique`, workflow
+file `release.yml` and environment `npm`. The job runs in the repository's environment `npm`,
+which accepts only runs on `main`. No npm token is stored. Trusted publishing needs npm 11.5.1 or
+newer; the job uses the Node.js that `.prototools` pins, whose npm is newer. npm adds a
+provenance statement to each version on its own.
+
+npm lets you add a trusted publisher only to a package that exists. To add a new platform package,
+publish its first version once by hand, from your machine, logged in to npm as an owner of the
+organization `quadratique`, then add its trusted publisher:
+
+```sh
+npm login
+sh apps/quadratique/npm/reserve.sh @quadratique/<platform>
+```
+
+`reserve.sh` publishes version `0.0.0` of each package it is given, holding only a README that
+says to install `quadratique`.
+
+A pull request that changes the release workflow, its configuration, `.github/release-tests/`,
+`install/` or `npm/` builds the archives and the npm packages too, as workflow artifacts, and releases nothing. It also runs
 `node .github/release-tests/release-please.cjs`, which runs release-please as the pinned action
 bundles it on this configuration and checks that it opens `chore(release): release <version>` and
 that the merged pull request yields the draft release `v<version>`, and

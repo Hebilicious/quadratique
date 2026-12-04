@@ -308,10 +308,29 @@ mise command instead of replacing the binary. By default mise does not install a
 release published less than 24 hours ago (its setting `minimum_release_age`); name the version to
 install it earlier (`mise use -g github:Hebilicious/quadratique@0.1.0`).
 
+### With npm
+
+The npm package `quadratique` installs the prebuilt binary, with the web app inside it, for Linux
+on x86-64 and on arm64 (glibc 2.34 or newer) and for macOS on arm64. It needs Node.js 18 or newer
+and no other tool:
+
+```sh
+npm install --global quadratique
+```
+
+The package holds a small launcher. npm installs the binary from the one optional dependency
+that matches your machine: `@quadratique/linux-x64`, `@quadratique/linux-arm64` or
+`@quadratique/darwin-arm64`. Do not install with `--omit=optional` or `--no-optional`: the
+launcher then finds no binary and says so. On another platform, the launcher says that npm has
+no binary for it: build from source or use cargo. Support for macOS on x64 and for Windows is in
+progress.
+
+That is the whole install. `quadratique upgrade` prints the npm command instead of replacing the
+binary.
+
 ### With cargo
 
-From the first publication to crates.io on (not before), cargo builds and installs the binary,
-with the web app inside it:
+cargo builds and installs the binary, with the web app inside it:
 
 ```sh
 cargo install quadratique
@@ -783,12 +802,13 @@ downgrade is refused when the store has a schema the release does not know: its 
 start. The schema comes from the home's server when one answers on the socket, else from the store
 file.
 
-When mise or cargo installed the binary, `upgrade` replaces nothing. It answers that manager's
-command in `run` (`mise upgrade --bump github:Hebilicious/quadratique`, or
-`cargo install --root <root> quadratique`) and, after it, `quadratique upgrade --skills`. It tells
-them from where the binary is: inside a mise `installs/<tool>/<version>/` folder whose
-`.mise.backend.toml` names this repository, or in a `bin/` folder beside a `.crates2.json` that
-lists the `quadratique` package. When a sign of a manager does not hold up (a marker that cannot be
+When mise, cargo or npm installed the binary, `upgrade` replaces nothing. It answers that
+manager's command in `run` (`mise upgrade --bump github:Hebilicious/quadratique`,
+`cargo install --root <root> quadratique`, or `npm install --global quadratique@latest`) and,
+after it, `quadratique upgrade --skills`. It tells them from where the binary is: inside a mise
+`installs/<tool>/<version>/` folder whose `.mise.backend.toml` names this repository, in a `bin/`
+folder beside a `.crates2.json` that lists the `quadratique` package, or in a
+`node_modules/@quadratique/<platform>/bin/` folder whose `package.json` names that package. When a sign of a manager does not hold up (a marker that cannot be
 read or names another tool), it replaces nothing and says why.
 
 `upgrade` defends against other accounts on the machine and against the network. A process of

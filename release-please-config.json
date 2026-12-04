@@ -34,7 +34,11 @@
         { "type": "toml", "path": "apps/quadratique/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='quadratique-server')].version" },
         { "type": "json", "path": "package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "apps/quadratique/web/package.json", "jsonpath": "$.version" },
-        { "type": "json", "path": "apps/quadratique/catalog/package.json", "jsonpath": "$.version" }
+        { "type": "json", "path": "apps/quadratique/catalog/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "apps/quadratique/npm/quadratique/package.json", "jsonpath": "$.version" },
+        { "type": "json", "path": "apps/quadratique/npm/quadratique/package.json", "jsonpath": "$.optionalDependencies['@quadratique/darwin-arm64']" },
+        { "type": "json", "path": "apps/quadratique/npm/quadratique/package.json", "jsonpath": "$.optionalDependencies['@quadratique/linux-arm64']" },
+        { "type": "json", "path": "apps/quadratique/npm/quadratique/package.json", "jsonpath": "$.optionalDependencies['@quadratique/linux-x64']" }
       ]
     }
   }
