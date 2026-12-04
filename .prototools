@@ -7,7 +7,7 @@ java = "temurin-25.0.5+8"
 python = "3.14.6"
 rust = "1.99.1"
 uv = "0.13.7"
-nu = "0.116.1"
+nu = "0.117.0"
 
 [plugins.tools]
 nu = "https://raw.githubusercontent.com/Hebilicious/proto-plugins/11776e05c3cdd100386bde6bd6695dbebf9d1eab/plugins/nu/nu.toml"
