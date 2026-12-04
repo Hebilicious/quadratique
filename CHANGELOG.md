@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/Hebilicious/quadratique/compare/v0.9.0...v0.10.0) (2026-12-04)
+
+
+### Features
+
+* distribute quadratique through npm ([#100](https://github.com/Hebilicious/quadratique/issues/100)) ([a334ae5](https://github.com/Hebilicious/quadratique/commit/a334ae58ac10f859ec9e870b912f25c6e315579e))
+
 ## [0.9.0](https://github.com/Hebilicious/quadratique/compare/v0.8.0...v0.9.0) (2026-12-03)
 
 
