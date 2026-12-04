@@ -141,8 +141,8 @@ def history_answers(sb: Sandbox, repo: Path, x: str, marks: dict) -> dict:
 
 
 HUMAN_RECIPE = [
-    ["issue", "list", "--category", "started"],
-    ["issue", "list", "--assignee", '{"kind":"human"}', "--category", "unstarted"],
+    ["issue", "list", "--where", "category=started"],
+    ["issue", "list", "--assignee", '{"kind":"human"}', "--where", "category=unstarted"],
 ]
 
 

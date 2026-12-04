@@ -6,14 +6,19 @@ const INVALID_INPUT: i32 = 3;
 #[test]
 fn issue_list_where_lists_the_open_priority_1_issues_of_every_project() {
     let home = Home::started();
-    let mut ids = Vec::new();
     for (key, repository) in [("DEM", Repository::new()), ("ABC", Repository::new())] {
         let quadratique = || home.quadratique(&repository.root);
         quadratique()
             .args(["project", "create", "--key", key, "--name", key])
             .run()
             .ok();
-        for (title, priority) in [("Urgent", "1"), ("Urgent and done", "1"), ("High", "2")] {
+        let issues = [
+            ("Urgent", "1", None),
+            ("Urgent and done", "1", Some("done")),
+            ("Urgent and canceled", "1", Some("canceled")),
+            ("High", "2", None),
+        ];
+        for (title, priority, status) in issues {
             let created = quadratique()
                 .args([
                     "create",
@@ -26,25 +31,25 @@ fn issue_list_where_lists_the_open_priority_1_issues_of_every_project() {
                 ])
                 .run()
                 .ok();
-            ids.push(created["issue"]["id"].as_str().expect("an id").to_owned());
+            let Some(status) = status else {
+                continue;
+            };
+            let id = created["issue"]["id"].as_str().expect("an id");
+            let revision = created["issue"]["revision"].to_string();
+            quadratique()
+                .args([
+                    "issue",
+                    "update",
+                    "--issue",
+                    id,
+                    "--revision",
+                    &revision,
+                    "--status",
+                    status,
+                ])
+                .run()
+                .ok();
         }
-        let done = &ids[ids.len() - 2];
-        let revision =
-            quadratique().args(["show", "--issue", done]).run().ok()["issue"]["revision"]
-                .to_string();
-        quadratique()
-            .args([
-                "issue",
-                "update",
-                "--issue",
-                done,
-                "--revision",
-                &revision,
-                "--status",
-                "done",
-            ])
-            .run()
-            .ok();
     }
     let repository = Repository::new();
 
