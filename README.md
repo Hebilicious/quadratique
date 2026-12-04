@@ -76,8 +76,9 @@ the project.
 ## Documentation
 
 - [`apps/quadratique/README.md`](apps/quadratique/README.md): install, upgrade, uninstall, backups,
-  security, agents in a sandbox, and how to develop and test Quadratique.
-- [`apps/quadratique/eval/README.md`](apps/quadratique/eval/README.md): how Quadratique is evaluated,
+  security and agents in a sandbox.
+- [`docs/development.md`](docs/development.md): how to develop, test and release Quadratique.
+- [`tools/eval/README.md`](tools/eval/README.md): how Quadratique is evaluated,
   and a saved comparison with lific and Beads.
 - [`docs/prd.md`](docs/prd.md): the product requirements: goals, data model, lifecycle and
   milestones.
@@ -85,9 +86,10 @@ the project.
 
 ## Repository layout
 
-The repository is a [moon](https://moonrepo.dev/moon) workspace with a pnpm workspace. The
-product is in `apps/quadratique/`, in six moon projects: `quadratique-server`, `quadratique-cli`,
-`quadratique-catalog`, `quadratique-web`, `quadratique-install` and `quadratique-eval`. Run every task
+The repository is a [moon](https://moonrepo.dev/moon) workspace with a pnpm workspace. `apps/`
+holds what ships and `tools/` what does not. The product is in `apps/quadratique/`, in five moon
+projects: `quadratique-server`, `quadratique-cli`, `quadratique-catalog`, `quadratique-web` and
+`quadratique-install`. The evaluation is the moon project `quadratique-eval`, in `tools/eval/`. Run every task
 through moon from the root, for example `moon run quadratique-server:test`.
 
 ## License

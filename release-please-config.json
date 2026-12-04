@@ -34,9 +34,7 @@
         { "type": "toml", "path": "apps/quadratique/Cargo.lock", "jsonpath": "$.package[?(@.name.value=='quadratique-server')].version" },
         { "type": "json", "path": "package.json", "jsonpath": "$.version" },
         { "type": "json", "path": "apps/quadratique/web/package.json", "jsonpath": "$.version" },
-        { "type": "json", "path": "apps/quadratique/catalog/package.json", "jsonpath": "$.version" },
-        { "type": "toml", "path": "apps/quadratique/eval/harness/pyproject.toml", "jsonpath": "$.project.version" },
-        { "type": "toml", "path": "apps/quadratique/eval/harness/uv.lock", "jsonpath": "$.package[?(@.name.value=='quadratique-eval')].version" }
+        { "type": "json", "path": "apps/quadratique/catalog/package.json", "jsonpath": "$.version" }
       ]
     }
   }
