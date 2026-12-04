@@ -1,5 +1,6 @@
 use super::{
-    AsOf, Author, Call, NewIssue, Project, Store, StoreError, Subject, Workflow, WorkflowStatus,
+    AsOf, Author, Call, ColumnFilter, IssueColumn, NewIssue, Project, Store, StoreError, Subject,
+    Workflow, WorkflowStatus,
 };
 
 fn project(key: &str) -> Project {
@@ -1167,4 +1168,197 @@ async fn the_imported_issues_migration_renames_the_import_tables_and_keeps_every
         [Some(r#"{"key":"K1","name":""}"#.to_owned())],
         "{imported:?}"
     );
+}
+
+/// Four issues of DEM, with a workflow of three categories, to filter on each kind of field.
+async fn filtered_board() -> (tempfile::TempDir, Store) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
+    let mut project = project("DEM");
+    project.workflow.statuses = [
+        ("todo", "unstarted"),
+        ("doing", "started"),
+        ("done", "completed"),
+    ]
+    .into_iter()
+    .map(|(key, category)| WorkflowStatus {
+        key: key.into(),
+        name: key.into(),
+        category: category.into(),
+    })
+    .collect();
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    store
+        .write(Call::new(author.clone(), "test.board"), move |tx| {
+            tx.create_project(&project)?;
+            let issues = [
+                ("Fix the login", "todo", 1, None, 1.0),
+                ("Write the docs", "doing", 2, Some("DEM-1"), 2.0),
+                ("Ship it", "done", 1, None, 3.0),
+                ("Plan the next", "todo", 0, None, 4.5),
+            ];
+            for (title, status, priority, parent, order) in issues {
+                tx.create_issue(&NewIssue {
+                    project: "DEM".into(),
+                    title: title.into(),
+                    status: status.into(),
+                    priority,
+                    parent: parent.map(Into::into),
+                    order: Some(order),
+                    created_by: r#"{"kind":"human","name":"sam"}"#.into(),
+                    ..NewIssue::default()
+                })?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .expect("the board is written");
+    (directory, store)
+}
+
+fn column(column: IssueColumn, op: &str, values: serde_json::Value) -> ColumnFilter {
+    ColumnFilter {
+        column,
+        none_of: op == "!=",
+        values: values.as_array().expect("an array of values").clone(),
+    }
+}
+
+async fn ids_of(store: &Store, columns: Vec<ColumnFilter>) -> Vec<String> {
+    let filter = super::IssueFilter {
+        columns,
+        ..super::IssueFilter::default()
+    };
+    store
+        .read(AsOf::Now, move |view| view.issues(&filter, None, 10))
+        .await
+        .expect("the issues")
+        .items
+        .into_iter()
+        .map(|issue| issue.id)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_query_filters_on_an_enum_a_string_an_integer_and_a_number_column() {
+    let (_directory, store) = filtered_board().await;
+    let cases = [
+        (
+            vec![column(
+                IssueColumn::Category,
+                "!=",
+                serde_json::json!(["completed", "canceled"]),
+            )],
+            vec!["DEM-1", "DEM-2", "DEM-4"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Category,
+                "=",
+                serde_json::json!(["started"]),
+            )],
+            vec!["DEM-2"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Status,
+                "=",
+                serde_json::json!(["todo"]),
+            )],
+            vec!["DEM-1", "DEM-4"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Title,
+                "=",
+                serde_json::json!(["Ship it"]),
+            )],
+            vec!["DEM-3"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Parent,
+                "=",
+                serde_json::json!(["DEM-1"]),
+            )],
+            vec!["DEM-2"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Parent,
+                "!=",
+                serde_json::json!(["DEM-1"]),
+            )],
+            vec!["DEM-1", "DEM-3", "DEM-4"],
+        ),
+        (
+            vec![column(IssueColumn::Priority, "=", serde_json::json!([1]))],
+            vec!["DEM-1", "DEM-3"],
+        ),
+        (
+            vec![column(
+                IssueColumn::Priority,
+                "!=",
+                serde_json::json!([0, 1]),
+            )],
+            vec!["DEM-2"],
+        ),
+        (
+            vec![column(IssueColumn::Order, "=", serde_json::json!([4.5, 1]))],
+            vec!["DEM-1", "DEM-4"],
+        ),
+        (
+            vec![
+                column(IssueColumn::Id, "!=", serde_json::json!(["DEM-2"])),
+                column(IssueColumn::Project, "=", serde_json::json!(["DEM"])),
+            ],
+            vec!["DEM-1", "DEM-3", "DEM-4"],
+        ),
+        (
+            vec![column(IssueColumn::Revision, "=", serde_json::json!([1]))],
+            vec!["DEM-1", "DEM-2", "DEM-3", "DEM-4"],
+        ),
+        (
+            vec![
+                column(IssueColumn::Priority, "=", serde_json::json!([1])),
+                column(
+                    IssueColumn::Category,
+                    "!=",
+                    serde_json::json!(["completed", "canceled"]),
+                ),
+            ],
+            vec!["DEM-1"],
+        ),
+    ];
+    for (columns, expected) in cases {
+        let described = format!("{columns:?}");
+        assert_eq!(ids_of(&store, columns).await, expected, "{described}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_a_column_filter_holds_only_matches_and_its_cursor_goes_on_among_them() {
+    let (_directory, store) = filtered_board().await;
+    let filter = super::IssueFilter {
+        columns: vec![column(IssueColumn::Priority, "=", serde_json::json!([1]))],
+        ..super::IssueFilter::default()
+    };
+    let (first, second) = store
+        .read(AsOf::Now, move |view| {
+            let first = view.issues(&filter, None, 1)?;
+            let second = view.issues(&filter, first.next_cursor.as_deref(), 1)?;
+            Ok::<_, StoreError>((first, second))
+        })
+        .await
+        .expect("the pages");
+    let ids = |page: &super::Page<super::IssueRecord>| {
+        page.items
+            .iter()
+            .map(|issue| issue.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), ["DEM-1"]);
+    assert!(first.next_cursor.is_some());
+    assert_eq!(ids(&second), ["DEM-3"]);
+    assert_eq!(second.next_cursor, None);
 }

@@ -61,6 +61,17 @@ export interface IssueFilter {
   readonly category?: readonly IssueSummary["category"][];
 }
 
+/** The input of `issue.list` for a filter: the project and the categories are `where` filters. */
+function listInput({ project, category, ...rest }: IssueFilter) {
+  const where = [
+    ...(project === undefined ? [] : [{ field: "project", op: "=", values: [project] } as const]),
+    ...(category === undefined || category.length === 0
+      ? []
+      : [{ field: "category", op: "=", values: category } as const]),
+  ];
+  return where.length === 0 ? rest : { ...rest, where };
+}
+
 export interface Quadratique {
   readonly projects: (signal: AbortSignal) => Promise<readonly Project[]>;
   readonly head: (signal: AbortSignal, asOf?: string) => Promise<Head | undefined>;
@@ -175,7 +186,7 @@ export async function openQuadratique(options: {
       const listed = decodePage(
         await call(
           "issue.list",
-          { ...filter, limit: 200, ...(cursor === undefined ? {} : { cursor }) },
+          { ...listInput(filter), limit: 200, ...(cursor === undefined ? {} : { cursor }) },
           signal,
         ),
       );

@@ -193,6 +193,12 @@ local summaryProperties = new Dynamic {
   updatedAt = timestamp
 }
 
+/// The fields of an issue's summary that the store holds: `issue.list` filters on them with `where`, in its query.
+local storedSummary = new Dynamic {
+  type = "object"
+  properties = summaryProperties.toMap().remove("ready").toDynamic()
+}
+
 local summaryRequired = new Listing<String> {
   "id"; "project"; "title"; "status"; "category"; "priority"; "labels"; "ready"; "blockedBy"; "order"; "revision"; "updatedAt"
 }
@@ -892,19 +898,14 @@ capabilities {
   }
 
   ["issue.list"] {
-    description = "List issues that match every filter given, by order. With `asOf`, the board as it was then. Changes nothing."
+    description = "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing."
     audience = interactiveClients
     input {
       type = "object"
       title = "IssueListInput"
       additionalProperties = false
       properties {
-        project {
-          ["$ref"] = "#/$defs/ProjectKey"
-          description = "Default: every project."
-        }
-        status = array(module.ref("Status"), 20, "A status that no listed project has matches nothing.")
-        category = array(module.ref("Category"), 5, null)
+        where = module.where(storedSummary)
         labels = array(module.ref("Label"), 10, "Only issues with every one of these labels.")
         assignee = module.ref("Assignee")
         claim {
@@ -912,8 +913,10 @@ capabilities {
           enum { "mine"; "any"; "none" }
           description = "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed."
         }
-        ready { type = "boolean" }
-        parent = module.ref("IssueId")
+        ready {
+          type = "boolean"
+          description = "`ready` is computed for the caller, never stored, so it is not a field of `where`: the server reads the issues that match the other filters and keeps those whose `ready` has this value."
+        }
         milestone = string(64, "Only issues with this milestone.")
         source {
           ["$ref"] = "#/$defs/SourceName"
@@ -926,7 +929,7 @@ capabilities {
       }
     }
     output = page("IssueSummary", 200)
-    failures { ...failures(new Listing { "NotFound"; "UnknownCommit"; "BadCursor" }) }
+    failures { ...failures(new Listing { "UnknownCommit"; "BadCursor" }) }
     readOnly = true
   }
 

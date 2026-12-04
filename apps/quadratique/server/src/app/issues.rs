@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use acid_cat_core::CapabilityDefinition;
+use acid_cat_core::{CapabilityDefinition, FilterOp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -22,7 +22,8 @@ use crate::domain::{
 use crate::git::remote;
 use crate::git::repository::{GIT_LIMIT, Repository as GitRepository};
 use crate::store::{
-    AsOf, ClaimFilter, HolderSession, IssueCreated, IssueFields, IssueFilter, NewIssue, View,
+    AsOf, ClaimFilter, ColumnFilter, HolderSession, IssueColumn, IssueCreated, IssueFields,
+    IssueFilter, NewIssue, View,
 };
 
 pub(super) fn as_of(text: Option<String>) -> AsOf {
@@ -97,17 +98,13 @@ pub(super) struct IssuePage {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ListInput {
-    project: Option<String>,
-    #[serde(default)]
-    status: Vec<String>,
-    #[serde(default)]
-    category: Vec<String>,
+    #[serde(default, rename = "where")]
+    filters: Vec<catalog::IssueListInputWhereItem>,
     #[serde(default)]
     labels: Vec<String>,
     assignee: Option<Assignee>,
     claim: Option<String>,
     ready: Option<bool>,
-    parent: Option<String>,
     milestone: Option<String>,
     source: Option<String>,
     text: Option<String>,
@@ -158,14 +155,11 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
     let caller_matters = input.ready.is_some() || input.claim.as_deref() == Some("mine");
     let listing = Listing::of(&json!({
         "listing": "issue.list",
-        "project": input.project,
-        "status": input.status,
-        "category": input.category,
+        "where": input.filters,
         "labels": input.labels,
         "assignee": input.assignee,
         "claim": input.claim,
         "ready": input.ready,
-        "parent": input.parent,
         "source": input.source,
         "text": input.text,
         "asOf": input.as_of,
@@ -177,19 +171,11 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
     let cursor = listing.position(input.cursor)?;
     context
         .read(as_of(input.as_of), move |view| {
-            if let Some(key) = &input.project {
-                board::project(view, key)?;
-            }
-            if let Some(parent) = &input.parent {
-                require_issue(view, parent)?;
-            }
             let filter = IssueFilter {
-                project: input.project,
-                statuses: input.status,
-                categories: input.category,
+                columns: input.filters.into_iter().map(column_filter).collect(),
                 labels: input.labels,
                 assignee,
-                parent: input.parent,
+                project: None,
                 milestone: input.milestone,
                 claim,
                 source: input.source,
@@ -229,6 +215,32 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
             })
         })
         .await
+}
+
+/// A `where` filter of `issue.list` as the store's query applies it: each filterable field of an
+/// issue's summary is a column of its row.
+fn column_filter(filter: catalog::IssueListInputWhereItem) -> ColumnFilter {
+    use catalog::IssueListInputWhereItem as Where;
+    fn json<T: Serialize>(values: Vec<T>) -> Vec<Value> {
+        values.into_iter().map(|value| json!(value)).collect()
+    }
+    let (column, op, values) = match filter {
+        Where::Id { op, values } => (IssueColumn::Id, op, json(values)),
+        Where::Project { op, values } => (IssueColumn::Project, op, json(values)),
+        Where::Title { op, values } => (IssueColumn::Title, op, json(values)),
+        Where::Status { op, values } => (IssueColumn::Status, op, json(values)),
+        Where::Category { op, values } => (IssueColumn::Category, op, json(values)),
+        Where::Priority { op, values } => (IssueColumn::Priority, op, json(values)),
+        Where::Parent { op, values } => (IssueColumn::Parent, op, json(values)),
+        Where::Order { op, values } => (IssueColumn::Order, op, json(values)),
+        Where::Revision { op, values } => (IssueColumn::Revision, op, json(values)),
+        Where::UpdatedAt { op, values } => (IssueColumn::UpdatedAt, op, json(values)),
+    };
+    ColumnFilter {
+        column,
+        none_of: op == FilterOp::NoneOf,
+        values,
+    }
 }
 
 #[derive(Deserialize)]
