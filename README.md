@@ -5,6 +5,7 @@
 **A local issue tracker for one human and many AI agents in the same git repository.**
 
 [![CI](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml/badge.svg)](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/quadratique)](https://crates.io/crates/quadratique)
 [![Release](https://img.shields.io/github/v/release/Hebilicious/quadratique)](https://github.com/Hebilicious/quadratique/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Linux](https://img.shields.io/badge/Linux-FCC624?logo=linux&logoColor=black)
@@ -72,6 +73,7 @@ Choose one method:
 | Method | Command | Notes |
 | --- | --- | --- |
 | mise | `mise use -g github:Hebilicious/quadratique` | Linux, x86-64 and arm64 |
+| cargo | `cargo install quadratique` | Linux and macOS. Builds from source: needs Rust, a C compiler and the zlib development files |
 | Release archive | See [Install from a release](apps/quadratique/README.md#install-from-a-release) | Linux, x86-64 and arm64. Checks the SHA-256 |
 | From source | See [Build from source](#build-from-source) | Linux and macOS |
 
