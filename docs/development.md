@@ -204,10 +204,13 @@ organization `quadratique`, then add its trusted publisher:
 ```sh
 npm login
 nu apps/quadratique/npm/reserve.nu @quadratique/<platform>
+npm trust github @quadratique/<platform> --file release.yml --repo Hebilicious/quadratique --env npm --allow-publish --yes
 ```
 
 `reserve.nu` publishes version `0.0.0` of each package it is given, holding only a README that
-says to install `quadratique`.
+says to install `quadratique`. npm asks for your second factor in the browser for each publish and
+each trust. A new trusted publisher must publish once within two days, or npm drops it: add it
+shortly before a release.
 
 A pull request that changes the release workflow, its configuration, `.github/release-tests/`,
 `install/` or `npm/` builds the archives and the npm packages too, as workflow artifacts, and releases nothing. It also runs
