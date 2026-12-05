@@ -196,6 +196,12 @@ async fn where_on_labels_keeps_any_of_every_one_of_or_none_of_them_page_by_page(
     assert_eq!(ids_of(any_of), ["DEM-1", "DEM-3"]);
     assert_eq!(ids_of(every_one_of), ["DEM-1"]);
     assert_eq!(ids_of(none_of), ["DEM-4"]);
+    let unrelated_kept = listed(
+        &board,
+        json!([{ "field": "labels", "op": "!=", "values": ["ui", "server"] }]),
+    )
+    .await;
+    assert_eq!(ids_of(unrelated_kept), ["DEM-2", "DEM-4"]);
 
     let web = json!([{ "field": "labels", "op": "=", "values": ["web"] }]);
     let first = board

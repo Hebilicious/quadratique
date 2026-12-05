@@ -123,6 +123,7 @@ fn issue_list_where_labels_keeps_any_of_every_one_of_or_none_of_them() {
     assert_eq!(listed(&["labels=ui,server"]), ["DEM-1", "DEM-3"]);
     assert_eq!(listed(&["labels=web", "labels=ui"]), ["DEM-1"]);
     assert_eq!(listed(&["labels!=web,server"]), ["DEM-4"]);
+    assert_eq!(listed(&["labels!=ui,server"]), ["DEM-2", "DEM-4"]);
 
     let refused = quadratique()
         .args(["issue", "list", "--labels", "web"])

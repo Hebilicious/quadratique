@@ -1359,6 +1359,10 @@ async fn the_query_filters_on_labels_any_of_every_one_of_and_none_of() {
         ["DEM-4"]
     );
     assert_eq!(
+        ids_of(&store, vec![labels("!=", json!(["ui", "docs"]))]).await,
+        ["DEM-3", "DEM-4"]
+    );
+    assert_eq!(
         ids_of(
             &store,
             vec![labels("=", json!(["bug"])), labels("!=", json!(["ui"]))]
@@ -1372,7 +1376,11 @@ async fn the_query_filters_on_labels_any_of_every_one_of_and_none_of() {
 async fn a_page_of_a_label_filter_holds_only_matches_and_its_cursor_goes_on_among_them() {
     let (_directory, store) = filtered_board().await;
     let filter = super::IssueFilter {
-        columns: vec![column(IssueColumn::Labels, "=", serde_json::json!(["bug"]))],
+        columns: vec![column(
+            IssueColumn::Labels,
+            "!=",
+            serde_json::json!(["ui", "docs"]),
+        )],
         ..super::IssueFilter::default()
     };
     let (first, second) = store
@@ -1389,9 +1397,9 @@ async fn a_page_of_a_label_filter_holds_only_matches_and_its_cursor_goes_on_amon
             .map(|issue| issue.id.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&first), ["DEM-1"]);
+    assert_eq!(ids(&first), ["DEM-3"]);
     assert!(first.next_cursor.is_some());
-    assert_eq!(ids(&second), ["DEM-3"]);
+    assert_eq!(ids(&second), ["DEM-4"]);
     assert_eq!(second.next_cursor, None);
 }
 
