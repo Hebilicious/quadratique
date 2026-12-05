@@ -109,6 +109,21 @@ fn a_checks_move_is_optional_and_names_a_status_after_the_merge_status() {
     none.moves.checks = None;
     assert_eq!(none.validate(), Ok(()));
 
+    let mut after_a_completed_merge = done_at_merge_workflow();
+    after_a_completed_merge.statuses.insert(
+        5,
+        WorkflowStatus {
+            key: "archived".into(),
+            name: "Archived".into(),
+            category: Category::Completed,
+        },
+    );
+    after_a_completed_merge.moves.checks = Some("archived".into());
+    assert_eq!(
+        after_a_completed_merge.validate(),
+        invalid(Move::Checks, "archived", MoveProblem::Order)
+    );
+
     for before in ["in-review", "merged", "todo"] {
         let mut workflow = code_workflow();
         workflow.moves.checks = Some(before.into());
