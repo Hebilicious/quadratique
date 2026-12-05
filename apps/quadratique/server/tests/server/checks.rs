@@ -94,6 +94,14 @@ impl Board {
             &repository.root,
             &["remote", "add", "origin", &format!("{WEB_ADDRESS}.git")],
         );
+        git(
+            &repository.root,
+            &["config", "branch.main.remote", "origin"],
+        );
+        git(
+            &repository.root,
+            &["config", "branch.main.merge", "refs/heads/main"],
+        );
         let project = Project {
             key: "ABC".into(),
             name: "Project ABC".into(),
@@ -119,6 +127,10 @@ impl Board {
             .await
             .expect("the project is created");
         let github = GitHub::default();
+        git(
+            &repository.root,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        );
         let watcher = Watcher::start_checking(
             store.clone(),
             HANG_GUARD * 10,
@@ -158,6 +170,12 @@ impl Board {
     }
 
     fn land(&self, issue: &str) -> String {
+        let landing = self.commit_unpushed(issue);
+        self.push();
+        landing
+    }
+
+    fn commit_unpushed(&self, issue: &str) -> String {
         self.repository.commit(
             &self.repository.root,
             "parser.rs",
@@ -165,14 +183,24 @@ impl Board {
         )
     }
 
+    /// GitHub's `main` takes the local `main`, as after a push and a fetch.
+    fn push(&self) {
+        git(
+            &self.repository.root,
+            &["update-ref", "refs/remotes/origin/main", "main"],
+        );
+    }
+
     fn land_with_a_workflow(&self, issue: &str) -> String {
         std::fs::create_dir_all(self.repository.root.join(".github/workflows"))
             .expect("the workflows folder");
-        self.repository.commit(
+        let landing = self.repository.commit(
             &self.repository.root,
             ".github/workflows/ci.yml",
             &format!("Run the tests on each push\n\nRefs: {issue}"),
-        )
+        );
+        self.push();
+        landing
     }
 
     async fn look(&self) {
@@ -253,6 +281,7 @@ async fn a_failed_check_leaves_the_issue_merged_with_a_note_and_a_newer_green_co
     let newer = board
         .repository
         .commit(&board.repository.root, "readme.md", "Fix the build");
+    board.push();
     board.github.set(&newer, vec![check("ci", State::Passed)]);
     board.look().await;
 
@@ -363,5 +392,101 @@ async fn a_checks_move_to_staging_moves_the_issue_to_staging_and_nothing_moves_i
 
     board.look().await;
     assert_eq!(board.status(&issue).await, "staging");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landing_that_github_s_main_lacks_waits_even_with_green_checks() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.commit_unpushed(&issue);
+    board
+        .github
+        .set(&landing, vec![check("feature ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+
+    board.push();
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "done");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_landing_commit_decides_when_a_newer_commit_reaches_github_in_the_same_push() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.commit_unpushed(&issue);
+    let newer = board
+        .repository
+        .commit(&board.repository.root, "readme.md", "Fix the build");
+    board.push();
+    board.github.set(&landing, vec![check("ci", State::Failed)]);
+    board.github.set(&newer, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+
+    let (record, notes) = board.issue(&issue).await;
+    assert_eq!(record.status, "merged");
+    assert!(
+        notes.iter().any(|note| note.contains(&landing)),
+        "{notes:?}"
+    );
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landing_through_a_merge_commit_is_judged_on_the_merge_commit() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let feature = board.repository.worktree("parse-headers");
+    let landing = board.repository.commit(
+        &feature,
+        "parser.rs",
+        &format!("Parse the headers\n\nRefs: {issue}"),
+    );
+    board
+        .repository
+        .commit(&board.repository.root, "readme.md", "Say what it parses");
+    let merge = board
+        .repository
+        .merge(&["--no-ff", "-m", "Merge parse-headers", "parse-headers"]);
+    board.push();
+    board
+        .github
+        .set(&landing, vec![check("feature ci", State::Passed)]);
+    board.github.set(&merge, vec![check("ci", State::Failed)]);
+
+    board.look().await;
+
+    let (record, notes) = board.issue(&issue).await;
+    assert_eq!(record.status, "merged");
+    assert!(notes.iter().any(|note| note.contains(&merge)), "{notes:?}");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_check_adds_no_note_once_the_issue_left_merged() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    board.land(&issue);
+    board.look().await;
+    let id = issue.clone();
+    board
+        .store
+        .write(Call::new(author(), "issue.update"), move |tx| {
+            tx.set_status(&id, "done")
+        })
+        .await
+        .expect("the human moves the issue");
+    let landing = board.repository.tip(&board.repository.root, "HEAD");
+    board.github.set(&landing, vec![check("ci", State::Failed)]);
+
+    board.look().await;
+
+    let (record, notes) = board.issue(&issue).await;
+    assert_eq!(record.status, "done");
+    assert!(notes.is_empty(), "{notes:?}");
     board.stop().await;
 }

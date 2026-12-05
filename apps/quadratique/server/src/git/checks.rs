@@ -37,15 +37,15 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    Passed(Vec<Check>),
-    Failed(Vec<Check>),
+    Passed { commit: String, checks: Vec<Check> },
+    Failed { commit: String, checks: Vec<Check> },
     Waiting,
 }
 
 impl Verdict {
     /// GitHub has no answer that says a commit will get no checks: GitHub Actions makes its check
     /// runs some seconds after the push.
-    pub fn of(found: Found, has_workflows: bool) -> Verdict {
+    pub fn of(commit: String, found: Found, has_workflows: bool) -> Verdict {
         let Found::Checks(checks) = found else {
             return Verdict::Waiting;
         };
@@ -55,13 +55,16 @@ impl Verdict {
             .cloned()
             .collect();
         if !failed.is_empty() {
-            Verdict::Failed(failed)
+            Verdict::Failed {
+                commit,
+                checks: failed,
+            }
         } else if (has_workflows && !checks.iter().any(|check| check.from_actions))
             || checks.iter().any(|check| check.state == State::Running)
         {
             Verdict::Waiting
         } else {
-            Verdict::Passed(checks)
+            Verdict::Passed { commit, checks }
         }
     }
 }
@@ -71,25 +74,41 @@ impl Checks {
         &self,
         web_address: &str,
         commit: &str,
+        default_branch: &str,
         limit: Duration,
     ) -> Result<Found, String> {
         match self {
             Checks::Given(given) => given(web_address, commit),
-            Checks::GitHub => from_github(web_address, commit, limit).await,
+            Checks::GitHub => from_github(web_address, commit, default_branch, limit).await,
         }
     }
 }
 
-async fn from_github(web_address: &str, commit: &str, limit: Duration) -> Result<Found, String> {
+/// Only the check runs of the check suites that GitHub made for `default_branch` count: the same
+/// commit can also carry the runs of a push to another branch.
+async fn from_github(
+    web_address: &str,
+    commit: &str,
+    default_branch: &str,
+    limit: Duration,
+) -> Result<Found, String> {
     let repository = web_address
         .strip_prefix("https://github.com/")
         .ok_or_else(|| format!("{web_address} is not a repository of github.com"))?;
-    let runs = gh(
+    let Some(suites) = gh(
+        &format!("repos/{repository}/commits/{commit}/check-suites?per_page=100"),
+        limit,
+    )
+    .await?
+    else {
+        return Ok(Found::Unknown);
+    };
+    let Some(runs) = gh(
         &format!("repos/{repository}/commits/{commit}/check-runs?per_page=100"),
         limit,
     )
-    .await?;
-    let Some(runs) = runs else {
+    .await?
+    else {
         return Ok(Found::Unknown);
     };
     let statuses = gh(
@@ -100,13 +119,60 @@ async fn from_github(web_address: &str, commit: &str, limit: Duration) -> Result
     let Some(statuses) = statuses else {
         return Ok(Found::Unknown);
     };
-    let runs: CheckRuns =
-        serde_json::from_slice(&runs).map_err(|error| format!("GitHub's check runs: {error}"))?;
-    let statuses: CombinedStatus = serde_json::from_slice(&statuses)
-        .map_err(|error| format!("GitHub's commit statuses: {error}"))?;
-    let mut checks: Vec<Check> = runs.check_runs.into_iter().map(Check::from).collect();
-    checks.extend(statuses.statuses.into_iter().map(Check::from));
+    let suites: Vec<CheckSuites> = read("check suites", &suites)?;
+    let runs: Vec<CheckRuns> = read("check runs", &runs)?;
+    let statuses: Vec<CombinedStatus> = read("commit statuses", &statuses)?;
+    let checks = on_branch(suites, runs, statuses, default_branch);
     Ok(Found::Checks(checks))
+}
+
+fn on_branch(
+    suites: Vec<CheckSuites>,
+    runs: Vec<CheckRuns>,
+    statuses: Vec<CombinedStatus>,
+    branch: &str,
+) -> Vec<Check> {
+    let on_branch: Vec<u64> = suites
+        .into_iter()
+        .flat_map(|page| page.check_suites)
+        .filter(|suite| suite.head_branch.as_deref() == Some(branch))
+        .map(|suite| suite.id)
+        .collect();
+    let mut checks: Vec<Check> = runs
+        .into_iter()
+        .flat_map(|page| page.check_runs)
+        .filter(|run| on_branch.contains(&run.check_suite.id))
+        .map(Check::from)
+        .collect();
+    checks.extend(
+        statuses
+            .into_iter()
+            .flat_map(|page| page.statuses)
+            .map(Check::from),
+    );
+    checks
+}
+
+/// serde's message quotes the value it could not read, which must not reach a log.
+fn read<T: serde::de::DeserializeOwned>(what: &str, body: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(body)
+        .map_err(|_| format!("GitHub's {what} are not in the form this server reads"))
+}
+
+#[derive(Deserialize)]
+struct CheckSuites {
+    check_suites: Vec<CheckSuite>,
+}
+
+#[derive(Deserialize)]
+struct CheckSuite {
+    id: u64,
+    head_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SuiteId {
+    id: u64,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +187,7 @@ struct CheckRun {
     conclusion: Option<String>,
     html_url: Option<String>,
     app: Option<App>,
+    check_suite: SuiteId,
 }
 
 #[derive(Deserialize)]
@@ -174,7 +241,16 @@ impl From<CommitStatus> for Check {
 
 async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
     let mut child = Command::new("gh")
-        .args(["api", "--method", "GET", path])
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "--paginate",
+            "--slurp",
+            path,
+        ])
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
@@ -219,6 +295,22 @@ async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
 mod tests {
     use super::*;
 
+    const C: &str = "c0ffee";
+
+    fn passed(checks: Vec<Check>) -> Verdict {
+        Verdict::Passed {
+            commit: C.into(),
+            checks,
+        }
+    }
+
+    fn failed_on(checks: Vec<Check>) -> Verdict {
+        Verdict::Failed {
+            commit: C.into(),
+            checks,
+        }
+    }
+
     fn check(name: &str, state: State) -> Check {
         Check {
             name: name.into(),
@@ -231,10 +323,13 @@ mod tests {
     #[test]
     fn a_commit_without_checks_passes_only_when_it_has_no_workflows() {
         assert_eq!(
-            Verdict::of(Found::Checks(vec![]), false),
-            Verdict::Passed(vec![])
+            Verdict::of(C.into(), Found::Checks(vec![]), false),
+            passed(vec![])
         );
-        assert_eq!(Verdict::of(Found::Checks(vec![]), true), Verdict::Waiting);
+        assert_eq!(
+            Verdict::of(C.into(), Found::Checks(vec![]), true),
+            Verdict::Waiting
+        );
     }
 
     #[test]
@@ -244,13 +339,13 @@ mod tests {
             ..check("Workers Builds", State::Passed)
         };
         assert_eq!(
-            Verdict::of(Found::Checks(vec![other_app.clone()]), true),
+            Verdict::of(C.into(), Found::Checks(vec![other_app.clone()]), true),
             Verdict::Waiting
         );
         let both = vec![other_app, check("ci", State::Passed)];
         assert_eq!(
-            Verdict::of(Found::Checks(both.clone()), true),
-            Verdict::Passed(both)
+            Verdict::of(C.into(), Found::Checks(both.clone()), true),
+            passed(both)
         );
     }
 
@@ -260,13 +355,14 @@ mod tests {
             from_actions: false,
             ..check("deploy", State::Failed)
         };
-        let verdict = Verdict::of(Found::Checks(vec![failed.clone()]), true);
-        assert_eq!(verdict, Verdict::Failed(vec![failed.clone()]));
+        let verdict = Verdict::of(C.into(), Found::Checks(vec![failed.clone()]), true);
+        assert_eq!(verdict, failed_on(vec![failed.clone()]));
         let verdict = Verdict::of(
+            C.into(),
             Found::Checks(vec![check("lint", State::Running), failed.clone()]),
             true,
         );
-        assert_eq!(verdict, Verdict::Failed(vec![failed]));
+        assert_eq!(verdict, failed_on(vec![failed]));
     }
 
     #[test]
@@ -275,8 +371,11 @@ mod tests {
             check("lint", State::Passed),
             check("test", State::Running),
         ]);
-        assert_eq!(Verdict::of(running, true), Verdict::Waiting);
-        assert_eq!(Verdict::of(Found::Unknown, false), Verdict::Waiting);
+        assert_eq!(Verdict::of(C.into(), running, true), Verdict::Waiting);
+        assert_eq!(
+            Verdict::of(C.into(), Found::Unknown, false),
+            Verdict::Waiting
+        );
     }
 
     #[test]
@@ -288,6 +387,7 @@ mod tests {
                 conclusion: conclusion.map(str::to_owned),
                 html_url: None,
                 app: Some(App { slug: app.into() }),
+                check_suite: SuiteId { id: 1 },
             })
         };
         let state = |status, conclusion| run(status, conclusion, "github-actions").state;
@@ -310,5 +410,43 @@ mod tests {
         assert_eq!(status("error").state, State::Failed);
         assert_eq!(status("error").url, None);
         assert!(!status("success").from_actions);
+    }
+
+    #[test]
+    fn only_the_runs_of_the_default_branch_s_suites_count_and_pages_join() {
+        let suites: Vec<CheckSuites> = serde_json::from_str(
+            r#"[{"check_suites":[{"id":1,"head_branch":"main"},{"id":2,"head_branch":"parse-headers"}]},
+                {"check_suites":[{"id":3,"head_branch":"v1.0.0"}]}]"#,
+        )
+        .unwrap();
+        let run = |name: &str, suite: u64| {
+            format!(
+                r#"{{"name":"{name}","status":"completed","conclusion":"success","html_url":null,"app":{{"slug":"github-actions"}},"check_suite":{{"id":{suite}}}}}"#
+            )
+        };
+        let runs: Vec<CheckRuns> = serde_json::from_str(&format!(
+            r#"[{{"check_runs":[{},{}]}},{{"check_runs":[{}]}}]"#,
+            run("ci", 1),
+            run("feature ci", 2),
+            run("publish", 3)
+        ))
+        .unwrap();
+        let statuses: Vec<CombinedStatus> = serde_json::from_str(
+            r#"[{"statuses":[{"context":"deploy","state":"success","target_url":null}]}]"#,
+        )
+        .unwrap();
+        let names: Vec<String> = on_branch(suites, runs, statuses, "main")
+            .into_iter()
+            .map(|check| check.name)
+            .collect();
+        assert_eq!(names, ["ci", "deploy"]);
+    }
+
+    #[test]
+    fn an_answer_github_did_not_give_is_refused_without_its_values() {
+        let refused = read::<Vec<CheckRuns>>("check runs", br#"{"check_runs":"SECRET"}"#)
+            .err()
+            .unwrap();
+        assert!(!refused.contains("SECRET"), "{refused}");
     }
 }

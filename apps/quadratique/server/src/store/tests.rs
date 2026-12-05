@@ -1385,8 +1385,8 @@ fn workflow_project(key: &str, statuses: &[(&str, &str)], merge: &str) -> Projec
 }
 
 #[tokio::test]
-async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after_its_merge_status()
-{
+async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after_a_started_merge_status()
+ {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
     let store =
@@ -1413,6 +1413,17 @@ async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after
                 ("shipped", "completed"),
             ],
             "shipped",
+        ),
+        workflow_project(
+            "FIN",
+            &[
+                ("todo", "unstarted"),
+                ("doing", "started"),
+                ("review", "started"),
+                ("finished", "completed"),
+                ("done", "completed"),
+            ],
+            "finished",
         ),
         workflow_project(
             "DON",
@@ -1461,6 +1472,11 @@ async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after
             (
                 "DON".to_owned(),
                 r#"{"claim":"doing","merge":"done","release":"todo","review":"review"}"#.to_owned()
+            ),
+            (
+                "FIN".to_owned(),
+                r#"{"claim":"doing","merge":"finished","release":"todo","review":"review"}"#
+                    .to_owned()
             ),
             (
                 "SHP".to_owned(),

@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
+use super::advance::advance_issue;
 use super::board::{self, Board};
-use super::lifecycle::apply;
-use super::{Context, Refused, model};
-use crate::domain::{Actor, Caller, Event, Failure, Outcome, WorkingCopy, decide};
+use super::landings::{Watched, server, still_bound};
+use super::{Refused, at_most, model};
 use crate::git::checks::Check;
-use crate::store::{AsOf, IssueFields, Store};
+use crate::store::{AsOf, IssueFields, Store, View};
 
 const PASSED: &str = "git.checks";
 const FAILED: &str = "git.checks.failed";
@@ -16,32 +16,32 @@ const NOTES_READ: usize = 1_000;
 #[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub issue: String,
-    pub commits: Vec<String>,
+    pub landed: Vec<String>,
 }
 
 pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>, Refused> {
     let project = project.to_owned();
-    server(store)
+    server(store, None)
         .read(AsOf::Now, move |view| {
             let record = board::project(view, &project)?;
             let workflow = model::workflow(&record.workflow)?;
             if workflow.moves.checks.is_none() {
                 return Ok(Vec::new());
             }
-            let mut commits: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            let mut landed: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for landing in view.git_landings(&project)? {
-                let landed = commits.entry(landing.issue).or_default();
-                if !landed.contains(&landing.landed_in) {
-                    landed.push(landing.landed_in);
-                }
+                landed
+                    .entry(landing.issue)
+                    .or_default()
+                    .push(landing.git_commit);
             }
             let mut waiting = Vec::new();
-            for (issue, commits) in commits {
+            for (issue, landed) in landed {
                 let Some(record) = view.issue(&issue)? else {
                     continue;
                 };
                 if record.project == project && record.status == workflow.moves.merge {
-                    waiting.push(Waiting { issue, commits });
+                    waiting.push(Waiting { issue, landed });
                 }
             }
             Ok(waiting)
@@ -51,7 +51,7 @@ pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>
 
 pub(crate) async fn passed(
     store: &Store,
-    project: &str,
+    project: &Watched,
     issue: &str,
     passed: &[(String, Vec<Check>)],
 ) -> Result<(), Refused> {
@@ -66,42 +66,35 @@ pub(crate) async fn passed(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    let (project, issue) = (project.to_owned(), issue.to_owned());
-    let context = server(store);
+    let (project, issue) = (project.clone(), issue.to_owned());
+    let context = server(store, None);
     let caller = context.caller.clone();
     context
         .write(PASSED, Some(at_most(&said, MOST_REASON)), move |tx| {
+            if !still_bound(tx, &project)? {
+                return Ok(());
+            }
             let record = board::issue(tx, &issue)?;
             let domain_project = model::domain_project(&board::project(tx, &record.project)?)?;
             let Some(status) = domain_project.workflow.moves.checks.clone() else {
                 return Ok(());
             };
-            if record.project != project || record.status != domain_project.workflow.moves.merge {
+            if record.project != project.key || record.status != domain_project.workflow.moves.merge
+            {
                 return Ok(());
             }
             let domain_issue = Board::load(tx)?.issue(&record)?;
-            match decide(&Event::Advance { status }, &domain_issue, &caller, &domain_project) {
-                Ok(Outcome::Changed(change)) => {
-                    apply(tx, &issue, &change, None)?;
-                    let evidence = match record.evidence.as_deref() {
-                        Some(earlier) if !earlier.is_empty() => format!("{earlier}\n\n{said}"),
-                        _ => said,
-                    };
-                    tx.update_fields(
-                        &issue,
-                        &IssueFields {
-                            evidence: Some(Some(at_most(&evidence, MOST_EVIDENCE))),
-                            ..IssueFields::default()
-                        },
-                    )?;
-                    Ok(())
-                }
-                Ok(Outcome::Unchanged | Outcome::LeftForHuman)
-                | Err(Failure::HumanOnly | Failure::Held { .. } | Failure::BaseNotMerged { .. }) => {
-                    Ok(())
-                }
-                Err(failure) => Err(failure.into()),
+            if advance_issue(tx, &issue, &domain_issue, &caller, &domain_project, &status)? {
+                let evidence = with_earlier(record.evidence.as_deref(), &said);
+                tx.update_fields(
+                    &issue,
+                    &IssueFields {
+                        evidence: Some(Some(evidence)),
+                        ..IssueFields::default()
+                    },
+                )?;
             }
+            Ok(())
         })
         .await?;
     Ok(())
@@ -109,29 +102,44 @@ pub(crate) async fn passed(
 
 pub(crate) async fn failed(
     store: &Store,
+    project: &Watched,
     issue: &str,
     commit: &str,
     failed: &[Check],
 ) -> Result<(), Refused> {
-    let note = format!(
-        "A check of commit {commit}, which landed this issue on the default branch, failed: {}. \
-         The issue stays here until every check of that commit passes: fix it, or rerun the check.",
-        listed(failed)
+    let note = at_most(
+        &format!(
+            "A check of commit {commit}, which landed this issue on the default branch, failed: {}. \
+             The issue stays here until every check of that commit passes: fix it, or rerun the check.",
+            listed(failed)
+        ),
+        MOST_EVIDENCE,
     );
-    let issue = issue.to_owned();
-    let context = server(store);
+    let (project, issue) = (project.clone(), issue.to_owned());
+    let context = server(store, None);
     let author = serde_json::to_string(&context.caller.actor).map_err(Refused::defect)?;
     context
         .write(FAILED, Some(at_most(&note, MOST_REASON)), move |tx| {
+            if !still_bound(tx, &project)? || !waits_for_checks(tx, &project.key, &issue)? {
+                return Ok(());
+            }
             let notes = tx.notes(&issue, NOTES_READ)?;
             if notes.iter().any(|earlier| earlier.text == note) {
                 return Ok(());
             }
-            tx.add_note(&issue, &at_most(&note, MOST_EVIDENCE), &author)?;
+            tx.add_note(&issue, &note, &author)?;
             Ok(())
         })
         .await?;
     Ok(())
+}
+
+fn waits_for_checks(view: &View<'_>, project: &str, issue: &str) -> Result<bool, Refused> {
+    let record = board::issue(view, issue)?;
+    let workflow = model::workflow(&board::project(view, &record.project)?.workflow)?;
+    Ok(record.project == project
+        && workflow.moves.checks.is_some()
+        && record.status == workflow.moves.merge)
 }
 
 fn listed(checks: &[Check]) -> String {
@@ -145,19 +153,38 @@ fn listed(checks: &[Check]) -> String {
         .join(", ")
 }
 
-fn at_most(text: &str, most: usize) -> String {
-    match text.char_indices().nth(most) {
-        Some((cut, _)) => text[..cut].to_owned(),
-        None => text.to_owned(),
+/// The earlier evidence, then `said`. When both do not fit, the earlier evidence is cut, so the
+/// evidence always names the commit and the runs.
+fn with_earlier(earlier: Option<&str>, said: &str) -> String {
+    let said = at_most(said, MOST_EVIDENCE);
+    match earlier.filter(|earlier| !earlier.is_empty()) {
+        None => said,
+        Some(earlier) => {
+            let room = MOST_EVIDENCE.saturating_sub(said.chars().count() + 2);
+            if room == 0 {
+                said
+            } else {
+                format!("{}\n\n{said}", at_most(earlier, room))
+            }
+        }
     }
 }
 
-fn server(store: &Store) -> Context {
-    Context::new(
-        store.clone(),
-        Caller {
-            actor: Actor::server(),
-            working_copy: WorkingCopy::default(),
-        },
-    )
+#[cfg(test)]
+mod tests {
+    use super::{MOST_EVIDENCE, with_earlier};
+
+    #[test]
+    fn the_evidence_keeps_the_checks_and_cuts_the_earlier_text_when_both_do_not_fit() {
+        assert_eq!(with_earlier(None, "checks"), "checks");
+        assert_eq!(with_earlier(Some("tests"), "checks"), "tests\n\nchecks");
+        let long = "e".repeat(MOST_EVIDENCE);
+        let evidence = with_earlier(Some(&long), "checks");
+        assert_eq!(evidence.chars().count(), MOST_EVIDENCE);
+        assert!(
+            evidence.ends_with("\n\nchecks"),
+            "{}",
+            &evidence[evidence.len() - 20..]
+        );
+    }
 }

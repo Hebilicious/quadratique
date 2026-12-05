@@ -201,6 +201,14 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .build()
 }
 
+/// `text` cut to its first `most` characters.
+pub(crate) fn at_most(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((cut, _)) => text[..cut].to_owned(),
+        None => text.to_owned(),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Refused {
     Failure(Value),

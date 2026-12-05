@@ -160,7 +160,11 @@ impl Workflow {
                 {
                     Some(MoveProblem::Merge)
                 }
-                Some(_) if r#move == Move::Checks && !self.is_before(&self.moves.merge, status) => {
+                Some(_)
+                    if r#move == Move::Checks
+                        && (!self.is_before(&self.moves.merge, status)
+                            || self.category_of(&self.moves.merge) != Some(Category::Started)) =>
+                {
                     Some(MoveProblem::Order)
                 }
                 Some(_) => None,

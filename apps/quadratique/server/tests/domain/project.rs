@@ -27,6 +27,7 @@ fn a_workflow_that_drops_or_recategorises_a_status_in_use_is_refused() {
         .iter_mut()
         .filter(|status| status.key == "merged")
         .for_each(|status| status.category = Category::Completed);
+    proposed.workflow.moves.checks = None;
     let mut first = board.issue("backlog");
     first.id = "DEM-1".into();
     let mut second = board.issue("merged");

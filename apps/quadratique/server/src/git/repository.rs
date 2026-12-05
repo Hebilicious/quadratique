@@ -294,6 +294,31 @@ impl Repository {
             .collect())
     }
 
+    /// The commit of the first-parent history of `tip` that brought `landed` in: `landed` itself
+    /// when it is in that history, else the merge commit that took it.
+    pub async fn first_parent_landing(&self, landed: &str, tip: &str) -> Result<String, GitError> {
+        let range = format!("{landed}..{tip}");
+        let after = self
+            .text(&["rev-list", "--first-parent", "--ancestry-path", &range])
+            .await?;
+        let Some(oldest) = after.lines().last() else {
+            return Ok(landed.to_owned());
+        };
+        let parent = self
+            .text(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{oldest}^1"),
+            ])
+            .await?;
+        Ok(if parent.trim() == landed {
+            landed.to_owned()
+        } else {
+            oldest.to_owned()
+        })
+    }
+
     pub async fn has_workflow_files(&self, commit: &str) -> Result<bool, GitError> {
         let listed = self
             .text(&["ls-tree", "--name-only", commit, "--", ".github/workflows/"])
