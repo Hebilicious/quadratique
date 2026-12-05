@@ -1,6 +1,6 @@
 <script setup lang="ts" vapor>
 import type { IssueSummary } from "../board/model.ts";
-import { useIssuePointer, useStatusName } from "./pointer.ts";
+import { useIssuePointer, useStatusFill, useStatusName } from "./pointer.ts";
 import IssueMeta from "./issue-meta.vue";
 import { priorityLabel } from "./present.ts";
 
@@ -11,6 +11,7 @@ const props = defineProps<{
 }>();
 const pointer = useIssuePointer(() => props.issue.id);
 const status = useStatusName();
+const fill = useStatusFill();
 </script>
 
 <template>
@@ -41,6 +42,7 @@ const status = useStatusName();
     <span
       class="status-icon"
       :data-category="issue.category"
+      :style="fill(issue)"
       role="img"
       :aria-label="status(issue)"
       :title="status(issue)"

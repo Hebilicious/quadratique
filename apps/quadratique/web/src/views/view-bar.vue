@@ -17,11 +17,13 @@ import {
   PRIORITY_ORDER,
   type AssigneeFilter,
   type Filter,
+  statusFill,
 } from "../board/view.ts";
 import { GROUPING_NAMES } from "../keys/menu.ts";
 import { firstCharacters, LIMITS, withQuery, type Route } from "../route.ts";
 import { useSnapshot } from "../use-actor.ts";
 import { useWorkspace } from "../workspace.ts";
+import { fillStyle } from "./pointer.ts";
 import { priorityLabel, viewProblemText } from "./present.ts";
 import SelectField from "./select-field.vue";
 
@@ -47,8 +49,11 @@ const filter = computed(() => props.route.query.filter);
 const filtered = computed(() => isFiltered(filter.value));
 const statusCount = computed(() => filter.value.statuses.length + filter.value.categories.length);
 const statusChoices = computed(
-  (): readonly { key: string; name: string; category?: Category }[] => [
-    ...props.statuses,
+  (): readonly { key: string; name: string; category?: Category; fill?: number | undefined }[] => [
+    ...props.statuses.map((status) => ({
+      ...status,
+      fill: statusFill(props.statuses, status.key),
+    })),
     ...filter.value.statuses
       .filter((key) => !props.statuses.some((status) => status.key === key))
       .map((key) => ({ key, name: key })),
@@ -267,7 +272,12 @@ function cancelSaving(event: KeyboardEvent): void {
             :aria-describedby="statusesFull ? 'status-cap' : undefined"
             @change="setFilter({ ...filter, statuses: toggled(filter.statuses, status.key) })"
           />
-          <span class="status-icon" :data-category="status.category" aria-hidden="true"></span>
+          <span
+            class="status-icon"
+            :data-category="status.category"
+            :style="fillStyle(status.fill)"
+            aria-hidden="true"
+          ></span>
           {{ status.name }}
         </label>
       </fieldset>

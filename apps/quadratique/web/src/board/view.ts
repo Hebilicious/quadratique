@@ -133,7 +133,7 @@ export type Move =
   | { readonly kind: "parent"; readonly parent: string | undefined };
 
 export type Tone =
-  | { readonly kind: "category"; readonly category: Category }
+  | { readonly kind: "category"; readonly category: Category; readonly fill?: number | undefined }
   | { readonly kind: "priority"; readonly priority: number }
   | { readonly kind: "plain" };
 
@@ -195,6 +195,21 @@ export function statusesOf(projects: readonly Project[], scope: Scope): readonly
     .map(({ status }) => status);
 }
 
+/**
+ * How much of the status icon a started status fills: its place among the
+ * workflow's started statuses, so that each step of the work looks further on.
+ * With three started statuses, they fill 1/4, 1/2 and 3/4. Undefined for a
+ * status of another category, or one the workflow does not have.
+ */
+export function statusFill(
+  statuses: readonly WorkflowStatus[],
+  status: string,
+): number | undefined {
+  const started = statuses.filter((each) => each.category === "started");
+  const place = started.findIndex((each) => each.key === status);
+  return place === -1 ? undefined : (place + 1) / (started.length + 1);
+}
+
 const NONE = "\u0000none";
 
 function bucketed(
@@ -237,7 +252,11 @@ export function grouped(
         .map((status): Group => ({
           key: status.key,
           name: status.name,
-          tone: { kind: "category", category: status.category },
+          tone: {
+            kind: "category",
+            category: status.category,
+            fill: statusFill(statuses, status.key),
+          },
           move: { kind: "status", status: status.key },
           issues: buckets.get(status.key) ?? [],
         }))

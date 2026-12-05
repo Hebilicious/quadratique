@@ -1,7 +1,7 @@
 <script setup lang="ts" vapor>
 import type { IssueSummary } from "../board/model.ts";
 import IssueMeta from "./issue-meta.vue";
-import { useIssuePointer, useStatusName } from "./pointer.ts";
+import { useIssuePointer, useStatusFill, useStatusName } from "./pointer.ts";
 import { priorityLabel } from "./present.ts";
 
 const props = defineProps<{
@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{ dragstart: [event: DragEvent]; dragend: [] }>();
 const pointer = useIssuePointer(() => props.issue.id);
 const status = useStatusName();
+const fill = useStatusFill();
 </script>
 
 <template>
@@ -34,6 +35,7 @@ const status = useStatusName();
       <span
         class="status-icon"
         :data-category="issue.category"
+        :style="fill(issue)"
         role="img"
         :aria-label="status(issue)"
         :title="status(issue)"

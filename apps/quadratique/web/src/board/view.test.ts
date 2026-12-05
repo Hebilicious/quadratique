@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { summary, demo } from "../test/fixtures.ts";
 import { issuesById } from "./issues.ts";
-import type { Project } from "./model.ts";
+import type { Project, WorkflowStatus } from "./model.ts";
 import {
   ALL,
   columnsOf,
@@ -12,6 +12,7 @@ import {
   projectScope,
   shiftPatch,
   shownGroups,
+  statusFill,
   type GroupingContext,
 } from "./view.ts";
 
@@ -204,5 +205,40 @@ describe("filtering a list or a board", () => {
     expect(shown({ ...NO_FILTER, assignee: { kind: "nobody" } })).toEqual(["DEM-2"]);
     expect(shown({ ...NO_FILTER, claim: "any" })).toEqual(["DEM-2"]);
     expect(shown({ ...NO_FILTER, claim: "none", ready: true })).toEqual(["DEM-1", "DEM-3"]);
+  });
+});
+
+describe("the fill of a status icon", () => {
+  const status = (key: string, category: WorkflowStatus["category"]): WorkflowStatus => ({
+    key,
+    name: key,
+    category,
+  });
+
+  test("the default workflow fills In progress, In review and Merged a quarter, a half and three quarters", () => {
+    const statuses = [
+      status("todo", "unstarted"),
+      status("in-progress", "started"),
+      status("in-review", "started"),
+      status("merged", "started"),
+      status("done", "completed"),
+    ];
+    expect(["in-progress", "in-review", "merged"].map((key) => statusFill(statuses, key))).toEqual([
+      0.25, 0.5, 0.75,
+    ]);
+  });
+
+  test("a workflow with five started statuses fills each one more, in the workflow's order", () => {
+    const keys = ["doing", "review", "merged", "staging", "production"];
+    const statuses = [status("todo", "unstarted"), ...keys.map((key) => status(key, "started"))];
+    const fills = keys.map((key) => statusFill(statuses, key) ?? 0);
+    expect(fills.toSorted((left, right) => left - right)).toEqual(fills);
+    expect(new Set(fills).size).toBe(keys.length);
+  });
+
+  test("a status of another category, or one the workflow lacks, has no fill", () => {
+    const statuses = [status("todo", "unstarted"), status("doing", "started")];
+    expect(statusFill(statuses, "todo")).toBeUndefined();
+    expect(statusFill(statuses, "gone")).toBeUndefined();
   });
 });

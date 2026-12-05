@@ -13,6 +13,8 @@ import {
   worktreeBesideName,
   worktreeName,
 } from "./present.ts";
+import { fillStyle } from "./pointer.ts";
+import { statusFill } from "../board/view.ts";
 
 const props = defineProps<{
   readonly now: NowView;
@@ -27,6 +29,12 @@ const statusName = (issue: IssueSummary) =>
   props.projects
     .find((project) => project.key === issue.project)
     ?.workflow.statuses.find((status) => status.key === issue.status)?.name ?? issue.status;
+
+const fillOf = (issue: IssueSummary) => {
+  const statuses = props.projects.find((project) => project.key === issue.project)?.workflow
+    .statuses;
+  return fillStyle(statuses === undefined ? undefined : statusFill(statuses, issue.status));
+};
 
 function holderLabel(agent: AgentWork): string {
   const worktree = worktreeBesideName(agent.holder.name, agent.worktree);
@@ -136,6 +144,7 @@ function follow(event: MouseEvent): void {
               <span class="status-pill"><span
                   class="status-icon"
                   :data-category="issue.category"
+                  :style="fillOf(issue)"
                   aria-hidden="true"
                 ></span>{{ statusName(issue) }}</span>
               <template v-if="issue.claim !== undefined">

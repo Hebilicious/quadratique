@@ -202,9 +202,10 @@ code {
   border-color: var(--backlog);
 }
 
+/* --fill: how far the status is among the workflow's started statuses (statusFill). */
 .status-icon[data-category="started"] {
   border-color: var(--started);
-  background: linear-gradient(90deg, var(--started) 50%, transparent 50%);
+  background: conic-gradient(var(--started) calc(var(--fill, 0.5) * 1turn), transparent 0);
 }
 
 .status-icon[data-category="completed"] {
