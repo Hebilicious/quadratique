@@ -1,6 +1,3 @@
-//! The `checks` move: the ref watcher moves an issue out of the `merge` status once every check of
-//! the commit that landed it on the default branch passes. GitHub is replaced by a table of checks.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,7 +48,6 @@ fn check(name: &str, state: State) -> Check {
     }
 }
 
-/// The checks that the fake GitHub gives, by commit. A commit it lacks is unknown to it.
 #[derive(Clone, Default)]
 struct GitHub(Arc<Mutex<BTreeMap<String, Found>>>);
 
@@ -90,8 +86,6 @@ fn author() -> Author {
 }
 
 impl Board {
-    /// A project ABC bound to a repository whose `origin` is on github.com, and a watcher that
-    /// reads the checks at each look.
     async fn open(statuses: &[(&str, &str)], checks: Option<&str>) -> Board {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
@@ -163,7 +157,6 @@ impl Board {
             .value
     }
 
-    /// Lands `issue` on main with a commit whose `Refs:` trailer names it: its landing commit.
     fn land(&self, issue: &str) -> String {
         self.repository.commit(
             &self.repository.root,
@@ -172,7 +165,6 @@ impl Board {
         )
     }
 
-    /// Lands `issue` with a commit that adds a GitHub Actions workflow.
     fn land_with_a_workflow(&self, issue: &str) -> String {
         std::fs::create_dir_all(self.repository.root.join(".github/workflows"))
             .expect("the workflows folder");

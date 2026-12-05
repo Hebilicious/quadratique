@@ -1,9 +1,3 @@
-//! The checks of a commit on GitHub: its check runs and its commit statuses, read with the `gh`
-//! command line that the person signed in.
-//!
-//! Only the name, the state and the web address of each check leave this module: never a token,
-//! and never the raw answer of the API.
-
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,24 +6,17 @@ use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-/// Gives the checks of a commit from the repository's web address and the commit.
 pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, String> + Send + Sync;
 
-/// How the server reads the checks of a commit.
 #[derive(Clone)]
 pub enum Checks {
-    /// From GitHub, with `gh api`.
     GitHub,
-    /// From a function, for tests: the repository's web address and the commit give the checks.
     Given(Arc<GiveChecks>),
 }
 
-/// What the checks of one commit say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
-    /// GitHub does not know the commit yet, for example before a push.
     Unknown,
-    /// The checks of the commit, maybe none.
     Checks(Vec<Check>),
 }
 
@@ -37,9 +24,7 @@ pub enum Found {
 pub struct Check {
     pub name: String,
     pub state: State,
-    /// The page of the run, when GitHub gives one.
     pub url: Option<String>,
-    /// A check run of GitHub Actions.
     pub from_actions: bool,
 }
 
@@ -50,27 +35,16 @@ pub enum State {
     Running,
 }
 
-/// The verdict on the checks of one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Every check passed, or the commit has none and no workflow that would make one.
     Passed(Vec<Check>),
-    /// At least one check failed: those.
     Failed(Vec<Check>),
-    /// A check still runs, GitHub does not know the commit yet, or the commit has workflows and
-    /// GitHub Actions has made no check run for it yet: look again later.
     Waiting,
 }
 
 impl Verdict {
-    /// The verdict on `found`, the checks of a commit; `has_workflows` when the commit has files
-    /// in `.github/workflows`.
-    ///
     /// GitHub has no answer that says a commit will get no checks: GitHub Actions makes its check
-    /// runs some seconds after the push, all the workflows of the push at once. So a commit with
-    /// workflows waits until a run of GitHub Actions is there, and only a commit without
-    /// workflows passes with no checks at all. A commit whose workflows never run for it (path
-    /// filters, `[skip ci]`) waits until a person moves its issue.
+    /// runs some seconds after the push.
     pub fn of(found: Found, has_workflows: bool) -> Verdict {
         let Found::Checks(checks) = found else {
             return Verdict::Waiting;
@@ -93,8 +67,6 @@ impl Verdict {
 }
 
 impl Checks {
-    /// The checks of `commit` in the GitHub repository at `web_address`
-    /// (`https://github.com/<owner>/<name>`).
     pub async fn of(
         &self,
         web_address: &str,
@@ -200,7 +172,6 @@ impl From<CommitStatus> for Check {
     }
 }
 
-/// The body of `gh api <path>`; `None` when GitHub answers that the commit is not there.
 async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
     let mut child = Command::new("gh")
         .args(["api", "--method", "GET", path])

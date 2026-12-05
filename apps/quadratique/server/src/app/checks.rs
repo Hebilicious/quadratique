@@ -1,6 +1,3 @@
-//! The `checks` move: an issue in the workflow's `merge` status goes to its `checks` status once
-//! every check of the commits that landed it on the default branch passes.
-
 use std::collections::BTreeMap;
 
 use super::board::{self, Board};
@@ -16,15 +13,12 @@ const MOST_EVIDENCE: usize = 20_000;
 const MOST_REASON: usize = 500;
 const NOTES_READ: usize = 1_000;
 
-/// An issue in the `merge` status of a project with a `checks` move, and the default branch tips
-/// that landed it: the commits whose checks decide.
 #[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub issue: String,
     pub commits: Vec<String>,
 }
 
-/// The issues of `project` that wait for checks; none when its workflow has no `checks` move.
 pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>, Refused> {
     let project = project.to_owned();
     server(store)
@@ -55,8 +49,6 @@ pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>
         .await
 }
 
-/// Every check of `commits` passed: move the issue to the `checks` status, and add the commits and
-/// the runs to its evidence.
 pub(crate) async fn passed(
     store: &Store,
     project: &str,
@@ -115,7 +107,6 @@ pub(crate) async fn passed(
     Ok(())
 }
 
-/// A check of `commit` failed: the issue stays, and gets a note that names each failed run, once.
 pub(crate) async fn failed(
     store: &Store,
     issue: &str,
