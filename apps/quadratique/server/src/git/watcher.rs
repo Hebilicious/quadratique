@@ -16,7 +16,6 @@ use crate::store::{ClaimedWork, Store};
 
 pub const EVERY: Duration = Duration::from_secs(2);
 pub const READ_WAIT: Duration = EVERY;
-/// How often the watcher reads the checks of the issues that wait for them, in each project.
 pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
 const MOVES_OF_A_HOLDER: [&str; 4] = [
     "issue.claim",
@@ -182,7 +181,6 @@ struct Looked {
     heads: String,
 }
 
-/// Where and how often the watcher reads the checks of landed commits.
 #[derive(Clone)]
 pub struct Checking {
     pub checks: Checks,
@@ -406,8 +404,6 @@ impl Memory {
     }
 }
 
-/// Reads the checks of the commits that landed each issue waiting in the `merge` status of a
-/// project with a `checks` move, and moves the issues whose checks all passed.
 async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), String> {
     let waiting = checks::waiting(store, &project.key)
         .await
@@ -498,10 +494,8 @@ async fn watch(
     Ok(confirmed)
 }
 
-/// Whether `commit` has files in `.github/workflows`, read from the local repository. When git
-/// cannot tell, it counts as having them: the issue then waits for a run of GitHub Actions.
 async fn has_workflows(repository: &Repository, commit: &str) -> bool {
-    repository.workflow_files(commit).await.unwrap_or(true)
+    repository.has_workflow_files(commit).await.unwrap_or(true)
 }
 
 async fn confirm(

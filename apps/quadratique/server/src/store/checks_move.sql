@@ -1,5 +1,3 @@
--- A project whose workflow has a `done` status after its `merge` status gets the move
--- `checks: "done"`. The moves stay canonical JSON: keys sorted, and "checks" sorts first.
 UPDATE projects
 SET moves = '{"checks":"done",' || substr(moves, 2)
 WHERE json_extract(moves, '$.checks') IS NULL

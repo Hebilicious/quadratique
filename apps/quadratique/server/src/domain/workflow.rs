@@ -54,8 +54,6 @@ pub struct Moves {
     pub review: Status,
     pub merge: Status,
     pub release: Status,
-    /// The status that the ref watcher puts an issue in when every check of its landing commit
-    /// passes. Without it, an issue stays in the `merge` status until someone moves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks: Option<Status>,
 }

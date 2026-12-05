@@ -1363,7 +1363,6 @@ async fn a_page_of_a_column_filter_holds_only_matches_and_its_cursor_goes_on_amo
     assert_eq!(second.next_cursor, None);
 }
 
-/// The schema version before the checks move.
 const BEFORE_CHECKS_MOVE: usize = 4;
 
 fn workflow_project(key: &str, statuses: &[(&str, &str)], merge: &str) -> Project {
