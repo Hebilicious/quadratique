@@ -321,7 +321,9 @@ impl Rules<'_> {
             (Some(merge), Some(current), Some(target)) => merge <= current && current < target,
             _ => false,
         };
-        if self.issue.category.is_resolved() || !waits_before_status {
+        let resolved_before_merge =
+            self.issue.category.is_resolved() && self.issue.status != workflow.moves.merge;
+        if resolved_before_merge || !waits_before_status {
             return Ok(Outcome::Unchanged);
         }
         self.update(self.issue.revision, Some(status), false)

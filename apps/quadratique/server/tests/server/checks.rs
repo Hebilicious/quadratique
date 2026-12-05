@@ -22,6 +22,13 @@ const CODE: &[(&str, &str)] = &[
     ("done", "completed"),
     ("canceled", "canceled"),
 ];
+const FINISHED: &[(&str, &str)] = &[
+    ("todo", "unstarted"),
+    ("in-progress", "started"),
+    ("in-review", "started"),
+    ("merged", "completed"),
+    ("done", "completed"),
+];
 const PIPELINE: &[(&str, &str)] = &[
     ("todo", "unstarted"),
     ("in-progress", "started"),
@@ -533,5 +540,18 @@ async fn a_failed_check_adds_no_note_once_the_issue_left_merged() {
     let (record, notes) = board.issue(&issue).await;
     assert_eq!(record.status, "done");
     assert!(notes.is_empty(), "{notes:?}");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_completed_merge_status_moves_on_to_the_checks_status() {
+    let board = Board::open(FINISHED, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.land(&issue);
+    board.github.set(&landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+
+    assert_eq!(board.status(&issue).await, "done");
     board.stop().await;
 }

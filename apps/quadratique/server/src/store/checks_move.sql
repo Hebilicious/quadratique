@@ -9,6 +9,5 @@ WHERE json_extract(moves, '$.checks') IS NULL
       AND done.key = 'done'
       AND done.category <> 'canceled'
       AND merge.key = json_extract(projects.moves, '$.merge')
-      AND merge.category = 'started'
       AND done.position > merge.position
   );
