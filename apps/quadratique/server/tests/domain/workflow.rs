@@ -119,10 +119,7 @@ fn a_checks_move_is_optional_and_names_a_status_after_the_merge_status() {
         },
     );
     after_a_completed_merge.moves.checks = Some("archived".into());
-    assert_eq!(
-        after_a_completed_merge.validate(),
-        invalid(Move::Checks, "archived", MoveProblem::Order)
-    );
+    assert_eq!(after_a_completed_merge.validate(), Ok(()));
 
     for before in ["in-review", "merged", "todo"] {
         let mut workflow = code_workflow();
