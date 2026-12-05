@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.11.0](https://github.com/Hebilicious/quadratique/compare/v0.10.0...v0.11.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* issue list filters on labels with --where and drops --labels ([#109](https://github.com/Hebilicious/quadratique/issues/109))
+* issue list filters on the fields of an issue with --where ([#105](https://github.com/Hebilicious/quadratique/issues/105))
+
+### Features
+
+* issue list filters on labels with --where and drops --labels ([#109](https://github.com/Hebilicious/quadratique/issues/109)) ([31f7e22](https://github.com/Hebilicious/quadratique/commit/31f7e22a0c3e9482878bc616b51de36f4e001de4))
+* issue list filters on the fields of an issue with --where ([#105](https://github.com/Hebilicious/quadratique/issues/105)) ([03ba93c](https://github.com/Hebilicious/quadratique/commit/03ba93c31671aac794e18867255a276f10e6c3ab))
+
+
+### Bug Fixes
+
+* an issue.list cursor belongs to its milestone filter ([#108](https://github.com/Hebilicious/quadratique/issues/108)) ([5ea8e93](https://github.com/Hebilicious/quadratique/commit/5ea8e9361bef864a0f54461f012fefb22c3a1e21))
+* the status icon tells In progress, In review and Merged apart ([#107](https://github.com/Hebilicious/quadratique/issues/107)) ([cb4df1b](https://github.com/Hebilicious/quadratique/commit/cb4df1b59d68bde2c3805f72807f6ee7196f3165))
+
 ## [0.10.0](https://github.com/Hebilicious/quadratique/compare/v0.9.0...v0.10.0) (2026-12-04)
 
 
