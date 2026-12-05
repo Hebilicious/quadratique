@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/Hebilicious/quadratique/compare/v0.11.0...v0.11.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* the web app answers at http://localhost:&lt;ui&gt; ([#112](https://github.com/Hebilicious/quadratique/issues/112)) ([f6bb26a](https://github.com/Hebilicious/quadratique/commit/f6bb26a71710810c4fff06779ceea1dc6481230d))
+
 ## [0.11.0](https://github.com/Hebilicious/quadratique/compare/v0.10.0...v0.11.0) (2026-12-05)
 
 
