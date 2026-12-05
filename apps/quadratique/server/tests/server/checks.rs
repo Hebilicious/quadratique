@@ -437,14 +437,19 @@ async fn the_landing_commit_decides_when_a_newer_commit_reaches_github_in_the_sa
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_landing_through_a_merge_commit_is_judged_on_the_merge_commit() {
+async fn every_commit_of_a_merged_branch_is_judged_once_on_the_merge_commit() {
     let board = Board::open(CODE, Some("done")).await;
     let issue = board.issue_in_review().await;
     let feature = board.repository.worktree("parse-headers");
-    let landing = board.repository.commit(
+    let first = board.repository.commit(
         &feature,
         "parser.rs",
         &format!("Parse the headers\n\nRefs: {issue}"),
+    );
+    let second = board.repository.commit(
+        &feature,
+        "lexer.rs",
+        &format!("Read the header names\n\nRefs: {issue}"),
     );
     board
         .repository
@@ -455,14 +460,54 @@ async fn a_landing_through_a_merge_commit_is_judged_on_the_merge_commit() {
     board.push();
     board
         .github
-        .set(&landing, vec![check("feature ci", State::Passed)]);
+        .set(&first, vec![check("feature ci", State::Passed)]);
+    board
+        .github
+        .set(&second, vec![check("feature ci", State::Passed)]);
     board.github.set(&merge, vec![check("ci", State::Failed)]);
 
     board.look().await;
 
     let (record, notes) = board.issue(&issue).await;
     assert_eq!(record.status, "merged");
-    assert!(notes.iter().any(|note| note.contains(&merge)), "{notes:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains(&merge), "{notes:?}");
+
+    board.github.set(&merge, vec![check("ci", State::Passed)]);
+    board.look().await;
+
+    let (record, _) = board.issue(&issue).await;
+    assert_eq!(record.status, "done");
+    let evidence = record.evidence.expect("the move adds evidence");
+    assert_eq!(evidence.matches(&merge).count(), 1, "{evidence}");
+    assert!(
+        !evidence.contains(&first) && !evidence.contains(&second),
+        "{evidence}"
+    );
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_github_s_default_branch_counts_when_main_tracks_another_branch() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.commit_unpushed(&issue);
+    git(
+        &board.repository.root,
+        &["config", "branch.main.merge", "refs/heads/feature"],
+    );
+    git(
+        &board.repository.root,
+        &["update-ref", "refs/remotes/origin/feature", "main"],
+    );
+    board.github.set(&landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+
+    board.push();
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "done");
     board.stop().await;
 }
 

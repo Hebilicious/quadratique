@@ -297,25 +297,35 @@ impl Repository {
     /// The commit of the first-parent history of `tip` that brought `landed` in: `landed` itself
     /// when it is in that history, else the merge commit that took it.
     pub async fn first_parent_landing(&self, landed: &str, tip: &str) -> Result<String, GitError> {
-        let range = format!("{landed}..{tip}");
-        let after = self
-            .text(&["rev-list", "--first-parent", "--ancestry-path", &range])
+        let exclude = format!("^{landed}");
+        let listed = self
+            .text(&["rev-list", "--first-parent", tip, &exclude, "--"])
             .await?;
-        let Some(oldest) = after.lines().last() else {
+        let newest_first: Vec<&str> = listed.lines().collect();
+        let (mut low, mut high) = (0, newest_first.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            if self.is_ancestor(landed, newest_first[middle]).await? {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(oldest_holding) = low.checked_sub(1).map(|index| newest_first[index]) else {
             return Ok(landed.to_owned());
         };
-        let parent = self
+        let first_parent = self
             .text(&[
                 "rev-parse",
                 "--verify",
                 "--end-of-options",
-                &format!("{oldest}^1"),
+                &format!("{oldest_holding}^1"),
             ])
             .await?;
-        Ok(if parent.trim() == landed {
+        Ok(if first_parent.trim() == landed {
             landed.to_owned()
         } else {
-            oldest.to_owned()
+            oldest_holding.to_owned()
         })
     }
 

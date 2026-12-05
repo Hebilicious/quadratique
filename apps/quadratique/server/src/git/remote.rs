@@ -13,18 +13,23 @@ const DEFAULT_REMOTE: &str = "origin";
 /// remote that the branch tracks, else `origin`. `None` for any other host, no remote, or a URL
 /// this module cannot read.
 pub async fn web_address(repository: &Repository, default_branch: &str) -> Option<String> {
-    let tracked = repository
+    let remote = remote_of(repository, default_branch).await;
+    let url = repository
+        .line(&["remote", "get-url", "--end-of-options", &remote])
+        .await?;
+    github_address(&url)
+}
+
+/// The remote that `default_branch` tracks, else `origin`.
+pub async fn remote_of(repository: &Repository, default_branch: &str) -> String {
+    repository
         .line(&[
             "config",
             "--get",
             &format!("branch.{default_branch}.remote"),
         ])
-        .await;
-    let remote = tracked.as_deref().unwrap_or(DEFAULT_REMOTE);
-    let url = repository
-        .line(&["remote", "get-url", "--end-of-options", remote])
-        .await?;
-    github_address(&url)
+        .await
+        .unwrap_or_else(|| DEFAULT_REMOTE.to_owned())
 }
 
 /// The https address that a remote URL of github.com names, in any of the forms git accepts:
