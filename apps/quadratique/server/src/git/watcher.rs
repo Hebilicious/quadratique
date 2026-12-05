@@ -501,10 +501,7 @@ async fn watch(
 /// Whether `commit` has files in `.github/workflows`, read from the local repository. When git
 /// cannot tell, it counts as having them: the issue then waits for a run of GitHub Actions.
 async fn has_workflows(repository: &Repository, commit: &str) -> bool {
-    match repository.workflow_files(commit).await {
-        Ok(files) => files,
-        Err(_) => true,
-    }
+    repository.workflow_files(commit).await.unwrap_or(true)
 }
 
 async fn confirm(
