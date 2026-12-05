@@ -9,6 +9,7 @@ pub enum MoveProblem {
     Missing,
     Category,
     Merge,
+    Order,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

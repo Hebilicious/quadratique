@@ -66,6 +66,7 @@ fn workflow() -> impl Strategy<Value = Workflow> {
                 review: pick(review, Category::Started),
                 merge: merge.clone(),
                 release: pick(release, Category::Unstarted),
+                checks: None,
             };
             Workflow { statuses, moves }
         })

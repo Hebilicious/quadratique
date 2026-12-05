@@ -294,6 +294,48 @@ impl Repository {
             .collect())
     }
 
+    /// The commit of the first-parent history of `tip` that brought `landed` in: `landed` itself
+    /// when it is in that history, else the merge commit that took it.
+    pub async fn first_parent_landing(&self, landed: &str, tip: &str) -> Result<String, GitError> {
+        let exclude = format!("^{landed}");
+        let listed = self
+            .text(&["rev-list", "--first-parent", tip, &exclude, "--"])
+            .await?;
+        let newest_first: Vec<&str> = listed.lines().collect();
+        let (mut low, mut high) = (0, newest_first.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            if self.is_ancestor(landed, newest_first[middle]).await? {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let Some(oldest_holding) = low.checked_sub(1).map(|index| newest_first[index]) else {
+            return Ok(landed.to_owned());
+        };
+        let first_parent = self
+            .text(&[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{oldest_holding}^1"),
+            ])
+            .await?;
+        Ok(if first_parent.trim() == landed {
+            landed.to_owned()
+        } else {
+            oldest_holding.to_owned()
+        })
+    }
+
+    pub async fn has_workflow_files(&self, commit: &str) -> Result<bool, GitError> {
+        let listed = self
+            .text(&["ls-tree", "--name-only", commit, "--", ".github/workflows/"])
+            .await?;
+        Ok(!listed.trim().is_empty())
+    }
+
     /// The first line git prints for `args`, or `None` when git fails or prints nothing. What
     /// git said on failure is dropped, so it reaches no error message and no log.
     pub(super) async fn line(&self, args: &[&str]) -> Option<String> {

@@ -1429,3 +1429,127 @@ async fn a_page_of_a_column_filter_holds_only_matches_and_its_cursor_goes_on_amo
     assert_eq!(ids(&second), ["DEM-3"]);
     assert_eq!(second.next_cursor, None);
 }
+
+const BEFORE_CHECKS_MOVE: usize = 4;
+
+fn workflow_project(key: &str, statuses: &[(&str, &str)], merge: &str) -> Project {
+    Project {
+        workflow: Workflow {
+            statuses: statuses
+                .iter()
+                .map(|(key, category)| WorkflowStatus {
+                    key: (*key).into(),
+                    name: (*key).into(),
+                    category: (*category).into(),
+                })
+                .collect(),
+            moves: format!(
+                r#"{{"claim":"doing","merge":"{merge}","release":"todo","review":"review"}}"#
+            ),
+        },
+        ..project(key)
+    }
+}
+
+#[tokio::test]
+async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after_its_merge_status()
+{
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_CHECKS_MOVE)).expect("the store opens");
+    let projects = [
+        workflow_project(
+            "DEF",
+            &[
+                ("todo", "unstarted"),
+                ("doing", "started"),
+                ("review", "started"),
+                ("merged", "started"),
+                ("done", "completed"),
+                ("canceled", "canceled"),
+            ],
+            "merged",
+        ),
+        workflow_project(
+            "SHP",
+            &[
+                ("todo", "unstarted"),
+                ("doing", "started"),
+                ("review", "started"),
+                ("shipped", "completed"),
+            ],
+            "shipped",
+        ),
+        workflow_project(
+            "FIN",
+            &[
+                ("todo", "unstarted"),
+                ("doing", "started"),
+                ("review", "started"),
+                ("finished", "completed"),
+                ("done", "completed"),
+            ],
+            "finished",
+        ),
+        workflow_project(
+            "DON",
+            &[
+                ("todo", "unstarted"),
+                ("doing", "started"),
+                ("review", "started"),
+                ("done", "completed"),
+            ],
+            "done",
+        ),
+    ];
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    store
+        .write(Call::new(author, "project.create"), move |tx| {
+            for project in &projects {
+                tx.create_project(project)?;
+            }
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .expect("the projects as a store before the change wrote them");
+    drop(store);
+
+    let store = Store::open(&path).expect("the store made before the change opens");
+
+    let moves = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>(
+                view.projects()?
+                    .into_iter()
+                    .map(|project| (project.key, project.workflow.moves))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .expect("the projects");
+    assert_eq!(
+        moves,
+        [
+            (
+                "DEF".to_owned(),
+                r#"{"checks":"done","claim":"doing","merge":"merged","release":"todo","review":"review"}"#
+                    .to_owned()
+            ),
+            (
+                "DON".to_owned(),
+                r#"{"claim":"doing","merge":"done","release":"todo","review":"review"}"#.to_owned()
+            ),
+            (
+                "FIN".to_owned(),
+                r#"{"checks":"done","claim":"doing","merge":"finished","release":"todo","review":"review"}"#
+                    .to_owned()
+            ),
+            (
+                "SHP".to_owned(),
+                r#"{"claim":"doing","merge":"shipped","release":"todo","review":"review"}"#
+                    .to_owned()
+            ),
+        ]
+    );
+}

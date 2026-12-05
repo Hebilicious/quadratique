@@ -13,6 +13,8 @@ mod address;
 mod advance;
 #[path = "server/changed.rs"]
 mod changed;
+#[path = "server/checks.rs"]
+mod checks;
 #[path = "server/claims.rs"]
 mod claims;
 #[path = "server/creation.rs"]

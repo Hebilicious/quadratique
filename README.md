@@ -35,7 +35,7 @@ Quadratique gives you that record:
 | --- | --- |
 | 🤖 Agents | Find ready work, claim an issue, write notes and finish the issue, from their own worktree |
 | 🧑 You | Follow the board in the web app, answer the issues that wait on a person, review the work |
-| 🌿 git | A merge moves the issue that the commit names (`Refs: ABC-12`). You do nothing |
+| 🌿 git | A merge moves the issue that the commit names (`Refs: ABC-12`) to merged. When the checks of that commit pass on GitHub, the issue moves to done. You do nothing |
 
 Everything stays on your machine. The server listens only on `127.0.0.1`.
 
@@ -161,7 +161,7 @@ One process, the **server**, owns everything. Every other part is a client of it
 | 💻 **Command line** | `quadratique`. A thin client of the server. Every command prints JSON. `quadratique --help` lists them |
 | 🤖 **MCP server** | `quadratique mcp`. It gives agents the same operations as MCP tools. An agent that finds no server starts one with the tool `server.start` |
 | 🌐 **Web app** | Vue Vapor, Effect, XState and joki-ui. List, board and issue pages with live updates. The binary has it inside. A browser gets in once, with a one-time link, and keeps its token |
-| 🌿 **git watcher** | The server reads the refs and the commit messages of each repository. It never writes to them. A commit with `Refs: ABC-12` that lands on the default branch moves the issue to merged, even after a squash |
+| 🌿 **git watcher** | The server reads the refs and the commit messages of each repository. It never writes to them. A commit with `Refs: ABC-12` that lands on the default branch moves the issue to merged, even after a squash. When every check of that commit passes on GitHub, the issue moves on to the workflow's `checks` status (`done` by default). The server reads the checks with the [GitHub CLI](https://cli.github.com) (`gh`): it must be installed and signed in where the server runs. Without `gh`, or for a repository that is not on github.com, the issue stays in merged until someone moves it |
 | 📘 **Skill** | The text that `quadratique init` writes into a repository, so that agents learn the workflow |
 
 ## 💡 Inspiration

@@ -6,13 +6,17 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
+use super::checks::{Checks, Verdict};
+use super::remote;
 use super::repository::{GitError, LandingTips, Repository, landing_tips};
 use super::watch::{Landed, Observed, continues, step};
+use crate::app::checks;
 use crate::app::landings::{self, Watched};
 use crate::store::{ClaimedWork, Store};
 
 pub const EVERY: Duration = Duration::from_secs(2);
 pub const READ_WAIT: Duration = EVERY;
+pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
 const MOVES_OF_A_HOLDER: [&str; 4] = [
     "issue.claim",
     "issue.finish",
@@ -177,10 +181,28 @@ struct Looked {
     heads: String,
 }
 
+#[derive(Clone)]
+pub struct Checking {
+    pub checks: Checks,
+    pub every: Duration,
+}
+
+impl Default for Checking {
+    fn default() -> Checking {
+        Checking {
+            checks: Checks::GitHub,
+            every: CHECKS_EVERY,
+        }
+    }
+}
+
 struct Memory {
     looked: BTreeMap<String, Looked>,
     unreadable: BTreeSet<String>,
     git_limit: Duration,
+    checking: Checking,
+    checked: BTreeMap<String, Instant>,
+    unchecked: BTreeSet<String>,
 }
 
 struct Triggers {
@@ -196,6 +218,16 @@ impl Watcher {
         git_limit: Duration,
         read_wait: Duration,
     ) -> Watcher {
+        Watcher::start_checking(store, every, git_limit, read_wait, Checking::default())
+    }
+
+    pub fn start_checking(
+        store: Store,
+        every: Duration,
+        git_limit: Duration,
+        read_wait: Duration,
+        checking: Checking,
+    ) -> Watcher {
         let (requests, queue) = mpsc::unbounded_channel();
         let mut ticks = tokio::time::interval_at(Instant::now() + every, every);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -209,6 +241,9 @@ impl Watcher {
                 looked: BTreeMap::new(),
                 unreadable: BTreeSet::new(),
                 git_limit,
+                checking,
+                checked: BTreeMap::new(),
+                unchecked: BTreeSet::new(),
             };
             let mut phase = Phase::Observing(Looking::of(Scope::Every, None));
             loop {
@@ -317,6 +352,9 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
     memory
         .looked
         .retain(|key, _| projects.iter().any(|project| project.key == *key));
+    memory
+        .checked
+        .retain(|key, _| projects.iter().any(|project| project.key == *key));
     for project in projects.iter().filter(|project| scope.covers(&project.key)) {
         let outcome = watch(store, project, memory).await;
         match &outcome {
@@ -332,9 +370,165 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
                 }
             }
         }
+        if outcome.is_ok() && memory.checks_due(&project.key) {
+            match check(store, project, memory).await {
+                Ok(()) => {
+                    memory.unchecked.remove(&project.key);
+                }
+                Err(problem) => {
+                    if memory.unchecked.insert(project.key.clone()) {
+                        eprintln!(
+                            "quadratique: the ref watcher cannot read the checks of the project {}: {problem}",
+                            project.key
+                        );
+                    }
+                }
+            }
+        }
         report.insert(project.key.clone(), outcome);
     }
     report
+}
+
+impl Memory {
+    fn checks_due(&mut self, key: &str) -> bool {
+        let now = Instant::now();
+        let due = self
+            .checked
+            .get(key)
+            .is_none_or(|last| now.duration_since(*last) >= self.checking.every);
+        if due {
+            self.checked.insert(key.to_owned(), now);
+        }
+        due
+    }
+}
+
+async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), String> {
+    let refused = |refused| format!("{refused:?}");
+    let waiting = checks::waiting(store, &project.key)
+        .await
+        .map_err(refused)?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    let repository = Repository::at(&project.repository, memory.git_limit);
+    let Some(web_address) = remote::web_address(&repository, &project.default_branch).await else {
+        return Err("its repository has no remote on github.com".into());
+    };
+    let remote = remote::remote_of(&repository, &project.default_branch).await;
+    let on_github = format!("refs/remotes/{remote}/{}", project.default_branch);
+    let Some(github_tip) = repository
+        .commit_of(&on_github)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Err(format!("it has no {on_github}: fetch it"));
+    };
+    let mut landing_commits: BTreeMap<String, Option<String>> = BTreeMap::new();
+    let mut verdicts: BTreeMap<String, Verdict> = BTreeMap::new();
+    let mut first_problem = None;
+    for issue in waiting {
+        let mut passed = Vec::new();
+        let mut judged = BTreeSet::new();
+        let mut settled = true;
+        for landed in &issue.landed {
+            let commit = match landing_commits.get(landed) {
+                Some(commit) => commit.clone(),
+                None => match landing_commit(&repository, landed, &github_tip).await {
+                    Ok(commit) => {
+                        landing_commits.insert(landed.clone(), commit.clone());
+                        commit
+                    }
+                    Err(problem) => {
+                        first_problem.get_or_insert(problem);
+                        settled = false;
+                        continue;
+                    }
+                },
+            };
+            let Some(commit) = commit else {
+                settled = false;
+                continue;
+            };
+            if !judged.insert(commit.clone()) {
+                continue;
+            }
+            if !verdicts.contains_key(&commit) {
+                match verdict_on(&repository, &web_address, project, &commit, memory).await {
+                    Ok(verdict) => {
+                        verdicts.insert(commit.clone(), verdict);
+                    }
+                    Err(problem) => {
+                        first_problem.get_or_insert(problem);
+                        settled = false;
+                        continue;
+                    }
+                }
+            }
+            match verdicts[&commit].clone() {
+                Verdict::Passed {
+                    commit,
+                    checks: runs,
+                } => passed.push((commit, runs)),
+                Verdict::Failed {
+                    commit,
+                    checks: failed,
+                } => {
+                    settled = false;
+                    checks::failed(store, project, &issue.issue, &commit, &failed)
+                        .await
+                        .map_err(refused)?;
+                }
+                Verdict::Waiting => settled = false,
+            }
+        }
+        if settled {
+            checks::passed(store, project, &issue.issue, &passed)
+                .await
+                .map_err(refused)?;
+        }
+    }
+    first_problem.map_or(Ok(()), Err)
+}
+
+/// The commit of GitHub's default branch that brought `landed` in; `None` while that branch
+/// lacks it, since GitHub's checks of the commit can then only come from another branch.
+async fn landing_commit(
+    repository: &Repository,
+    landed: &str,
+    github_tip: &str,
+) -> Result<Option<String>, String> {
+    let git = |error: GitError| error.to_string();
+    if !repository.reaches(landed, github_tip).await.map_err(git)? {
+        return Ok(None);
+    }
+    repository
+        .first_parent_landing(landed, github_tip)
+        .await
+        .map(Some)
+        .map_err(git)
+}
+
+async fn verdict_on(
+    repository: &Repository,
+    web_address: &str,
+    project: &Watched,
+    commit: &str,
+    memory: &Memory,
+) -> Result<Verdict, String> {
+    let found = memory
+        .checking
+        .checks
+        .of(
+            web_address,
+            commit,
+            &project.default_branch,
+            memory.git_limit,
+        )
+        .await?;
+    let has_workflows = repository.has_workflow_files(commit).await.unwrap_or(true);
+    Ok(Verdict::of(commit.to_owned(), found, has_workflows))
 }
 
 async fn watch(

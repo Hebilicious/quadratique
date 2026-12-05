@@ -7,12 +7,12 @@ use serde_json::json;
 use super::board::{self, Board, caller_project};
 use super::lifecycle::apply;
 use super::model::{self, IssueIds};
-use super::{Context, Refused, finish, retyped};
+use super::{Context, Refused, at_most, finish, retyped};
 use crate::catalog;
-use crate::domain::{Event, Failure, Outcome, decide};
+use crate::domain::{Caller, Event, Failure, Issue, Outcome, Project, decide};
 use crate::git::repository::{GIT_LIMIT, GitError, Repository};
 use crate::git::watcher::{Confirmed, LookFailed};
-use crate::store::AsOf;
+use crate::store::{AsOf, Tx};
 
 const OPERATION: &str = "issue.advance";
 const MOST_TEXT: usize = 500;
@@ -74,9 +74,6 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
                 let in_history = reachable.contains(&landing.git_commit);
                 *landed_up_to.entry(landing.issue).or_insert(true) &= in_history;
             }
-            let event = Event::Advance {
-                status: input.status.clone(),
-            };
             let (mut moved, mut left) = (Vec::new(), Vec::new());
             let board = Board::load(tx)?;
             for (id, every_landing_deployed) in landed_up_to {
@@ -85,23 +82,12 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
                 {
                     continue;
                 }
-                let outcome = if every_landing_deployed {
-                    decide(&event, &issue, &caller, &domain_project)
+                if every_landing_deployed
+                    && advance_issue(tx, &id, &issue, &caller, &domain_project, &input.status)?
+                {
+                    moved.push(id);
                 } else {
-                    Ok(Outcome::Unchanged)
-                };
-                match outcome {
-                    Ok(Outcome::Changed(change)) => {
-                        apply(tx, &id, &change, None)?;
-                        moved.push(id);
-                    }
-                    Ok(Outcome::Unchanged | Outcome::LeftForHuman)
-                    | Err(
-                        Failure::HumanOnly | Failure::Held { .. } | Failure::BaseNotMerged { .. },
-                    ) => {
-                        left.push(id);
-                    }
-                    Err(failure) => return Err(failure.into()),
+                    left.push(id);
                 }
             }
             Ok(Advanced {
@@ -111,6 +97,32 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
         })
         .await?;
     Ok(written.value)
+}
+
+/// Moves `issue` to `status` after its merge when the rules let `caller` move it; `false` when it
+/// stays.
+pub(super) fn advance_issue(
+    tx: &mut Tx<'_>,
+    id: &str,
+    issue: &Issue,
+    caller: &Caller,
+    project: &Project,
+    status: &str,
+) -> Result<bool, Refused> {
+    let event = Event::Advance {
+        status: status.to_owned(),
+    };
+    match decide(&event, issue, caller, project) {
+        Ok(Outcome::Changed(change)) => {
+            apply(tx, id, &change, None)?;
+            Ok(true)
+        }
+        Ok(Outcome::Unchanged | Outcome::LeftForHuman)
+        | Err(Failure::HumanOnly | Failure::Held { .. } | Failure::BaseNotMerged { .. }) => {
+            Ok(false)
+        }
+        Err(failure) => Err(failure.into()),
+    }
 }
 
 async fn deployed_history(
@@ -144,14 +156,7 @@ fn reason(input: &AdvanceInput) -> String {
         ),
         None => format!("to {} at git commit {}", input.status, input.commit),
     };
-    at_most(said)
-}
-
-fn at_most(text: String) -> String {
-    match text.char_indices().nth(MOST_TEXT) {
-        Some((cut, _)) => text[..cut].to_owned(),
-        None => text,
-    }
+    at_most(&said, MOST_TEXT)
 }
 
 fn not_in_repository(commit: &str) -> Refused {
@@ -159,7 +164,9 @@ fn not_in_repository(commit: &str) -> Refused {
 }
 
 fn scan_failed(failed: LookFailed) -> Refused {
-    Refused::Failure(json!({ "_tag": "ScanFailed", "problem": at_most(failed.to_string()) }))
+    Refused::Failure(
+        json!({ "_tag": "ScanFailed", "problem": at_most(&failed.to_string(), MOST_TEXT) }),
+    )
 }
 
 fn git_failed(error: GitError) -> Refused {
