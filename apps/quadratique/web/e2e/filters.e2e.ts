@@ -150,29 +150,35 @@ test("the human filters the list by label and readiness, sees it follow the agen
     await expect(page).toHaveURL(/\/projects\/DEM$/u);
   });
 
-  await test.step("the controls stop at the catalog's caps: an eleventh label cannot be chosen, and the search field keeps 200 characters", async () => {
-    const labels = Array.from({ length: 11 }, (_, index) => `cap${String(index)}`);
-    workspace.quadratique(
-      "human",
-      repository,
-      "create",
-      "--title",
-      "Carry many labels",
-      "--acceptance",
-      "It is done.",
-      ...labels.flatMap((label) => ["--labels", label]),
-    );
+  await test.step("the controls stop at the catalog's caps: a twenty-first label cannot be chosen, and the search field keeps 200 characters", async () => {
+    const labels = Array.from({ length: 21 }, (_, index) => `cap${String(index)}`);
+    // An issue carries at most 20 labels: the twenty-first is on another issue.
+    for (const [title, carried] of [
+      ["Carry many labels", labels.slice(0, 20)],
+      ["Carry one more label", labels.slice(20)],
+    ] as const) {
+      workspace.quadratique(
+        "human",
+        repository,
+        "create",
+        "--title",
+        title,
+        "--acceptance",
+        "It is done.",
+        ...carried.flatMap((label) => ["--labels", label]),
+      );
+    }
     // The page shows this address and is paired already: the bookmark loads it again.
     await page.goto(workspace.bookmark("/projects/DEM"));
     await expect(page.getByRole("status")).toHaveText("Live");
     await page.locator("summary", { hasText: /^Label/u }).click();
     const panel = page.getByRole("group", { name: "Label" });
-    for (const label of labels.slice(0, 10)) {
+    for (const label of labels.slice(0, 20)) {
       await panel.getByLabel(label, { exact: true }).check();
     }
-    await expect(panel.getByLabel("cap9", { exact: true })).toBeChecked();
-    await expect(panel.getByLabel("web", { exact: true })).toBeDisabled();
-    await expect(panel).toContainText("At most 10 labels at once");
+    await expect(panel.getByLabel("cap19", { exact: true })).toBeChecked();
+    await expect(panel.getByLabel("cap20", { exact: true })).toBeDisabled();
+    await expect(panel).toContainText("At most 20 labels at once");
     const search = page.getByRole("searchbox", { name: "Search" });
     await search.fill("𝒜".repeat(201));
     await expect(search).toHaveValue("𝒜".repeat(200));

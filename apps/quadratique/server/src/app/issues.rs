@@ -65,7 +65,7 @@ async fn ready_issues(context: &Context, input: ReadyInput) -> Result<Items, Ref
             let project = caller_project(view, input.project.as_deref(), &caller)?;
             let filter = IssueFilter {
                 project: Some(project.key),
-                labels: input.labels,
+                columns: input.labels.into_iter().map(every_label).collect(),
                 ..IssueFilter::default()
             };
             let board = Board::load(view)?;
@@ -100,8 +100,6 @@ pub(super) struct IssuePage {
 pub(super) struct ListInput {
     #[serde(default, rename = "where")]
     filters: Vec<catalog::IssueListInputWhereItem>,
-    #[serde(default)]
-    labels: Vec<String>,
     assignee: Option<Assignee>,
     claim: Option<String>,
     ready: Option<bool>,
@@ -156,7 +154,6 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
     let listing = Listing::of(&json!({
         "listing": "issue.list",
         "where": input.filters,
-        "labels": input.labels,
         "assignee": input.assignee,
         "claim": input.claim,
         "ready": input.ready,
@@ -174,7 +171,6 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         .read(as_of(input.as_of), move |view| {
             let filter = IssueFilter {
                 columns: input.filters.into_iter().map(column_filter).collect(),
-                labels: input.labels,
                 assignee,
                 project: None,
                 milestone: input.milestone,
@@ -218,8 +214,17 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         .await
 }
 
+/// Keeps the issues with `label`: one such filter for each label keeps the issues with every one.
+fn every_label(label: String) -> ColumnFilter {
+    ColumnFilter {
+        column: IssueColumn::Labels,
+        none_of: false,
+        values: vec![json!(label)],
+    }
+}
+
 /// A `where` filter of `issue.list` as the store's query applies it: each filterable field of an
-/// issue's summary is a column of its row.
+/// issue's summary that the store holds is a column of its row, or its labels.
 fn column_filter(filter: catalog::IssueListInputWhereItem) -> ColumnFilter {
     use catalog::IssueListInputWhereItem as Where;
     fn json<T: Serialize>(values: Vec<T>) -> Vec<Value> {
@@ -236,6 +241,7 @@ fn column_filter(filter: catalog::IssueListInputWhereItem) -> ColumnFilter {
         Where::Order { op, values } => (IssueColumn::Order, op, json(values)),
         Where::Revision { op, values } => (IssueColumn::Revision, op, json(values)),
         Where::UpdatedAt { op, values } => (IssueColumn::UpdatedAt, op, json(values)),
+        Where::Labels { op, values } => (IssueColumn::Labels, op, json(values)),
     };
     ColumnFilter {
         column,

@@ -241,7 +241,8 @@ pub struct HolderSession {
     pub session: String,
 }
 
-/// A field of an issue that is a column of its row in the store, so that the store's query filters on it.
+/// A field of an issue that the store holds, so that the store's query filters on it: a column of the
+/// issue's row, or its labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssueColumn {
     Id,
@@ -254,10 +255,12 @@ pub enum IssueColumn {
     Order,
     Revision,
     UpdatedAt,
+    Labels,
 }
 
 /// Keeps the issues whose column has one of `values`, or, with `none_of`, none of them. An issue with
-/// no value in the column, such as no parent, has none of them.
+/// no value in the column, such as no parent, has none of them. For `Labels`: the issues with at least
+/// one of the labels, or, with `none_of`, with none of them (an issue with no label included).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnFilter {
     pub column: IssueColumn,
@@ -270,7 +273,6 @@ pub struct IssueFilter {
     pub project: Option<String>,
     /// Every one applies.
     pub columns: Vec<ColumnFilter>,
-    pub labels: Vec<String>,
     pub assignee: Option<String>,
     pub milestone: Option<String>,
     pub claim: Option<ClaimFilter>,

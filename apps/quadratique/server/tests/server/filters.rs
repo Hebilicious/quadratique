@@ -126,19 +126,23 @@ async fn each_field_of_where_keeps_the_issues_with_its_values_and_drops_them_wit
 #[tokio::test(flavor = "multi_thread")]
 async fn the_most_filters_where_takes_run_with_every_other_filter_and_one_more_is_refused() {
     let board = two_projects().await;
+    let labels: Vec<String> = (0..20).map(|index| format!("label{index}")).collect();
+    // Half the filters are on labels, each a subquery of the store's query.
     let filters = |count: usize| -> Vec<Value> {
         (0..count)
-            .map(|_| json!({ "field": "priority", "op": "!=", "values": [3] }))
+            .map(|index| match index % 2 {
+                0 => json!({ "field": "priority", "op": "!=", "values": [3] }),
+                _ => json!({ "field": "labels", "op": "!=", "values": labels }),
+            })
             .collect()
     };
-    let labels: Vec<String> = (0..10).map(|index| format!("label{index}")).collect();
     let longest_text = "a ".repeat(100);
 
     let most = board
         .call(
             &board.human(),
             "issue.list",
-            json!({ "where": filters(500), "labels": labels, "text": longest_text.trim_end() }),
+            json!({ "where": filters(500), "text": longest_text.trim_end() }),
         )
         .await;
     let one_more = board
@@ -146,9 +150,84 @@ async fn the_most_filters_where_takes_run_with_every_other_filter_and_one_more_i
         .invoke("issue.list", &json!({ "where": filters(501) }))
         .await;
 
-    assert_eq!(most, Ok(json!({ "items": [] })));
+    // Of the four issues, only "Port the parser" has an "a".
+    assert_eq!(ids(&most.expect("the listing")["items"]), ["ABC-1"]);
     assert!(
         matches!(&one_more, acid_cat_core::Outcome::CallFailure(failure) if failure.kind == acid_cat_core::Kind::InvalidInput),
         "{one_more:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn where_on_labels_keeps_any_of_every_one_of_or_none_of_them_page_by_page() {
+    let board = start().await;
+    board.project("DEM").await;
+    for (title, labels) in [
+        ("Serve the page", json!(["web", "ui"])),
+        ("Draw the board", json!(["web"])),
+        ("Watch the refs", json!(["server"])),
+        ("Write the docs", json!([])),
+    ] {
+        board
+            .issue_with(json!({ "title": title, "labels": labels, "acceptance": "It is done." }))
+            .await;
+    }
+    let ids_of = |items: Vec<Value>| sorted_ids(items.iter());
+
+    let any_of = listed(
+        &board,
+        json!([{ "field": "labels", "op": "=", "values": ["ui", "server"] }]),
+    )
+    .await;
+    let every_one_of = listed(
+        &board,
+        json!([
+            { "field": "labels", "op": "=", "values": ["web"] },
+            { "field": "labels", "op": "=", "values": ["ui"] },
+        ]),
+    )
+    .await;
+    let none_of = listed(
+        &board,
+        json!([{ "field": "labels", "op": "!=", "values": ["web", "server"] }]),
+    )
+    .await;
+
+    assert_eq!(ids_of(any_of), ["DEM-1", "DEM-3"]);
+    assert_eq!(ids_of(every_one_of), ["DEM-1"]);
+    assert_eq!(ids_of(none_of), ["DEM-4"]);
+    let unrelated_kept = listed(
+        &board,
+        json!([{ "field": "labels", "op": "!=", "values": ["ui", "server"] }]),
+    )
+    .await;
+    assert_eq!(ids_of(unrelated_kept), ["DEM-2", "DEM-4"]);
+
+    let web = json!([{ "field": "labels", "op": "=", "values": ["web"] }]);
+    let first = board
+        .ok(
+            &board.human(),
+            "issue.list",
+            json!({ "where": web, "limit": 1 }),
+        )
+        .await;
+    let second = board
+        .ok(
+            &board.human(),
+            "issue.list",
+            json!({ "where": web, "limit": 1, "cursor": first["nextCursor"] }),
+        )
+        .await;
+    assert_eq!(ids(&first["items"]), ["DEM-1"]);
+    assert_eq!(ids(&second["items"]), ["DEM-2"]);
+    assert_eq!(second.get("nextCursor"), None);
+
+    let labels_input = board
+        .client(&board.human())
+        .invoke("issue.list", &json!({ "labels": ["web"] }))
+        .await;
+    assert!(
+        matches!(&labels_input, acid_cat_core::Outcome::CallFailure(failure) if failure.kind == acid_cat_core::Kind::InvalidInput),
+        "{labels_input:?}"
     );
 }

@@ -20,8 +20,19 @@ pub(crate) struct At {
 
 /// The condition of a column filter on the issue source (`i`, the issue; `s`, its status), with one
 /// parameter: the JSON array of the values.
-fn column_condition(filter: &ColumnFilter) -> String {
+fn column_condition(filter: &ColumnFilter, labels: &str) -> String {
+    let values = "(SELECT value FROM json_each(?))";
     let column = match filter.column {
+        IssueColumn::Labels => {
+            let exists = format!(
+                "EXISTS (SELECT 1 FROM {labels} l WHERE l.issue = i.id AND l.label IN {values})"
+            );
+            return if filter.none_of {
+                format!("NOT {exists}")
+            } else {
+                exists
+            };
+        }
         IssueColumn::Id => "i.id",
         IssueColumn::Project => "i.project",
         IssueColumn::Title => "i.title",
@@ -33,7 +44,6 @@ fn column_condition(filter: &ColumnFilter) -> String {
         IssueColumn::Revision => "i.revision",
         IssueColumn::UpdatedAt => "i.updated_at",
     };
-    let values = "(SELECT value FROM json_each(?))";
     if filter.none_of {
         format!("({column} IS NULL OR {column} NOT IN {values})")
     } else {
@@ -196,19 +206,12 @@ impl<'c> View<'c> {
             params.push(project.as_str().into());
         }
         for column_filter in &filter.columns {
-            conditions.push(column_condition(column_filter));
+            conditions.push(column_condition(column_filter, &self.table("labels")));
             params.push(
                 serde_json::Value::Array(column_filter.values.clone())
                     .to_string()
                     .into(),
             );
-        }
-        for label in &filter.labels {
-            conditions.push(format!(
-                "EXISTS (SELECT 1 FROM {} l WHERE l.issue = i.id AND l.label = ?)",
-                self.table("labels")
-            ));
-            params.push(label.as_str().into());
         }
         if let Some(assignee) = &filter.assignee {
             conditions.push("i.assignee = ?".into());

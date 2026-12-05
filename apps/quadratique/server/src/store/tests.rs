@@ -1192,12 +1192,12 @@ async fn filtered_board() -> (tempfile::TempDir, Store) {
         .write(Call::new(author.clone(), "test.board"), move |tx| {
             tx.create_project(&project)?;
             let issues = [
-                ("Fix the login", "todo", 1, None, 1.0),
-                ("Write the docs", "doing", 2, Some("DEM-1"), 2.0),
-                ("Ship it", "done", 1, None, 3.0),
-                ("Plan the next", "todo", 0, None, 4.5),
+                ("Fix the login", "todo", 1, None, 1.0, &["bug", "ui"][..]),
+                ("Write the docs", "doing", 2, Some("DEM-1"), 2.0, &["docs"]),
+                ("Ship it", "done", 1, None, 3.0, &["bug"]),
+                ("Plan the next", "todo", 0, None, 4.5, &[]),
             ];
-            for (title, status, priority, parent, order) in issues {
+            for (title, status, priority, parent, order, labels) in issues {
                 tx.create_issue(&NewIssue {
                     project: "DEM".into(),
                     title: title.into(),
@@ -1205,6 +1205,7 @@ async fn filtered_board() -> (tempfile::TempDir, Store) {
                     priority,
                     parent: parent.map(Into::into),
                     order: Some(order),
+                    labels: labels.iter().map(|label| label.to_string()).collect(),
                     created_by: r#"{"kind":"human","name":"sam"}"#.into(),
                     ..NewIssue::default()
                 })?;
@@ -1334,6 +1335,72 @@ async fn the_query_filters_on_an_enum_a_string_an_integer_and_a_number_column() 
         let described = format!("{columns:?}");
         assert_eq!(ids_of(&store, columns).await, expected, "{described}");
     }
+}
+
+#[tokio::test]
+async fn the_query_filters_on_labels_any_of_every_one_of_and_none_of() {
+    use serde_json::json;
+    let (_directory, store) = filtered_board().await;
+    let labels = |op, values| column(IssueColumn::Labels, op, values);
+    assert_eq!(
+        ids_of(&store, vec![labels("=", json!(["ui", "docs"]))]).await,
+        ["DEM-1", "DEM-2"]
+    );
+    assert_eq!(
+        ids_of(
+            &store,
+            vec![labels("=", json!(["bug"])), labels("=", json!(["ui"]))]
+        )
+        .await,
+        ["DEM-1"]
+    );
+    assert_eq!(
+        ids_of(&store, vec![labels("!=", json!(["bug", "docs"]))]).await,
+        ["DEM-4"]
+    );
+    assert_eq!(
+        ids_of(&store, vec![labels("!=", json!(["ui", "docs"]))]).await,
+        ["DEM-3", "DEM-4"]
+    );
+    assert_eq!(
+        ids_of(
+            &store,
+            vec![labels("=", json!(["bug"])), labels("!=", json!(["ui"]))]
+        )
+        .await,
+        ["DEM-3"]
+    );
+}
+
+#[tokio::test]
+async fn a_page_of_a_label_filter_holds_only_matches_and_its_cursor_goes_on_among_them() {
+    let (_directory, store) = filtered_board().await;
+    let filter = super::IssueFilter {
+        columns: vec![column(
+            IssueColumn::Labels,
+            "!=",
+            serde_json::json!(["ui", "docs"]),
+        )],
+        ..super::IssueFilter::default()
+    };
+    let (first, second) = store
+        .read(AsOf::Now, move |view| {
+            let first = view.issues(&filter, None, 1)?;
+            let second = view.issues(&filter, first.next_cursor.as_deref(), 1)?;
+            Ok::<_, StoreError>((first, second))
+        })
+        .await
+        .expect("the pages");
+    let ids = |page: &super::Page<super::IssueRecord>| {
+        page.items
+            .iter()
+            .map(|issue| issue.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&first), ["DEM-3"]);
+    assert!(first.next_cursor.is_some());
+    assert_eq!(ids(&second), ["DEM-4"]);
+    assert_eq!(second.next_cursor, None);
 }
 
 #[tokio::test]

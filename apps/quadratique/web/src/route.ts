@@ -43,7 +43,8 @@ const listInput = catalog.capabilities["issue.list"].input.properties;
 export const LIMITS = {
   statuses: types.Workflow.properties.statuses.maxItems,
   categories: types.Category.enum.length,
-  labels: listInput.labels.maxItems,
+  // A filter keeps the issues with every one of its labels, and an issue has at most this many.
+  labels: types.IssueSummary.properties.labels.maxItems,
   text: listInput.text.maxLength,
   status: { maxLength: types.Status.maxLength, pattern: types.Status.pattern },
   label: { maxLength: types.Label.maxLength, pattern: types.Label.pattern },

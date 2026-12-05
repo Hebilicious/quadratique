@@ -2124,7 +2124,7 @@
       }
     },
     "issue.list": {
-      "description": "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing.",
+      "description": "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority`, `parent` and `labels`, in the store's query. With `asOf`, the board as it was then. Changes nothing.",
       "audience": [
         "cli",
         "mcp",
@@ -2156,14 +2156,6 @@
             "minLength": 1,
             "type": "string"
           },
-          "labels": {
-            "description": "Only issues with every one of these labels.",
-            "items": {
-              "$ref": "#/$defs/Label"
-            },
-            "maxItems": 10,
-            "type": "array"
-          },
           "limit": {
             "default": 50,
             "maximum": 200,
@@ -2191,7 +2183,7 @@
             "type": "string"
           },
           "where": {
-            "description": "Each filter keeps the items whose field has one of the values (op =), or none of the values (op !=).",
+            "description": "Each filter keeps the items whose field is or contains one of the values (op =), or none of the values (op !=).",
             "items": {
               "anyOf": [
                 {
@@ -2234,6 +2226,32 @@
                     "values": {
                       "items": {
                         "$ref": "#/$defs/IssueId"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "field",
+                    "op",
+                    "values"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "field": {
+                      "const": "labels"
+                    },
+                    "op": {
+                      "enum": [
+                        "=",
+                        "!="
+                      ]
+                    },
+                    "values": {
+                      "items": {
+                        "$ref": "#/$defs/Label"
                       },
                       "minItems": 1,
                       "type": "array"

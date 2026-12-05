@@ -650,8 +650,6 @@ pub struct IssueListInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub labels: Option<Vec<Label>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub milestone: Option<String>,
@@ -687,6 +685,11 @@ pub enum IssueListInputWhereItem {
     Id {
         op: acid_cat_core::FilterOp,
         values: Vec<IssueId>,
+    },
+    #[serde(rename = "labels")]
+    Labels {
+        op: acid_cat_core::FilterOp,
+        values: Vec<Label>,
     },
     #[serde(rename = "order")]
     Order {
@@ -2360,7 +2363,7 @@ pub fn issue_link<C>() -> acid_cat_core::Capability<C, IssueLinkInput, IssueLink
 }
 
 pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueListOutput, FailureBadCursorOrUnknownCommit, IssueListInput> {
-    acid_cat_core::Capability::new("issue.list", "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing.")
+    acid_cat_core::Capability::new("issue.list", "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority`, `parent` and `labels`, in the store's query. With `asOf`, the board as it was then. Changes nothing.")
         .read_only()
         .audience(["cli", "mcp", "socket", "web", "webmcp"])
         .input_schema::<IssueListInput>(serde_json::json!({
@@ -2386,14 +2389,6 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                     "maxLength": 512,
                     "minLength": 1,
                     "type": "string"
-                },
-                "labels": {
-                    "description": "Only issues with every one of these labels.",
-                    "items": {
-                        "$ref": "#/$defs/Label"
-                    },
-                    "maxItems": 10,
-                    "type": "array"
                 },
                 "limit": {
                     "default": 50,
@@ -2422,7 +2417,7 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                     "type": "string"
                 },
                 "where": {
-                    "description": "Each filter keeps the items whose field has one of the values (op =), or none of the values (op !=).",
+                    "description": "Each filter keeps the items whose field is or contains one of the values (op =), or none of the values (op !=).",
                     "items": {
                         "anyOf": [
                             {
@@ -2465,6 +2460,32 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                                     "values": {
                                         "items": {
                                             "$ref": "#/$defs/IssueId"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "labels"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/Label"
                                         },
                                         "minItems": 1,
                                         "type": "array"
