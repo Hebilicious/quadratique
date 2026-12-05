@@ -108,6 +108,7 @@ local workflowMoves = new Listing<Dynamic> {
   new { name = "review"; category = "started"; status = "in-review"; text = "Used by `issue.finish`: the work is finished and waits for its merge." }
   new { name = "merge"; category = "started or completed"; status = "merged"; text = "Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }
   new { name = "release"; category = "unstarted"; status = "todo"; text = "Used by `issue.release`." }
+  new { name = "checks"; category = "backlog, unstarted, started or completed"; status = "done"; optional = true; text = "Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed, or that commit has none. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." }
 }
 
 local timestamp = new Dynamic { type = "string"; format = "date-time" }
@@ -257,7 +258,7 @@ types {
   }
   ["Workflow"] {
     type = "object"
-    description = "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, and the `merge` status is neither the `claim` nor the `review` status (`InvalidMove` otherwise). `project.create` gives the default."
+    description = "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default."
     additionalProperties = false
     properties {
       statuses {
@@ -278,7 +279,7 @@ types {
             }
           }
         }
-        required { for (m in workflowMoves) { m.name } }
+        required { for (m in workflowMoves) { when (!(m.getPropertyOrNull("optional") ?? false)) { m.name } } }
       }
     }
     required { "statuses"; "moves" }
@@ -861,8 +862,8 @@ capabilities {
         status = module.ref("Status")
         problem {
           type = "string"
-          enum { "missing"; "category"; "merge" }
-          description = "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status."
+          enum { "missing"; "category"; "merge"; "order" }
+          description = "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status."
         }
       }, new Listing { "move"; "status"; "problem" })
       ["StatusInUse"] = failure(new Dynamic {

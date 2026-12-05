@@ -4,6 +4,7 @@ mod board;
 mod caller;
 mod catalog;
 mod changed;
+pub(crate) mod checks;
 mod command_line;
 mod cursor;
 mod history;
