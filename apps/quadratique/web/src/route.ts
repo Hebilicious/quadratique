@@ -41,8 +41,8 @@ const types = catalog.$defs;
 const listInput = catalog.capabilities["issue.list"].input.properties;
 
 export const LIMITS = {
-  statuses: listInput.status.maxItems,
-  categories: listInput.category.maxItems,
+  statuses: types.Workflow.properties.statuses.maxItems,
+  categories: types.Category.enum.length,
   labels: listInput.labels.maxItems,
   text: listInput.text.maxLength,
   status: { maxLength: types.Status.maxLength, pattern: types.Status.pattern },

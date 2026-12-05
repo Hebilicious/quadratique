@@ -1,9 +1,9 @@
 use super::engine::{Cells, query, query_one};
 use super::error::StoreError;
 use super::types::{
-    AsOf, Claim, ClaimFilter, Direction, Graph, HolderSession, ImportedLink, IssueFilter,
-    IssueRecord, KeyedIssue, Link, NoteRecord, Page, Project, RelationRecord, SourceRecord,
-    WaitNode, Workflow, WorkflowStatus,
+    AsOf, Claim, ClaimFilter, ColumnFilter, Direction, Graph, HolderSession, ImportedLink,
+    IssueColumn, IssueFilter, IssueRecord, KeyedIssue, Link, NoteRecord, Page, Project,
+    RelationRecord, SourceRecord, WaitNode, Workflow, WorkflowStatus,
 };
 use doltlite::{Connection, Row, Value};
 
@@ -16,6 +16,29 @@ pub struct View<'c> {
 pub(crate) struct At {
     pub(crate) hash: String,
     pub(crate) seq: i64,
+}
+
+/// The condition of a column filter on the issue source (`i`, the issue; `s`, its status), with one
+/// parameter: the JSON array of the values.
+fn column_condition(filter: &ColumnFilter) -> String {
+    let column = match filter.column {
+        IssueColumn::Id => "i.id",
+        IssueColumn::Project => "i.project",
+        IssueColumn::Title => "i.title",
+        IssueColumn::Status => "i.status",
+        IssueColumn::Category => "s.category",
+        IssueColumn::Priority => "i.priority",
+        IssueColumn::Parent => "i.parent",
+        IssueColumn::Order => "i.sort_order",
+        IssueColumn::Revision => "i.revision",
+        IssueColumn::UpdatedAt => "i.updated_at",
+    };
+    let values = "(SELECT value FROM json_each(?))";
+    if filter.none_of {
+        format!("({column} IS NULL OR {column} NOT IN {values})")
+    } else {
+        format!("{column} IN {values}")
+    }
 }
 
 const ISSUE_COLUMNS: &str = "i.id, i.project, i.number, i.title, i.status, s.category, i.priority, \
@@ -172,13 +195,13 @@ impl<'c> View<'c> {
             conditions.push("i.project = ?".into());
             params.push(project.as_str().into());
         }
-        if !filter.statuses.is_empty() {
-            conditions.push("i.status IN (SELECT value FROM json_each(?))".into());
-            params.push(json_array(&filter.statuses).into());
-        }
-        if !filter.categories.is_empty() {
-            conditions.push("s.category IN (SELECT value FROM json_each(?))".into());
-            params.push(json_array(&filter.categories).into());
+        for column_filter in &filter.columns {
+            conditions.push(column_condition(column_filter));
+            params.push(
+                serde_json::Value::Array(column_filter.values.clone())
+                    .to_string()
+                    .into(),
+            );
         }
         for label in &filter.labels {
             conditions.push(format!(
@@ -190,10 +213,6 @@ impl<'c> View<'c> {
         if let Some(assignee) = &filter.assignee {
             conditions.push("i.assignee = ?".into());
             params.push(super::json::canonical("assignee", assignee)?.into());
-        }
-        if let Some(parent) = &filter.parent {
-            conditions.push("i.parent = ?".into());
-            params.push(parent.as_str().into());
         }
         if let Some(milestone) = &filter.milestone {
             conditions.push("i.milestone = ?".into());

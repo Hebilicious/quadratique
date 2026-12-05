@@ -646,8 +646,6 @@ pub struct IssueListInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assignee: Option<Assignee>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub category: Option<Vec<Category>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub claim: Option<IssueListInputClaim>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
@@ -658,17 +656,13 @@ pub struct IssueListInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub milestone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent: Option<IssueId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project: Option<ProjectKey>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub ready: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceName>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<Vec<Status>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#where: Option<Vec<IssueListInputWhereItem>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -679,6 +673,61 @@ pub enum IssueListInputClaim {
     Any,
     #[serde(rename = "none")]
     None,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "field")]
+pub enum IssueListInputWhereItem {
+    #[serde(rename = "category")]
+    Category {
+        op: acid_cat_core::FilterOp,
+        values: Vec<Category>,
+    },
+    #[serde(rename = "id")]
+    Id {
+        op: acid_cat_core::FilterOp,
+        values: Vec<IssueId>,
+    },
+    #[serde(rename = "order")]
+    Order {
+        op: acid_cat_core::FilterOp,
+        values: Vec<f64>,
+    },
+    #[serde(rename = "parent")]
+    Parent {
+        op: acid_cat_core::FilterOp,
+        values: Vec<IssueId>,
+    },
+    #[serde(rename = "priority")]
+    Priority {
+        op: acid_cat_core::FilterOp,
+        values: Vec<Priority>,
+    },
+    #[serde(rename = "project")]
+    Project {
+        op: acid_cat_core::FilterOp,
+        values: Vec<ProjectKey>,
+    },
+    #[serde(rename = "revision")]
+    Revision {
+        op: acid_cat_core::FilterOp,
+        values: Vec<i64>,
+    },
+    #[serde(rename = "status")]
+    Status {
+        op: acid_cat_core::FilterOp,
+        values: Vec<Status>,
+    },
+    #[serde(rename = "title")]
+    Title {
+        op: acid_cat_core::FilterOp,
+        values: Vec<String>,
+    },
+    #[serde(rename = "updatedAt")]
+    UpdatedAt {
+        op: acid_cat_core::FilterOp,
+        values: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1297,6 +1346,25 @@ impl From<Cycle> for FailureBaseNotMergedOrCycleOrNotFoundOrSelfLink {
 impl From<NotFound> for FailureBaseNotMergedOrCycleOrNotFoundOrSelfLink {
     fn from(failure: NotFound) -> Self {
         FailureBaseNotMergedOrCycleOrNotFoundOrSelfLink::NotFound(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureBadCursorOrUnknownCommit {
+    BadCursor(BadCursor),
+    UnknownCommit(UnknownCommit),
+}
+
+impl From<BadCursor> for FailureBadCursorOrUnknownCommit {
+    fn from(failure: BadCursor) -> Self {
+        FailureBadCursorOrUnknownCommit::BadCursor(failure)
+    }
+}
+
+impl From<UnknownCommit> for FailureBadCursorOrUnknownCommit {
+    fn from(failure: UnknownCommit) -> Self {
+        FailureBadCursorOrUnknownCommit::UnknownCommit(failure)
     }
 }
 
@@ -2291,8 +2359,8 @@ pub fn issue_link<C>() -> acid_cat_core::Capability<C, IssueLinkInput, IssueLink
         ])
 }
 
-pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueListOutput, FailureBadCursorOrNotFoundOrUnknownCommit, IssueListInput> {
-    acid_cat_core::Capability::new("issue.list", "List issues that match every filter given, by order. With `asOf`, the board as it was then. Changes nothing.")
+pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueListOutput, FailureBadCursorOrUnknownCommit, IssueListInput> {
+    acid_cat_core::Capability::new("issue.list", "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing.")
         .read_only()
         .audience(["cli", "mcp", "socket", "web", "webmcp"])
         .input_schema::<IssueListInput>(serde_json::json!({
@@ -2303,13 +2371,6 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                 },
                 "assignee": {
                     "$ref": "#/$defs/Assignee"
-                },
-                "category": {
-                    "items": {
-                        "$ref": "#/$defs/Category"
-                    },
-                    "maxItems": 5,
-                    "type": "array"
                 },
                 "claim": {
                     "description": "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed.",
@@ -2346,33 +2407,294 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
                     "minLength": 1,
                     "type": "string"
                 },
-                "parent": {
-                    "$ref": "#/$defs/IssueId"
-                },
-                "project": {
-                    "$ref": "#/$defs/ProjectKey",
-                    "description": "Default: every project."
-                },
                 "ready": {
+                    "description": "`ready` is computed for the caller, never stored, so it is not a field of `where`: the server reads the issues that match the other filters and keeps those whose `ready` has this value.",
                     "type": "boolean"
                 },
                 "source": {
                     "$ref": "#/$defs/SourceName",
                     "description": "Only issues imported from this source."
                 },
-                "status": {
-                    "description": "A status that no listed project has matches nothing.",
-                    "items": {
-                        "$ref": "#/$defs/Status"
-                    },
-                    "maxItems": 20,
-                    "type": "array"
-                },
                 "text": {
                     "description": "Words that the title or the description contains.",
                     "maxLength": 200,
                     "minLength": 1,
                     "type": "string"
+                },
+                "where": {
+                    "description": "Each filter keeps the items whose field has one of the values (op =), or none of the values (op !=).",
+                    "items": {
+                        "anyOf": [
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "category"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/Category"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "id"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/IssueId"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "order"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "description": "The position of the issue in lists and boards. Lower comes first.",
+                                            "type": "number"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "parent"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/IssueId"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "priority"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/Priority"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "project"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/ProjectKey"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "revision"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it.",
+                                            "minimum": 1,
+                                            "type": "integer"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "status"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "$ref": "#/$defs/Status"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "title"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "maxLength": 200,
+                                            "minLength": 1,
+                                            "type": "string"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            },
+                            {
+                                "properties": {
+                                    "field": {
+                                        "const": "updatedAt"
+                                    },
+                                    "op": {
+                                        "enum": [
+                                            "=",
+                                            "!="
+                                        ]
+                                    },
+                                    "values": {
+                                        "items": {
+                                            "format": "date-time",
+                                            "type": "string"
+                                        },
+                                        "minItems": 1,
+                                        "type": "array"
+                                    }
+                                },
+                                "required": [
+                                    "field",
+                                    "op",
+                                    "values"
+                                ],
+                                "type": "object"
+                            }
+                        ]
+                    },
+                    "maxItems": 500,
+                    "type": "array"
                 }
             },
             "title": "IssueListInput",
@@ -2400,12 +2722,9 @@ pub fn issue_list<C>() -> acid_cat_core::Capability<C, IssueListInput, IssueList
             "title": "IssueSummaryPage",
             "type": "object"
         }))
-        .failure_schemas::<FailureBadCursorOrNotFoundOrUnknownCommit, &str>([
+        .failure_schemas::<FailureBadCursorOrUnknownCommit, &str>([
             ("BadCursor", serde_json::json!({
                 "$ref": "#/$defs/BadCursor"
-            })),
-            ("NotFound", serde_json::json!({
-                "$ref": "#/$defs/NotFound"
             })),
             ("UnknownCommit", serde_json::json!({
                 "$ref": "#/$defs/UnknownCommit"

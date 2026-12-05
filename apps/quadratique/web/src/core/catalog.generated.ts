@@ -2862,92 +2862,362 @@ function checkIssueListInput(value: unknown, path: Path, issues: Issues): boolea
       const value2 = value["assignee"];
       checkAssignee(value2, [...path, "assignee"], issues);
     }
-    if (Object.hasOwn(value, "category")) {
-      const value3 = value["category"];
-      if (!Array.isArray(value3)) report(issues, [...path, "category"], "must be an array");
-      if (Array.isArray(value3)) {
-        if (value3.length > 5) report(issues, [...path, "category"], "must have at most 5 items");
-        for (const [index4, item5] of value3.entries()) {
-          checkCategory(item5, [...path, "category", index4], issues);
-        }
-      }
-    }
     if (Object.hasOwn(value, "claim")) {
-      const value6 = value["claim"];
-      if (!(typeof value6 === "string")) report(issues, [...path, "claim"], "must be a string");
-      if (!equalsOneOf(value6, ["mine","any","none"])) report(issues, [...path, "claim"], "must be one of \"mine\", \"any\", \"none\"");
+      const value3 = value["claim"];
+      if (!(typeof value3 === "string")) report(issues, [...path, "claim"], "must be a string");
+      if (!equalsOneOf(value3, ["mine","any","none"])) report(issues, [...path, "claim"], "must be one of \"mine\", \"any\", \"none\"");
     }
     if (Object.hasOwn(value, "cursor")) {
-      const value7 = value["cursor"];
-      if (!(typeof value7 === "string")) report(issues, [...path, "cursor"], "must be a string");
-      if (typeof value7 === "string") {
-        if (Array.from(value7).length < 1) report(issues, [...path, "cursor"], "must have at least 1 characters");
-        if (Array.from(value7).length > 512) report(issues, [...path, "cursor"], "must have at most 512 characters");
+      const value4 = value["cursor"];
+      if (!(typeof value4 === "string")) report(issues, [...path, "cursor"], "must be a string");
+      if (typeof value4 === "string") {
+        if (Array.from(value4).length < 1) report(issues, [...path, "cursor"], "must have at least 1 characters");
+        if (Array.from(value4).length > 512) report(issues, [...path, "cursor"], "must have at most 512 characters");
       }
     }
     if (Object.hasOwn(value, "labels")) {
-      const value8 = value["labels"];
-      if (!Array.isArray(value8)) report(issues, [...path, "labels"], "must be an array");
-      if (Array.isArray(value8)) {
-        if (value8.length > 10) report(issues, [...path, "labels"], "must have at most 10 items");
-        for (const [index9, item10] of value8.entries()) {
-          checkLabel(item10, [...path, "labels", index9], issues);
+      const value5 = value["labels"];
+      if (!Array.isArray(value5)) report(issues, [...path, "labels"], "must be an array");
+      if (Array.isArray(value5)) {
+        if (value5.length > 10) report(issues, [...path, "labels"], "must have at most 10 items");
+        for (const [index6, item7] of value5.entries()) {
+          checkLabel(item7, [...path, "labels", index6], issues);
         }
       }
     }
     if (Object.hasOwn(value, "limit")) {
-      const value11 = value["limit"];
-      if (!Number.isInteger(value11)) report(issues, [...path, "limit"], "must be an integer");
-      if (typeof value11 === "number") {
-        if (value11 < 1) report(issues, [...path, "limit"], "must be at least 1");
-        if (value11 > 200) report(issues, [...path, "limit"], "must be at most 200");
+      const value8 = value["limit"];
+      if (!Number.isInteger(value8)) report(issues, [...path, "limit"], "must be an integer");
+      if (typeof value8 === "number") {
+        if (value8 < 1) report(issues, [...path, "limit"], "must be at least 1");
+        if (value8 > 200) report(issues, [...path, "limit"], "must be at most 200");
       }
     }
     if (Object.hasOwn(value, "milestone")) {
-      const value12 = value["milestone"];
-      if (!(typeof value12 === "string")) report(issues, [...path, "milestone"], "must be a string");
-      if (typeof value12 === "string") {
-        if (Array.from(value12).length < 1) report(issues, [...path, "milestone"], "must have at least 1 characters");
-        if (Array.from(value12).length > 64) report(issues, [...path, "milestone"], "must have at most 64 characters");
+      const value9 = value["milestone"];
+      if (!(typeof value9 === "string")) report(issues, [...path, "milestone"], "must be a string");
+      if (typeof value9 === "string") {
+        if (Array.from(value9).length < 1) report(issues, [...path, "milestone"], "must have at least 1 characters");
+        if (Array.from(value9).length > 64) report(issues, [...path, "milestone"], "must have at most 64 characters");
       }
     }
-    if (Object.hasOwn(value, "parent")) {
-      const value13 = value["parent"];
-      checkIssueId(value13, [...path, "parent"], issues);
-    }
-    if (Object.hasOwn(value, "project")) {
-      const value14 = value["project"];
-      checkProjectKey(value14, [...path, "project"], issues);
-    }
     if (Object.hasOwn(value, "ready")) {
-      const value15 = value["ready"];
-      if (!(typeof value15 === "boolean")) report(issues, [...path, "ready"], "must be a boolean");
+      const value10 = value["ready"];
+      if (!(typeof value10 === "boolean")) report(issues, [...path, "ready"], "must be a boolean");
     }
     if (Object.hasOwn(value, "source")) {
-      const value16 = value["source"];
-      checkSourceName(value16, [...path, "source"], issues);
+      const value11 = value["source"];
+      checkSourceName(value11, [...path, "source"], issues);
     }
-    if (Object.hasOwn(value, "status")) {
-      const value17 = value["status"];
-      if (!Array.isArray(value17)) report(issues, [...path, "status"], "must be an array");
-      if (Array.isArray(value17)) {
-        if (value17.length > 20) report(issues, [...path, "status"], "must have at most 20 items");
-        for (const [index18, item19] of value17.entries()) {
-          checkStatus(item19, [...path, "status", index18], issues);
+    if (Object.hasOwn(value, "text")) {
+      const value12 = value["text"];
+      if (!(typeof value12 === "string")) report(issues, [...path, "text"], "must be a string");
+      if (typeof value12 === "string") {
+        if (Array.from(value12).length < 1) report(issues, [...path, "text"], "must have at least 1 characters");
+        if (Array.from(value12).length > 200) report(issues, [...path, "text"], "must have at most 200 characters");
+      }
+    }
+    if (Object.hasOwn(value, "where")) {
+      const value13 = value["where"];
+      if (!Array.isArray(value13)) report(issues, [...path, "where"], "must be an array");
+      if (Array.isArray(value13)) {
+        if (value13.length > 500) report(issues, [...path, "where"], "must have at most 500 items");
+        for (const [index14, item15] of value13.entries()) {
+          let matched16 = 0;
+          {
+            const issues17: Issues = [];
+            if (!isJsonObject(item15)) report(issues17, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues17, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues17, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues17, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value18 = item15["field"];
+                if (!equalsOneOf(value18, ["category"])) report(issues17, [...path, "where", index14, "field"], "must be \"category\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value19 = item15["op"];
+                if (!equalsOneOf(value19, ["=","!="])) report(issues17, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value20 = item15["values"];
+                if (!Array.isArray(value20)) report(issues17, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value20)) {
+                  if (value20.length < 1) report(issues17, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index21, item22] of value20.entries()) {
+                    checkCategory(item22, [...path, "where", index14, "values", index21], issues17);
+                  }
+                }
+              }
+            }
+            if (issues17.length === 0) matched16 += 1;
+          }
+          {
+            const issues23: Issues = [];
+            if (!isJsonObject(item15)) report(issues23, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues23, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues23, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues23, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value24 = item15["field"];
+                if (!equalsOneOf(value24, ["id"])) report(issues23, [...path, "where", index14, "field"], "must be \"id\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value25 = item15["op"];
+                if (!equalsOneOf(value25, ["=","!="])) report(issues23, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value26 = item15["values"];
+                if (!Array.isArray(value26)) report(issues23, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value26)) {
+                  if (value26.length < 1) report(issues23, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index27, item28] of value26.entries()) {
+                    checkIssueId(item28, [...path, "where", index14, "values", index27], issues23);
+                  }
+                }
+              }
+            }
+            if (issues23.length === 0) matched16 += 1;
+          }
+          {
+            const issues29: Issues = [];
+            if (!isJsonObject(item15)) report(issues29, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues29, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues29, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues29, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value30 = item15["field"];
+                if (!equalsOneOf(value30, ["order"])) report(issues29, [...path, "where", index14, "field"], "must be \"order\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value31 = item15["op"];
+                if (!equalsOneOf(value31, ["=","!="])) report(issues29, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value32 = item15["values"];
+                if (!Array.isArray(value32)) report(issues29, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value32)) {
+                  if (value32.length < 1) report(issues29, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index33, item34] of value32.entries()) {
+                    if (!Number.isFinite(item34)) report(issues29, [...path, "where", index14, "values", index33], "must be a number");
+                  }
+                }
+              }
+            }
+            if (issues29.length === 0) matched16 += 1;
+          }
+          {
+            const issues35: Issues = [];
+            if (!isJsonObject(item15)) report(issues35, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues35, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues35, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues35, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value36 = item15["field"];
+                if (!equalsOneOf(value36, ["parent"])) report(issues35, [...path, "where", index14, "field"], "must be \"parent\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value37 = item15["op"];
+                if (!equalsOneOf(value37, ["=","!="])) report(issues35, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value38 = item15["values"];
+                if (!Array.isArray(value38)) report(issues35, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value38)) {
+                  if (value38.length < 1) report(issues35, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index39, item40] of value38.entries()) {
+                    checkIssueId(item40, [...path, "where", index14, "values", index39], issues35);
+                  }
+                }
+              }
+            }
+            if (issues35.length === 0) matched16 += 1;
+          }
+          {
+            const issues41: Issues = [];
+            if (!isJsonObject(item15)) report(issues41, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues41, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues41, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues41, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value42 = item15["field"];
+                if (!equalsOneOf(value42, ["priority"])) report(issues41, [...path, "where", index14, "field"], "must be \"priority\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value43 = item15["op"];
+                if (!equalsOneOf(value43, ["=","!="])) report(issues41, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value44 = item15["values"];
+                if (!Array.isArray(value44)) report(issues41, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value44)) {
+                  if (value44.length < 1) report(issues41, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index45, item46] of value44.entries()) {
+                    checkPriority(item46, [...path, "where", index14, "values", index45], issues41);
+                  }
+                }
+              }
+            }
+            if (issues41.length === 0) matched16 += 1;
+          }
+          {
+            const issues47: Issues = [];
+            if (!isJsonObject(item15)) report(issues47, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues47, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues47, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues47, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value48 = item15["field"];
+                if (!equalsOneOf(value48, ["project"])) report(issues47, [...path, "where", index14, "field"], "must be \"project\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value49 = item15["op"];
+                if (!equalsOneOf(value49, ["=","!="])) report(issues47, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value50 = item15["values"];
+                if (!Array.isArray(value50)) report(issues47, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value50)) {
+                  if (value50.length < 1) report(issues47, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index51, item52] of value50.entries()) {
+                    checkProjectKey(item52, [...path, "where", index14, "values", index51], issues47);
+                  }
+                }
+              }
+            }
+            if (issues47.length === 0) matched16 += 1;
+          }
+          {
+            const issues53: Issues = [];
+            if (!isJsonObject(item15)) report(issues53, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues53, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues53, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues53, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value54 = item15["field"];
+                if (!equalsOneOf(value54, ["revision"])) report(issues53, [...path, "where", index14, "field"], "must be \"revision\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value55 = item15["op"];
+                if (!equalsOneOf(value55, ["=","!="])) report(issues53, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value56 = item15["values"];
+                if (!Array.isArray(value56)) report(issues53, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value56)) {
+                  if (value56.length < 1) report(issues53, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index57, item58] of value56.entries()) {
+                    if (!Number.isInteger(item58)) report(issues53, [...path, "where", index14, "values", index57], "must be an integer");
+                    if (typeof item58 === "number") {
+                      if (item58 < 1) report(issues53, [...path, "where", index14, "values", index57], "must be at least 1");
+                    }
+                  }
+                }
+              }
+            }
+            if (issues53.length === 0) matched16 += 1;
+          }
+          {
+            const issues59: Issues = [];
+            if (!isJsonObject(item15)) report(issues59, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues59, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues59, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues59, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value60 = item15["field"];
+                if (!equalsOneOf(value60, ["status"])) report(issues59, [...path, "where", index14, "field"], "must be \"status\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value61 = item15["op"];
+                if (!equalsOneOf(value61, ["=","!="])) report(issues59, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value62 = item15["values"];
+                if (!Array.isArray(value62)) report(issues59, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value62)) {
+                  if (value62.length < 1) report(issues59, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index63, item64] of value62.entries()) {
+                    checkStatus(item64, [...path, "where", index14, "values", index63], issues59);
+                  }
+                }
+              }
+            }
+            if (issues59.length === 0) matched16 += 1;
+          }
+          {
+            const issues65: Issues = [];
+            if (!isJsonObject(item15)) report(issues65, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues65, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues65, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues65, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value66 = item15["field"];
+                if (!equalsOneOf(value66, ["title"])) report(issues65, [...path, "where", index14, "field"], "must be \"title\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value67 = item15["op"];
+                if (!equalsOneOf(value67, ["=","!="])) report(issues65, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value68 = item15["values"];
+                if (!Array.isArray(value68)) report(issues65, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value68)) {
+                  if (value68.length < 1) report(issues65, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index69, item70] of value68.entries()) {
+                    if (!(typeof item70 === "string")) report(issues65, [...path, "where", index14, "values", index69], "must be a string");
+                    if (typeof item70 === "string") {
+                      if (Array.from(item70).length < 1) report(issues65, [...path, "where", index14, "values", index69], "must have at least 1 characters");
+                      if (Array.from(item70).length > 200) report(issues65, [...path, "where", index14, "values", index69], "must have at most 200 characters");
+                    }
+                  }
+                }
+              }
+            }
+            if (issues65.length === 0) matched16 += 1;
+          }
+          {
+            const issues71: Issues = [];
+            if (!isJsonObject(item15)) report(issues71, [...path, "where", index14], "must be an object");
+            if (isJsonObject(item15)) {
+              if (!Object.hasOwn(item15, "field")) report(issues71, [...path, "where", index14], "must have the property \"field\"");
+              if (!Object.hasOwn(item15, "op")) report(issues71, [...path, "where", index14], "must have the property \"op\"");
+              if (!Object.hasOwn(item15, "values")) report(issues71, [...path, "where", index14], "must have the property \"values\"");
+              if (Object.hasOwn(item15, "field")) {
+                const value72 = item15["field"];
+                if (!equalsOneOf(value72, ["updatedAt"])) report(issues71, [...path, "where", index14, "field"], "must be \"updatedAt\"");
+              }
+              if (Object.hasOwn(item15, "op")) {
+                const value73 = item15["op"];
+                if (!equalsOneOf(value73, ["=","!="])) report(issues71, [...path, "where", index14, "op"], "must be one of \"=\", \"!=\"");
+              }
+              if (Object.hasOwn(item15, "values")) {
+                const value74 = item15["values"];
+                if (!Array.isArray(value74)) report(issues71, [...path, "where", index14, "values"], "must be an array");
+                if (Array.isArray(value74)) {
+                  if (value74.length < 1) report(issues71, [...path, "where", index14, "values"], "must have at least 1 items");
+                  for (const [index75, item76] of value74.entries()) {
+                    if (!(typeof item76 === "string")) report(issues71, [...path, "where", index14, "values", index75], "must be a string");
+                  }
+                }
+              }
+            }
+            if (issues71.length === 0) matched16 += 1;
+          }
+          if (matched16 === 0) report(issues, [...path, "where", index14], "must match at least one schema of anyOf");
         }
       }
     }
-    if (Object.hasOwn(value, "text")) {
-      const value20 = value["text"];
-      if (!(typeof value20 === "string")) report(issues, [...path, "text"], "must be a string");
-      if (typeof value20 === "string") {
-        if (Array.from(value20).length < 1) report(issues, [...path, "text"], "must have at least 1 characters");
-        if (Array.from(value20).length > 200) report(issues, [...path, "text"], "must have at most 200 characters");
-      }
-    }
-    for (const key21 of Object.keys(value)) {
-      if (!(["asOf","assignee","category","claim","cursor","labels","limit","milestone","parent","project","ready","source","status","text"].includes(key21))) {
-        report(issues, [...path, key21], "must not be present");
+    for (const key77 of Object.keys(value)) {
+      if (!(["asOf","assignee","claim","cursor","labels","limit","milestone","ready","source","text","where"].includes(key77))) {
+        report(issues, [...path, key77], "must not be present");
       }
     }
   }
@@ -4350,8 +4620,8 @@ export const FailureSelfLink2 = app.withJsonSchema(
 export type FailureSelfLink2 = typeof FailureSelfLink2.Type;
 
 export const IssueListInput = app.withJsonSchema(
-  checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "assignee": Schema.optionalKey(Assignee), "category": Schema.optionalKey(Schema.Array(Category).check(Schema.isMaxLength(5).annotate({ "expected": "a value with a length of at most 5" }))), "claim": Schema.optionalKey(Schema.Literals(["mine", "any", "none"]).annotate({ "description": "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed." })), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Only issues with every one of these labels." }).check(Schema.isMaxLength(10).annotate({ "expected": "a value with a length of at most 10" }))), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "milestone": Schema.optionalKey(Schema.String.annotate({ "description": "Only issues with this milestone." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "parent": Schema.optionalKey(IssueId), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Default: every project." })), "ready": Schema.optionalKey(Schema.Boolean), "source": Schema.optionalKey(Schema.suspend((): Schema.Codec<SourceName> => SourceName).annotate({ "description": "Only issues imported from this source." })), "status": Schema.optionalKey(Schema.Array(Status).annotate({ "description": "A status that no listed project has matches nothing." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" }))), "text": Schema.optionalKey(Schema.String.annotate({ "description": "Words that the title or the description contains." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))) }).annotate({ "title": "IssueListInput" }), checkIssueListInput),
-  { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"assignee":{"$ref":"#/$defs/Assignee"},"category":{"items":{"$ref":"#/$defs/Category"},"maxItems":5,"type":"array"},"claim":{"description":"`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed.","enum":["mine","any","none"],"type":"string"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"labels":{"description":"Only issues with every one of these labels.","items":{"$ref":"#/$defs/Label"},"maxItems":10,"type":"array"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"milestone":{"description":"Only issues with this milestone.","maxLength":64,"minLength":1,"type":"string"},"parent":{"$ref":"#/$defs/IssueId"},"project":{"$ref":"#/$defs/ProjectKey","description":"Default: every project."},"ready":{"type":"boolean"},"source":{"$ref":"#/$defs/SourceName","description":"Only issues imported from this source."},"status":{"description":"A status that no listed project has matches nothing.","items":{"$ref":"#/$defs/Status"},"maxItems":20,"type":"array"},"text":{"description":"Words that the title or the description contains.","maxLength":200,"minLength":1,"type":"string"}},"title":"IssueListInput","type":"object", $defs },
+  checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "assignee": Schema.optionalKey(Assignee), "claim": Schema.optionalKey(Schema.Literals(["mine", "any", "none"]).annotate({ "description": "`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed." })), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "labels": Schema.optionalKey(Schema.Array(Label).annotate({ "description": "Only issues with every one of these labels." }).check(Schema.isMaxLength(10).annotate({ "expected": "a value with a length of at most 10" }))), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "milestone": Schema.optionalKey(Schema.String.annotate({ "description": "Only issues with this milestone." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "ready": Schema.optionalKey(Schema.Boolean.annotate({ "description": "`ready` is computed for the caller, never stored, so it is not a field of `where`: the server reads the issues that match the other filters and keeps those whose `ready` has this value." })), "source": Schema.optionalKey(Schema.suspend((): Schema.Codec<SourceName> => SourceName).annotate({ "description": "Only issues imported from this source." })), "text": Schema.optionalKey(Schema.String.annotate({ "description": "Words that the title or the description contains." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))), "where": Schema.optionalKey(Schema.Array(Schema.Union([Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("category"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Category).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("id"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(IssueId).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("order"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Schema.Number.annotate({ "description": "The position of the issue in lists and boards. Lower comes first." }).check(Schema.isFinite().annotate({ "expected": "a finite number" }))).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("parent"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(IssueId).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("priority"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Priority).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("project"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(ProjectKey).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("revision"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Schema.Number.annotate({ "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" }))).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("status"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Status).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("title"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "field": Schema.Literal("updatedAt"), "op": Schema.Literals(["=", "!="]), "values": Schema.Array(Schema.String.annotate({ "format": "date-time" })).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))])])).annotate({ "description": "Each filter keeps the items whose field has one of the values (op =), or none of the values (op !=)." }).check(Schema.isMaxLength(500).annotate({ "expected": "a value with a length of at most 500" }))) }).annotate({ "title": "IssueListInput" }), checkIssueListInput),
+  { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"assignee":{"$ref":"#/$defs/Assignee"},"claim":{"description":"`mine`: held by the caller's session (an agent's `harness` and `session`), or by its name in its worktree. `any`: claimed by anyone. `none`: unclaimed.","enum":["mine","any","none"],"type":"string"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"labels":{"description":"Only issues with every one of these labels.","items":{"$ref":"#/$defs/Label"},"maxItems":10,"type":"array"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"milestone":{"description":"Only issues with this milestone.","maxLength":64,"minLength":1,"type":"string"},"ready":{"description":"`ready` is computed for the caller, never stored, so it is not a field of `where`: the server reads the issues that match the other filters and keeps those whose `ready` has this value.","type":"boolean"},"source":{"$ref":"#/$defs/SourceName","description":"Only issues imported from this source."},"text":{"description":"Words that the title or the description contains.","maxLength":200,"minLength":1,"type":"string"},"where":{"description":"Each filter keeps the items whose field has one of the values (op =), or none of the values (op !=).","items":{"anyOf":[{"properties":{"field":{"const":"category"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/Category"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"id"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/IssueId"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"order"},"op":{"enum":["=","!="]},"values":{"items":{"description":"The position of the issue in lists and boards. Lower comes first.","type":"number"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"parent"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/IssueId"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"priority"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/Priority"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"project"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/ProjectKey"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"revision"},"op":{"enum":["=","!="]},"values":{"items":{"description":"Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it.","minimum":1,"type":"integer"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"status"},"op":{"enum":["=","!="]},"values":{"items":{"$ref":"#/$defs/Status"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"title"},"op":{"enum":["=","!="]},"values":{"items":{"maxLength":200,"minLength":1,"type":"string"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"},{"properties":{"field":{"const":"updatedAt"},"op":{"enum":["=","!="]},"values":{"items":{"format":"date-time","type":"string"},"minItems":1,"type":"array"}},"required":["field","op","values"],"type":"object"}]},"maxItems":500,"type":"array"}},"title":"IssueListInput","type":"object", $defs },
 );
 export type IssueListInput = typeof IssueListInput.Type;
 
@@ -4761,12 +5031,12 @@ export const issueLink = {
 
 export const issueList = {
   id: "issue.list",
-  "description": "List issues that match every filter given, by order. With `asOf`, the board as it was then. Changes nothing.",
+  "description": "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing.",
   "readOnly": true,
   "audience": ["cli","mcp","socket","web","webmcp"],
   input: IssueListInput,
   output: IssueListOutput,
-  failures: [FailureBadCursor, FailureNotFound, FailureUnknownCommit],
+  failures: [FailureBadCursor, FailureUnknownCommit],
 } as const;
 
 export const issueReady = {

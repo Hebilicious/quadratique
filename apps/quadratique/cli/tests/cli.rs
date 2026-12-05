@@ -19,6 +19,8 @@ mod import;
 mod init;
 #[path = "cli/init_update.rs"]
 mod init_update;
+#[path = "cli/list.rs"]
+mod list;
 #[path = "cli/mcp.rs"]
 mod mcp;
 #[path = "cli/pair.rs"]

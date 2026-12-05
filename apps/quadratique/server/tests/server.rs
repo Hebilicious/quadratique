@@ -21,6 +21,8 @@ mod creation;
 mod ended_holder;
 #[path = "server/failures.rs"]
 mod failures;
+#[path = "server/filters.rs"]
+mod filters;
 #[path = "server/finish_several.rs"]
 mod finish_several;
 #[path = "server/git.rs"]

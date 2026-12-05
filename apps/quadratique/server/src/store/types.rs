@@ -241,14 +241,37 @@ pub struct HolderSession {
     pub session: String,
 }
 
+/// A field of an issue that is a column of its row in the store, so that the store's query filters on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueColumn {
+    Id,
+    Project,
+    Title,
+    Status,
+    Category,
+    Priority,
+    Parent,
+    Order,
+    Revision,
+    UpdatedAt,
+}
+
+/// Keeps the issues whose column has one of `values`, or, with `none_of`, none of them. An issue with
+/// no value in the column, such as no parent, has none of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnFilter {
+    pub column: IssueColumn,
+    pub none_of: bool,
+    pub values: Vec<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IssueFilter {
     pub project: Option<String>,
-    pub statuses: Vec<String>,
-    pub categories: Vec<String>,
+    /// Every one applies.
+    pub columns: Vec<ColumnFilter>,
     pub labels: Vec<String>,
     pub assignee: Option<String>,
-    pub parent: Option<String>,
     pub milestone: Option<String>,
     pub claim: Option<ClaimFilter>,
     pub source: Option<String>,
