@@ -3,9 +3,9 @@
   "resolvedDependencies": {
     "package://pkg.pkl-lang.org/github.com/Hebilicious/acidcat/acid-cat-catalog@0": {
       "type": "remote",
-      "uri": "projectpackage://pkg.pkl-lang.org/github.com/Hebilicious/acidcat/acid-cat-catalog@0.6.0",
+      "uri": "projectpackage://pkg.pkl-lang.org/github.com/Hebilicious/acidcat/acid-cat-catalog@0.7.0",
       "checksums": {
-        "sha256": "0bd9968e6b6e781cb4360b950d67e0f4e634a8e9378a787ecbb39adb41e60c40"
+        "sha256": "22a2d504df8cf3305f776efbc5f3799d47a5bd41635cf1825ffcdc78b153f789"
       }
     }
   }

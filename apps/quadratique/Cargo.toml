@@ -16,7 +16,7 @@ publish = true
 
 [workspace.dependencies]
 quadratique-server = { path = "server", version = "0.10.0" }
-acid-cat-core = "=0.16.0"
+acid-cat-core = "=0.17.0"
 base64 = "0.22"
 bytes = "1"
 doltlite = "=0.51.13"

@@ -1,5 +1,7 @@
 use crate::support::{actor, call, open};
-use quadratique_server::store::{AsOf, IssueCreated, IssueFilter, NewIssue, StoreError};
+use quadratique_server::store::{
+    AsOf, ColumnFilter, IssueColumn, IssueCreated, IssueFilter, NewIssue, StoreError,
+};
 use tokio::task::JoinSet;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -134,7 +136,11 @@ async fn listing_pages_give_every_matching_issue_once_in_order() {
     let mut cursor: Option<String> = None;
     loop {
         let filter = IssueFilter {
-            labels: vec!["odd".into()],
+            columns: vec![ColumnFilter {
+                column: IssueColumn::Labels,
+                none_of: false,
+                values: vec!["odd".into()],
+            }],
             ..IssueFilter::default()
         };
         let from = cursor.clone();

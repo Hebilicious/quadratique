@@ -62,13 +62,13 @@ describe("the address of a list or a board", () => {
     const filter = queryOf(
       new URLSearchParams({
         status: many(21, "s").join(","),
-        label: many(11, "l").join(","),
+        label: many(21, "l").join(","),
         text: "𝒜".repeat(201),
       }),
     ).filter;
     expect([filter.statuses, filter.labels, filter.text]).toEqual([
       many(20, "s"),
-      many(10, "l"),
+      many(20, "l"),
       "𝒜".repeat(200),
     ]);
   });

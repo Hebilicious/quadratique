@@ -194,9 +194,10 @@ local summaryProperties = new Dynamic {
 }
 
 /// The fields of an issue's summary that the store holds: `issue.list` filters on them with `where`, in its query.
+/// `ready`, `blockedBy` and `notReady` are computed from the board for each caller, so they are left out.
 local storedSummary = new Dynamic {
   type = "object"
-  properties = summaryProperties.toMap().remove("ready").toDynamic()
+  properties = summaryProperties.toMap().remove("ready").remove("blockedBy").remove("notReady").toDynamic()
 }
 
 local summaryRequired = new Listing<String> {
@@ -898,7 +899,7 @@ capabilities {
   }
 
   ["issue.list"] {
-    description = "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority` and `parent`, in the store's query. With `asOf`, the board as it was then. Changes nothing."
+    description = "List issues of every project that match every filter given, by order. `where` filters on the fields of an issue's summary that the store holds, such as `project`, `status`, `category`, `priority`, `parent` and `labels`, in the store's query. With `asOf`, the board as it was then. Changes nothing."
     audience = interactiveClients
     input {
       type = "object"
@@ -907,7 +908,6 @@ capabilities {
       properties {
         // At most 500 filters: with the other filters, the store's query stays within SQLite's expression depth of 1000.
         where = (module.where(storedSummary)) { maxItems = 500 }
-        labels = array(module.ref("Label"), 10, "Only issues with every one of these labels.")
         assignee = module.ref("Assignee")
         claim {
           type = "string"

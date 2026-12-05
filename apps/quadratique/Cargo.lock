@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "acid-cat-catalog"
-version = "0.5.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3a30e21f40f3c5353f12879c639c4dc34d08bc6f4116b68fa171728416ca498"
+checksum = "912b9c56fedc7f4feb296417906786d8dab4dc502a3aa244be8986d5a0fcbe9f"
 dependencies = [
  "regex",
  "serde_json",
@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "acid-cat-core"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dea2e4d6dbb7af885355c31728b213c21b2fca9785cb31d8adf4e9b64c1d582"
+checksum = "e0aee9cff57f34fc2d03251d852d2138fd4d2c70a7863f5d35973caadf116c5f"
 dependencies = [
  "acid-cat-catalog",
  "base64",
