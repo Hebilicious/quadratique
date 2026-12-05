@@ -44,7 +44,7 @@ const SCHEMA_RELEASES: &[(i64, &str)] = &[
     (2, "0.2.0"),
     (3, "0.4.0"),
     (4, "0.7.0"),
-    (5, "0.11.0"),
+    (5, "0.12.0"),
 ];
 
 /// The file at the binary's path: device, inode, size and modification time.
