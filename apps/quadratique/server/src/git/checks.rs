@@ -82,9 +82,9 @@ impl Verdict {
             .collect();
         if !failed.is_empty() {
             Verdict::Failed(failed)
-        } else if has_workflows && !checks.iter().any(|check| check.from_actions) {
-            Verdict::Waiting
-        } else if checks.iter().any(|check| check.state == State::Running) {
+        } else if (has_workflows && !checks.iter().any(|check| check.from_actions))
+            || checks.iter().any(|check| check.state == State::Running)
+        {
             Verdict::Waiting
         } else {
             Verdict::Passed(checks)
