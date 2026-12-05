@@ -28,6 +28,7 @@ import {
   shortCommit,
   when,
 } from "./present.ts";
+import { useStatusFill } from "./pointer.ts";
 
 const props = defineProps<{
   readonly detail: DetailActor;
@@ -38,6 +39,7 @@ const props = defineProps<{
 const { board, quadratique, router } = useWorkspace();
 const boardSnapshot = useSnapshot(board);
 const snapshot = useSnapshot(props.detail);
+const fill = useStatusFill();
 const issue = computed((): Issue | undefined => snapshot.value.context.issue);
 const issueId = computed((): string => snapshot.value.context.id);
 const state = computed(() =>
@@ -154,7 +156,12 @@ function follow(event: MouseEvent): void {
     <header class="issue-head">
       <p class="issue-kicker">
         <span class="issue-id">{{ issue.id }}</span>
-        <span class="status-icon" :data-category="issue.category" aria-hidden="true"></span>
+        <span
+          class="status-icon"
+          :data-category="issue.category"
+          :style="fill(issue)"
+          aria-hidden="true"
+        ></span>
         <span>{{ statusName(issue.status) }}</span>
       </p>
       <TextField

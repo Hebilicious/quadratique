@@ -2,7 +2,8 @@
 import { computed, ref } from "vue";
 
 import type { Issue, IssueSummary, RelationKind } from "../board/model.ts";
-import { paths } from "../route.ts";
+import { paths, projectOfIssue } from "../route.ts";
+import { useStatusFill } from "../views/pointer.ts";
 import { useWorkspace } from "../workspace.ts";
 import { failureText, RELATION_KINDS, relationKindLabel, relationLabel } from "../views/present.ts";
 import SelectField from "../views/select-field.vue";
@@ -16,6 +17,7 @@ const props = defineProps<{
   readonly statusName: (status: string) => string;
 }>();
 const { router } = useWorkspace();
+const fill = useStatusFill();
 
 const change = ref<LinkChange | undefined>(undefined);
 const edit = useEdit({
@@ -102,6 +104,7 @@ function follow(event: MouseEvent): void {
         <span
           class="status-icon"
           :data-category="relation.category"
+          :style="fill({ project: projectOfIssue(relation.issue), status: relation.status })"
           :title="statusName(relation.status)"
           aria-hidden="true"
         ></span>

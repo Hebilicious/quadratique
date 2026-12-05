@@ -1,5 +1,6 @@
 <script setup lang="ts" vapor>
 import type { Group } from "../board/view.ts";
+import { fillStyle } from "./pointer.ts";
 
 defineProps<{ readonly group: Group; readonly heading: "group-header" | "column-header" }>();
 </script>
@@ -10,6 +11,7 @@ defineProps<{ readonly group: Group; readonly heading: "group-header" | "column-
       v-if="group.tone.kind === 'category'"
       class="status-icon"
       :data-category="group.tone.category"
+      :style="fillStyle(group.tone.fill)"
       aria-hidden="true"
     ></span>
     <span
