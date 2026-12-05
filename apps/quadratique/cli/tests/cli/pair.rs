@@ -403,7 +403,8 @@ fn an_opener_that_fails_gives_opened_false_with_a_warning_and_the_server_runs() 
 }
 
 #[test]
-fn with_an_origin_the_web_app_answers_under_it_and_its_numeric_address_and_nothing_else() {
+fn with_an_origin_the_web_app_answers_under_it_its_numeric_address_and_localhost_and_nothing_else()
+{
     let home = Home::new();
     let elsewhere = outside();
     let app = built_app(elsewhere.path());
@@ -436,7 +437,15 @@ fn with_an_origin_the_web_app_answers_under_it_and_its_numeric_address_and_nothi
         "the page at its numeric address"
     );
     assert_eq!(page(port, PROXY_HOST, "/"), 200, "the page at the origin");
+    let localhost = format!("localhost:{port}");
+    let localhost_origin = format!("http://{localhost}");
+    assert_eq!(page(port, &localhost, "/"), 200, "the page at localhost");
     assert_eq!(page(port, "other.localhost", "/"), 403, "another name");
+    assert_eq!(
+        page(port, "localhost", "/"),
+        403,
+        "localhost without the port"
+    );
 
     let at_numeric = Names {
         host: &host,
@@ -446,9 +455,14 @@ fn with_an_origin_the_web_app_answers_under_it_and_its_numeric_address_and_nothi
         host: PROXY_HOST,
         origin: Some(ORIGIN),
     };
+    let at_localhost = Names {
+        host: &localhost,
+        origin: Some(&localhost_origin),
+    };
     let token = redeem(port, at_proxy, &link_of(&started)).expect("the link lets the browser in");
     assert_eq!(listed_with(port, at_numeric, &token), 200);
     assert_eq!(listed_with(port, at_proxy, &token), 200);
+    assert_eq!(listed_with(port, at_localhost, &token), 200);
     for refused in [
         Names {
             host: &host,
@@ -457,6 +471,14 @@ fn with_an_origin_the_web_app_answers_under_it_and_its_numeric_address_and_nothi
         Names {
             host: PROXY_HOST,
             origin: Some(&origin),
+        },
+        Names {
+            host: &localhost,
+            origin: Some(&origin),
+        },
+        Names {
+            host: &host,
+            origin: Some(&localhost_origin),
         },
         Names {
             host: "other.localhost",

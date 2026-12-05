@@ -298,16 +298,16 @@ async fn post_session_requires_the_exact_origin_and_host_and_a_small_body() {
     let code = code_of(&issued);
     let host = site.address().to_string();
     let localhost = format!("localhost:{}", site.address().port());
-    let localhost_origin = format!("http://{localhost}");
+    let numeric_origin = site.origin();
 
     let foreign = redeem(site.address(), &code, Some("http://evil.example")).await;
-    let named = request(
+    let crossed = request(
         site.address(),
         "POST",
         "/session",
         &[
             ("Host", localhost.as_str()),
-            ("Origin", localhost_origin.as_str()),
+            ("Origin", numeric_origin.as_str()),
         ],
         Some(json!({ "code": code })),
     )
@@ -347,7 +347,7 @@ async fn post_session_requires_the_exact_origin_and_host_and_a_small_body() {
         "{}",
         foreign.head
     );
-    assert_eq!(named.status, 403, "{}", named.body);
+    assert_eq!(crossed.status, 403, "{}", crossed.body);
     assert_eq!(without_origin.status, 403, "{}", without_origin.body);
     assert_eq!(large.status, 400, "{}", large.body);
     assert_eq!(read.status, 405, "{}", read.body);

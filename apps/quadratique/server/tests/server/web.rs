@@ -349,13 +349,18 @@ async fn a_page_of_another_origin_or_another_host_name_is_refused() {
         &[
             ("Host", localhost.as_str()),
             ("Origin", localhost_origin.as_str()),
+            (
+                "Authorization",
+                format!("Bearer {}", site.bearer()).as_str(),
+            ),
         ],
         Some(json!({})),
     )
     .await;
     assert_eq!(
-        named.status, 403,
-        "the server's own page under {localhost}, which may resolve to [::1]"
+        named.status, 200,
+        "the server's own page under {localhost}: {}",
+        named.body
     );
 }
 
@@ -556,8 +561,8 @@ fn every_target_the_server_serves_over_http_declares_the_http_surface() {
 /// One row of the route table: the method, the path, the headers beside `Host`, and the status under the own address.
 type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], u16);
 
-/// The route table of record 0004, §4, row by row: every route refuses a `Host` that is not the server's numeric
-/// address, `localhost` included, which may resolve to `[::1]`; under its own address each row answers as the table says.
+/// The route table of record 0004, §4, row by row: every route refuses a `Host` that is not the server's own, `localhost`
+/// with another port included; under its own address each row answers as the table says.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_route_answers_as_the_route_table_says_and_only_under_the_servers_own_address() {
     let site = start(built).await;
@@ -566,7 +571,7 @@ async fn every_route_answers_as_the_route_table_says_and_only_under_the_servers_
     let origin = site.origin();
     let bearer = format!("Bearer {}", site.bearer());
     let foreign_host = format!("rebound.example:{port}");
-    let localhost = format!("localhost:{port}");
+    let localhost = format!("localhost:{}", port.wrapping_add(1));
     let page = [
         ("Origin", origin.as_str()),
         ("Authorization", bearer.as_str()),

@@ -114,7 +114,7 @@ pub enum ServerError {
     #[error("the web app cannot be served: {0}")]
     WebApp(String),
     #[error(
-        "port {0} of 127.0.0.1 is in use by another program: give another port with --ui, or stop that program"
+        "port {0} of 127.0.0.1 or [::1] is in use by another program: give another port with --ui, or stop that program"
     )]
     PortInUse(u16),
 }

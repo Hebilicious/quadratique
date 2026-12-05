@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Mutex;
 
 use acid_cat_core::remote::Routes;
+use tokio::net::TcpSocket;
 
 use super::LISTEN_BACKLOG;
 use super::ProxyOrigin;
@@ -34,6 +35,7 @@ impl Listening {
 pub(super) struct WebListener {
     served: Mutex<Option<Served>>,
     listening: Option<Listening>,
+    _ipv6_loopback: Option<TcpSocket>,
 }
 
 /// What opening needs: the routes, and what stops their connections.
@@ -51,11 +53,12 @@ impl WebListener {
             return Ok(WebListener {
                 served: Mutex::new(None),
                 listening: None,
+                _ipv6_loopback: None,
             });
         };
-        let listener = address::listen(ui.address, LISTEN_BACKLOG)?;
+        let bound = address::listen(ui.address, LISTEN_BACKLOG)?;
         let served = serve::serve_on(
-            listener,
+            bound.listener,
             opening.routes,
             serve::TCP_CONNECTIONS,
             opening.request_limit,
@@ -69,6 +72,7 @@ impl WebListener {
                 address,
                 origin: ui.origin.clone(),
             }),
+            _ipv6_loopback: bound.ipv6_loopback,
         })
     }
 

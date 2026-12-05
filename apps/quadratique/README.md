@@ -424,11 +424,15 @@ It answers two kinds of request, and gives `403` to every other:
 
 - a request that names its own numeric address: `Host: 127.0.0.1:<port>`, and, when there is an
   `Origin`, `Origin: http://127.0.0.1:<port>`;
+- a request that names `localhost` with the same port: `Host: localhost:<port>`, and, when there is
+  an `Origin`, `Origin: http://localhost:<port>`;
 - with `--origin`, a request that names the origin: its host (and port) as `Host`, and the origin
   itself as `Origin`, as a reverse proxy passes them on from the browser.
 
-Any other name gets `403`, `localhost` included: under the numeric address, `localhost` may
-resolve to `[::1]`, where another account can listen on the same port. The origin may be any name
+Any other name gets `403`. `localhost` may resolve to `[::1]`, so the server also holds the same
+port of `[::1]`, bound but not listening, when the machine has IPv6 loopback: no other account can
+listen there, and the browser goes on to `127.0.0.1`. A port that another program holds on
+`[::1]` is `PortInUse`, as on `127.0.0.1`. The origin may be any name
 you choose; the server does not check that it is local. The name only decides where the web app
 answers. The token protects the data. Anyone who reaches the listener
 gets the app's pages and files, and only a request with the token gets data: `/web`, `/webmcp` and

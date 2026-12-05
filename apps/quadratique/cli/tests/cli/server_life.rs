@@ -382,6 +382,52 @@ fn a_port_that_another_program_listens_on_is_refused_and_no_server_is_left() {
     }
 }
 
+fn ipv6_loopback(port: u16) -> Option<std::io::Result<std::net::TcpListener>> {
+    let address = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+    match std::net::TcpListener::bind(address) {
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => None,
+        bound => Some(bound),
+    }
+}
+
+#[test]
+fn the_server_holds_its_port_of_ipv6_loopback_where_localhost_may_resolve() {
+    let home = Home::new();
+    let elsewhere = outside();
+    let Some(Ok(held)) = ipv6_loopback(0) else {
+        return;
+    };
+    let port = held.local_addr().expect("its address").port();
+
+    for flags in [&[][..], &["--foreground"]] {
+        let refused = home
+            .quadratique(elsewhere.path())
+            .args(["server", "start", "--ui", &port.to_string()])
+            .args(flags)
+            .run();
+        assert_eq!(
+            typed_failure(&refused)["_tag"],
+            json!("PortInUse"),
+            "{flags:?}: {refused:?}"
+        );
+        assert!(home.servers().is_empty(), "{flags:?}");
+    }
+    drop(held);
+
+    let started = home
+        .quadratique(elsewhere.path())
+        .args(["server", "start", "--ui", "0"])
+        .run()
+        .ok();
+    let port = started["ui"].as_u64().expect("a port") as u16;
+    let bound = ipv6_loopback(port).expect("IPv6 loopback");
+    assert_eq!(
+        bound.map_err(|error| error.kind()).err(),
+        Some(std::io::ErrorKind::AddrInUse),
+        "another program can take port {port} of [::1]"
+    );
+}
+
 #[test]
 fn a_home_inside_a_git_working_tree_is_refused_before_any_file_is_written_there() {
     let home = Home::new();

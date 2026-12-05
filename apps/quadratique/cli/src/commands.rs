@@ -249,14 +249,23 @@ fn settings_of(identity: &server::Identity) -> String {
     }
 }
 
-/// A port that another program listens on is refused before a server is spawned for it.
 fn port_is_free(ui: Option<u16>) -> Result<(), StartFailure> {
     let Some(port) = ui.filter(|port| *port != 0) else {
         return Ok(());
     };
-    match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Err(port_in_use(port)),
-        _ => Ok(()),
+    let in_use = [
+        std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+    ]
+    .into_iter()
+    .any(|address| {
+        std::net::TcpListener::bind((address, port))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::AddrInUse)
+    });
+    if in_use {
+        Err(port_in_use(port))
+    } else {
+        Ok(())
     }
 }
 
