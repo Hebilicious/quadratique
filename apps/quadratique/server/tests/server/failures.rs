@@ -109,3 +109,40 @@ async fn a_cursor_continues_only_the_listing_it_came_from() {
         .await;
     assert_eq!(refused, json!({ "_tag": "BadCursor" }));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_of_one_milestone_does_not_continue_another() {
+    let board = start().await;
+    board.project("DEM").await;
+    for (title, milestone) in [
+        ("A pipe", "Windows support"),
+        ("A socket", "Windows support"),
+        ("A signal", "Linux"),
+    ] {
+        board
+            .ok(
+                &board.human(),
+                "issue.create",
+                json!({ "acceptance": "It is done.", "title": title, "milestone": milestone }),
+            )
+            .await;
+    }
+    let first = board
+        .ok(
+            &board.human(),
+            "issue.list",
+            json!({ "milestone": "Windows support", "limit": 1 }),
+        )
+        .await;
+    let cursor = first["nextCursor"].clone();
+    assert!(cursor.is_string(), "{first}");
+
+    let refused = board
+        .failure(
+            &board.human(),
+            "issue.list",
+            json!({ "milestone": "Linux", "limit": 1, "cursor": cursor }),
+        )
+        .await;
+    assert_eq!(refused, json!({ "_tag": "BadCursor" }));
+}

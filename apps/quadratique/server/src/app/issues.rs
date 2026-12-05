@@ -160,6 +160,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         "assignee": input.assignee,
         "claim": input.claim,
         "ready": input.ready,
+        "milestone": input.milestone,
         "source": input.source,
         "text": input.text,
         "asOf": input.as_of,
