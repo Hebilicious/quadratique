@@ -71,11 +71,12 @@ files left in a data folder are ignored, and nothing reads them.
 ### The guard of the web app
 
 The TCP listener opens at the start of the server when, and only when, it has `--ui`. It accepts
-two pairs of `Host` and `Origin`, and gives `403` to every other request:
+three pairs of `Host` and `Origin`, and gives `403` to every other request:
 
 | Pair | `Host` | `Origin`, when the request has one |
 | --- | --- | --- |
 | The numeric address | `127.0.0.1:<port>` | `http://127.0.0.1:<port>` |
+| `localhost` | `localhost:<port>` | `http://localhost:<port>` |
 | The proxy origin (with `--origin`) | the origin's authority, such as `quadratique.localhost` | the origin, such as `http://quadratique.localhost` |
 
 A request names one `Host`, and its `Origin` must be the origin of that `Host`: a page of the proxy
@@ -88,12 +89,14 @@ party controls still gets no token without a pairing code. A rule that accepts o
 would refuse a real setup (a name on the tailnet, a name in `/etc/hosts`) and add nothing the token
 does not already give.
 
-`localhost` is still refused under the numeric address. That rule is not about names: `localhost`
-may resolve to `[::1]`, where another account can listen on the same port number while the
-server holds only `127.0.0.1`. A bookmark of `http://localhost:<port>` could then reach that
-account's page, which could read what the browser saved for that origin, the token included. An
-origin that the person names with `--origin` is different: the person chose where it points, and
-the proxy in front of it.
+`localhost` was refused at first: it may resolve to `[::1]`, where another account could listen on
+the same port number while the server held only `127.0.0.1`. A bookmark of
+`http://localhost:<port>` could then reach that account's page, which could read what the browser
+saved for that origin, the token included. The server now also binds the same port of `[::1]`,
+without listening, when the machine has IPv6 loopback, so no other account can listen there, and
+it accepts `localhost:<port>` (QUA-146). A port that another program holds on `[::1]` is
+`PortInUse`. An origin that the person names with `--origin` is different: the person chose where
+it points, and the proxy in front of it.
 
 `--origin` needs `--ui` (exit 3). The origin is `http` or `https`, a host, and a port when it is
 not the scheme's own; one with a path, a query, a fragment or a user name is refused (exit 3).
@@ -174,7 +177,7 @@ These were not decided by the owner. The implementer chose them, for the reasons
 | §2: "every start holds `start.lock`: an on-demand start, `quadratique serve`, and `serve --take-over`", and the columns "ensure (every command)" and "`serve --take-over`" of the state table | Every start is `server start`, background or foreground, and holds `start.lock`. A command that finds no server fails; `--foreground` refuses a running server. |
 | §3, "Start: on demand, by any command", and "Started with `serve`" | `server start` only. A foreground server is restarted the way it was started. |
 | §4, "Port policy", and the strict column of the threat analysis | Removed. The rest of the threat analysis stands for the fixed port. |
-| §4, "Routes on TCP": only the exact numeric `Host` | The numeric pair, and the proxy origin's pair with `--origin`. |
+| §4, "Routes on TCP": only the exact numeric `Host` | The numeric pair, the `localhost` pair (QUA-146), and the proxy origin's pair with `--origin`. |
 | §4, the pairing contract's `ui` and `ui --open`, strict's per-start bearer | `server start --ui` and `server pair`; one bearer per data folder only. |
 | §4, "When the listener opens" (QUA-58): at the start when `web-token` exists, else at the first pairing | At the start when, and only when, the server has `--ui`. |
 | §6, `serve --take-over` for a 0.2 upgrader, and the leftover unit | Removed under "No code for earlier releases". |
