@@ -47,6 +47,7 @@ fn check(name: &str, state: State) -> Check {
         name: name.into(),
         state,
         url: Some(format!("{WEB_ADDRESS}/actions/runs/{name}")),
+        from_actions: true,
     }
 }
 
@@ -171,6 +172,17 @@ impl Board {
         )
     }
 
+    /// Lands `issue` with a commit that adds a GitHub Actions workflow.
+    fn land_with_a_workflow(&self, issue: &str) -> String {
+        std::fs::create_dir_all(self.repository.root.join(".github/workflows"))
+            .expect("the workflows folder");
+        self.repository.commit(
+            &self.repository.root,
+            ".github/workflows/ci.yml",
+            &format!("Run the tests on each push\n\nRefs: {issue}"),
+        )
+    }
+
     async fn look(&self) {
         within("a look", self.watcher.look()).await;
     }
@@ -257,7 +269,7 @@ async fn a_failed_check_leaves_the_issue_merged_with_a_note_and_a_newer_green_co
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_landing_commit_with_no_checks_moves_the_issue_to_done() {
+async fn a_landing_commit_with_no_workflows_and_no_checks_moves_the_issue_to_done() {
     let board = Board::open(CODE, Some("done")).await;
     let issue = board.issue_in_review().await;
     let landing = board.land(&issue);
@@ -269,6 +281,32 @@ async fn a_landing_commit_with_no_checks_moves_the_issue_to_done() {
     assert_eq!(record.status, "done");
     let evidence = record.evidence.expect("the move adds evidence");
     assert!(evidence.contains(&landing), "{evidence}");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landing_commit_with_workflows_waits_for_a_run_of_github_actions() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.land_with_a_workflow(&issue);
+    board.github.set(&landing, vec![]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+
+    let other_app = Check {
+        from_actions: false,
+        ..check("Workers Builds", State::Passed)
+    };
+    board.github.set(&landing, vec![other_app.clone()]);
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+
+    board
+        .github
+        .set(&landing, vec![other_app, check("ci", State::Passed)]);
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "done");
     board.stop().await;
 }
 

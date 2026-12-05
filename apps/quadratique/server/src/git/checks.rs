@@ -39,6 +39,8 @@ pub struct Check {
     pub state: State,
     /// The page of the run, when GitHub gives one.
     pub url: Option<String>,
+    /// A check run of GitHub Actions.
+    pub from_actions: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,16 +53,25 @@ pub enum State {
 /// The verdict on the checks of one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Every check passed, or the commit has none.
+    /// Every check passed, or the commit has none and no workflow that would make one.
     Passed(Vec<Check>),
     /// At least one check failed: those.
     Failed(Vec<Check>),
-    /// A check still runs, or GitHub does not know the commit yet: look again later.
+    /// A check still runs, GitHub does not know the commit yet, or the commit has workflows and
+    /// GitHub Actions has made no check run for it yet: look again later.
     Waiting,
 }
 
 impl Verdict {
-    pub fn of(found: Found) -> Verdict {
+    /// The verdict on `found`, the checks of a commit; `has_workflows` when the commit has files
+    /// in `.github/workflows`.
+    ///
+    /// GitHub has no answer that says a commit will get no checks: GitHub Actions makes its check
+    /// runs some seconds after the push, all the workflows of the push at once. So a commit with
+    /// workflows waits until a run of GitHub Actions is there, and only a commit without
+    /// workflows passes with no checks at all. A commit whose workflows never run for it (path
+    /// filters, `[skip ci]`) waits until a person moves its issue.
+    pub fn of(found: Found, has_workflows: bool) -> Verdict {
         let Found::Checks(checks) = found else {
             return Verdict::Waiting;
         };
@@ -71,6 +82,8 @@ impl Verdict {
             .collect();
         if !failed.is_empty() {
             Verdict::Failed(failed)
+        } else if has_workflows && !checks.iter().any(|check| check.from_actions) {
+            Verdict::Waiting
         } else if checks.iter().any(|check| check.state == State::Running) {
             Verdict::Waiting
         } else {
@@ -135,6 +148,12 @@ struct CheckRun {
     status: String,
     conclusion: Option<String>,
     html_url: Option<String>,
+    app: Option<App>,
+}
+
+#[derive(Deserialize)]
+struct App {
+    slug: String,
 }
 
 impl From<CheckRun> for Check {
@@ -148,6 +167,7 @@ impl From<CheckRun> for Check {
             name: run.name,
             state,
             url: run.html_url,
+            from_actions: run.app.is_some_and(|app| app.slug == "github-actions"),
         }
     }
 }
@@ -175,6 +195,7 @@ impl From<CommitStatus> for Check {
             name: status.context,
             state,
             url: status.target_url.filter(|url| !url.is_empty()),
+            from_actions: false,
         }
     }
 }
@@ -232,21 +253,48 @@ mod tests {
             name: name.into(),
             state,
             url: None,
+            from_actions: true,
         }
     }
 
     #[test]
-    fn a_commit_without_checks_passes() {
-        assert_eq!(Verdict::of(Found::Checks(vec![])), Verdict::Passed(vec![]));
+    fn a_commit_without_checks_passes_only_when_it_has_no_workflows() {
+        assert_eq!(
+            Verdict::of(Found::Checks(vec![]), false),
+            Verdict::Passed(vec![])
+        );
+        assert_eq!(Verdict::of(Found::Checks(vec![]), true), Verdict::Waiting);
+    }
+
+    #[test]
+    fn a_commit_with_workflows_waits_for_a_run_of_github_actions() {
+        let other_app = Check {
+            from_actions: false,
+            ..check("Workers Builds", State::Passed)
+        };
+        assert_eq!(
+            Verdict::of(Found::Checks(vec![other_app.clone()]), true),
+            Verdict::Waiting
+        );
+        let both = vec![other_app, check("ci", State::Passed)];
+        assert_eq!(
+            Verdict::of(Found::Checks(both.clone()), true),
+            Verdict::Passed(both)
+        );
     }
 
     #[test]
     fn one_failed_check_fails_even_while_others_run() {
-        let failed = check("test", State::Failed);
-        let verdict = Verdict::of(Found::Checks(vec![
-            check("lint", State::Running),
-            failed.clone(),
-        ]));
+        let failed = Check {
+            from_actions: false,
+            ..check("deploy", State::Failed)
+        };
+        let verdict = Verdict::of(Found::Checks(vec![failed.clone()]), true);
+        assert_eq!(verdict, Verdict::Failed(vec![failed.clone()]));
+        let verdict = Verdict::of(
+            Found::Checks(vec![check("lint", State::Running), failed.clone()]),
+            true,
+        );
         assert_eq!(verdict, Verdict::Failed(vec![failed]));
     }
 
@@ -256,26 +304,29 @@ mod tests {
             check("lint", State::Passed),
             check("test", State::Running),
         ]);
-        assert_eq!(Verdict::of(running), Verdict::Waiting);
-        assert_eq!(Verdict::of(Found::Unknown), Verdict::Waiting);
+        assert_eq!(Verdict::of(running, true), Verdict::Waiting);
+        assert_eq!(Verdict::of(Found::Unknown, false), Verdict::Waiting);
     }
 
     #[test]
-    fn check_runs_and_statuses_read_their_states() {
-        let run = |status: &str, conclusion: Option<&str>| {
+    fn check_runs_and_statuses_read_their_states_and_their_app() {
+        let run = |status: &str, conclusion: Option<&str>, app: &str| {
             Check::from(CheckRun {
                 name: "ci".into(),
                 status: status.into(),
                 conclusion: conclusion.map(str::to_owned),
                 html_url: None,
+                app: Some(App { slug: app.into() }),
             })
-            .state
         };
-        assert_eq!(run("completed", Some("success")), State::Passed);
-        assert_eq!(run("completed", Some("skipped")), State::Passed);
-        assert_eq!(run("completed", Some("failure")), State::Failed);
-        assert_eq!(run("completed", Some("cancelled")), State::Failed);
-        assert_eq!(run("in_progress", None), State::Running);
+        let state = |status, conclusion| run(status, conclusion, "github-actions").state;
+        assert_eq!(state("completed", Some("success")), State::Passed);
+        assert_eq!(state("completed", Some("skipped")), State::Passed);
+        assert_eq!(state("completed", Some("failure")), State::Failed);
+        assert_eq!(state("completed", Some("cancelled")), State::Failed);
+        assert_eq!(state("in_progress", None), State::Running);
+        assert!(run("queued", None, "github-actions").from_actions);
+        assert!(!run("queued", None, "cloudflare-workers-and-pages").from_actions);
         let status = |state: &str| {
             Check::from(CommitStatus {
                 context: "deploy".into(),
@@ -287,5 +338,6 @@ mod tests {
         assert_eq!(status("pending").state, State::Running);
         assert_eq!(status("error").state, State::Failed);
         assert_eq!(status("error").url, None);
+        assert!(!status("success").from_actions);
     }
 }
