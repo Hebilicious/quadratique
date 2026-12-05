@@ -370,10 +370,8 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
                 }
             }
         }
-        if let Ok(confirmed) = &outcome
-            && memory.checks_due(&project.key)
-        {
-            match check(store, project, &confirmed.tips, memory).await {
+        if outcome.is_ok() && memory.checks_due(&project.key) {
+            match check(store, project, memory).await {
                 Ok(()) => {
                     memory.unchecked.remove(&project.key);
                 }
@@ -406,12 +404,7 @@ impl Memory {
     }
 }
 
-async fn check(
-    store: &Store,
-    project: &Watched,
-    tips: &LandingTips,
-    memory: &Memory,
-) -> Result<(), String> {
+async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), String> {
     let refused = |refused| format!("{refused:?}");
     let waiting = checks::waiting(store, &project.key)
         .await
@@ -419,47 +412,61 @@ async fn check(
     if waiting.is_empty() {
         return Ok(());
     }
-    let Some(upstream) = &tips.upstream else {
-        return Err(format!(
-            "its default branch {} tracks no remote branch, so no landing is known to be on GitHub",
-            project.default_branch
-        ));
-    };
     let repository = Repository::at(&project.repository, memory.git_limit);
     let Some(web_address) = remote::web_address(&repository, &project.default_branch).await else {
         return Err("its repository has no remote on github.com".into());
     };
+    let remote = remote::remote_of(&repository, &project.default_branch).await;
+    let on_github = format!("refs/remotes/{remote}/{}", project.default_branch);
+    let Some(github_tip) = repository
+        .commit_of(&on_github)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Err(format!("it has no {on_github}: fetch it"));
+    };
+    let mut landing_commits: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut verdicts: BTreeMap<String, Verdict> = BTreeMap::new();
     let mut first_problem = None;
     for issue in waiting {
         let mut passed = Vec::new();
+        let mut judged = BTreeSet::new();
         let mut settled = true;
         for landed in &issue.landed {
-            let verdict = match verdicts.get(landed) {
-                Some(verdict) => verdict.clone(),
-                None => {
-                    let verdict = match verdict_on(
-                        &repository,
-                        &web_address,
-                        project,
-                        landed,
-                        upstream,
-                        memory,
-                    )
-                    .await
-                    {
-                        Ok(verdict) => verdict,
-                        Err(problem) => {
-                            first_problem.get_or_insert(problem);
-                            settled = false;
-                            continue;
-                        }
-                    };
-                    verdicts.insert(landed.clone(), verdict.clone());
-                    verdict
-                }
+            let commit = match landing_commits.get(landed) {
+                Some(commit) => commit.clone(),
+                None => match landing_commit(&repository, landed, &github_tip).await {
+                    Ok(commit) => {
+                        landing_commits.insert(landed.clone(), commit.clone());
+                        commit
+                    }
+                    Err(problem) => {
+                        first_problem.get_or_insert(problem);
+                        settled = false;
+                        continue;
+                    }
+                },
             };
-            match verdict {
+            let Some(commit) = commit else {
+                settled = false;
+                continue;
+            };
+            if !judged.insert(commit.clone()) {
+                continue;
+            }
+            if !verdicts.contains_key(&commit) {
+                match verdict_on(&repository, &web_address, project, &commit, memory).await {
+                    Ok(verdict) => {
+                        verdicts.insert(commit.clone(), verdict);
+                    }
+                    Err(problem) => {
+                        first_problem.get_or_insert(problem);
+                        settled = false;
+                        continue;
+                    }
+                }
+            }
+            match verdicts[&commit].clone() {
                 Verdict::Passed {
                     commit,
                     checks: runs,
@@ -485,37 +492,43 @@ async fn check(
     first_problem.map_or(Ok(()), Err)
 }
 
-/// The verdict on the checks of the default branch commit that landed `landed`. It waits while
-/// the remote default branch lacks that commit: until then, GitHub's checks of it can only come
-/// from another branch.
+/// The commit of GitHub's default branch that brought `landed` in; `None` while that branch
+/// lacks it, since GitHub's checks of the commit can then only come from another branch.
+async fn landing_commit(
+    repository: &Repository,
+    landed: &str,
+    github_tip: &str,
+) -> Result<Option<String>, String> {
+    let git = |error: GitError| error.to_string();
+    if !repository.reaches(landed, github_tip).await.map_err(git)? {
+        return Ok(None);
+    }
+    repository
+        .first_parent_landing(landed, github_tip)
+        .await
+        .map(Some)
+        .map_err(git)
+}
+
 async fn verdict_on(
     repository: &Repository,
     web_address: &str,
     project: &Watched,
-    landed: &str,
-    upstream: &str,
+    commit: &str,
     memory: &Memory,
 ) -> Result<Verdict, String> {
-    let git = |error: GitError| error.to_string();
-    if !repository.reaches(landed, upstream).await.map_err(git)? {
-        return Ok(Verdict::Waiting);
-    }
-    let commit = repository
-        .first_parent_landing(landed, upstream)
-        .await
-        .map_err(git)?;
     let found = memory
         .checking
         .checks
         .of(
             web_address,
-            &commit,
+            commit,
             &project.default_branch,
             memory.git_limit,
         )
         .await?;
-    let has_workflows = repository.has_workflow_files(&commit).await.unwrap_or(true);
-    Ok(Verdict::of(commit, found, has_workflows))
+    let has_workflows = repository.has_workflow_files(commit).await.unwrap_or(true);
+    Ok(Verdict::of(commit.to_owned(), found, has_workflows))
 }
 
 async fn watch(
