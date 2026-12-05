@@ -430,7 +430,8 @@ async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), 
                     .checks
                     .of(&web_address, commit, memory.git_limit)
                     .await?;
-                verdicts.insert(commit.clone(), Verdict::of(found));
+                let has_workflows = has_workflows(&repository, commit).await;
+                verdicts.insert(commit.clone(), Verdict::of(found, has_workflows));
             }
             match &verdicts[commit] {
                 Verdict::Passed(runs) => passed.push((commit.clone(), runs.clone())),
@@ -495,6 +496,15 @@ async fn watch(
     }
     memory.looked.insert(project.key.clone(), looked);
     Ok(confirmed)
+}
+
+/// Whether `commit` has files in `.github/workflows`, read from the local repository. When git
+/// cannot tell, it counts as having them: the issue then waits for a run of GitHub Actions.
+async fn has_workflows(repository: &Repository, commit: &str) -> bool {
+    match repository.workflow_files(commit).await {
+        Ok(files) => files,
+        Err(_) => true,
+    }
 }
 
 async fn confirm(

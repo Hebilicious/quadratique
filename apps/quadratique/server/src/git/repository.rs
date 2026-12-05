@@ -296,6 +296,14 @@ impl Repository {
 
     /// The first line git prints for `args`, or `None` when git fails or prints nothing. What
     /// git said on failure is dropped, so it reaches no error message and no log.
+    /// Whether `commit` has files in `.github/workflows`.
+    pub async fn workflow_files(&self, commit: &str) -> Result<bool, GitError> {
+        let listed = self
+            .text(&["ls-tree", "--name-only", commit, "--", ".github/workflows/"])
+            .await?;
+        Ok(!listed.trim().is_empty())
+    }
+
     pub(super) async fn line(&self, args: &[&str]) -> Option<String> {
         let output = self.run(args).await.ok()?;
         if !output.status.success() {
