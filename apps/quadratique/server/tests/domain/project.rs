@@ -51,6 +51,7 @@ fn renaming_reordering_and_changing_moves_are_allowed() {
     proposed.workflow.statuses.reverse();
     proposed.workflow.statuses[0].name = "Abandoned".into();
     proposed.workflow.moves.review = "in-progress".into();
+    proposed.workflow.moves.checks = None;
     let issues = [
         claimed(board.issue("in-progress"), claim_of(&agent())),
         board.issue("todo"),

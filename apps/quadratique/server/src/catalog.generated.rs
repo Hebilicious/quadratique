@@ -283,6 +283,8 @@ pub enum Move {
     Merge,
     #[serde(rename = "release")]
     Release,
+    #[serde(rename = "checks")]
+    Checks,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -476,6 +478,8 @@ pub struct Workflow {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkflowMoves {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Status>,
     pub claim: Status,
     pub merge: Status,
     pub release: Status,
@@ -1502,6 +1506,8 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
     Category,
     #[serde(rename = "merge")]
     Merge,
+    #[serde(rename = "order")]
+    Order,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3353,11 +3359,12 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                         "$ref": "#/$defs/Move"
                     },
                     "problem": {
-                        "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status.",
+                        "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status.",
                         "enum": [
                             "missing",
                             "category",
-                            "merge"
+                            "merge",
+                            "order"
                         ],
                         "type": "string"
                     },
@@ -4994,7 +5001,8 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "claim",
                 "review",
                 "merge",
-                "release"
+                "release",
+                "checks"
             ],
             "type": "string"
         }))
@@ -5397,6 +5405,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "additionalProperties": false,
             "default": {
                 "moves": {
+                    "checks": "done",
                     "claim": "in-progress",
                     "merge": "merged",
                     "release": "todo",
@@ -5440,11 +5449,15 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     }
                 ]
             },
-            "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, and the `merge` status is neither the `claim` nor the `review` status (`InvalidMove` otherwise). `project.create` gives the default.",
+            "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.",
             "properties": {
                 "moves": {
                     "additionalProperties": false,
                     "properties": {
+                        "checks": {
+                            "$ref": "#/$defs/Status",
+                            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed, or that commit has none. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
+                        },
                         "claim": {
                             "$ref": "#/$defs/Status",
                             "description": "A status of the category started. Used by `issue.claim`."

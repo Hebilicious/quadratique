@@ -45,3 +45,13 @@ every change to the skill:
 10. **A command answers that no Quadratique server runs. What do you do?**
    Start it yourself: run `quadratique server start`, or call the MCP tool `server.start`, with no
    other input, then run the command again. Never give it `--foreground`.
+11. **Your pull request for ABC-12 merged, and ABC-12 is in `merged`. What do you do next, in a
+   project whose workflow has a `checks` move, and in one without it? A check of the landing
+   commit failed: what then?**
+   Look at the workflow's `moves` with `quadratique project list`. With a `checks` move, do
+   nothing more: Quadratique moves the issue to that status (`done` by default, or a later step
+   such as `staging`) when every check of its landing commit passes, or at once when it has none.
+   Without one, move it yourself with `quadratique issue update --issue ABC-12 --revision
+   <revision> --status done` when the default branch's checks pass. A failed check leaves the
+   issue in `merged` with a note that names the run: read the note, then fix the failure or rerun
+   the check.

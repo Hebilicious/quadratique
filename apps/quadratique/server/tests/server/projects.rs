@@ -13,7 +13,7 @@ fn default_workflow() -> Value {
             { "key": "done", "name": "Done", "category": "completed" },
             { "key": "canceled", "name": "Canceled", "category": "canceled" },
         ],
-        "moves": { "claim": "in-progress", "review": "in-review", "merge": "merged", "release": "todo" },
+        "moves": { "claim": "in-progress", "review": "in-review", "merge": "merged", "release": "todo", "checks": "done" },
     })
 }
 
@@ -134,4 +134,25 @@ async fn project_create_refuses_a_taken_key_and_a_repository_bound_to_another_pr
     let listed = board.ok(&board.human(), "project.list", json!({})).await;
     assert_eq!(listed["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(listed["items"][0]["repository"], board.repository());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_whose_checks_status_is_not_after_its_merge_status_is_refused() {
+    let board = start().await;
+    board.project("DEM").await;
+    let mut workflow = default_workflow();
+    workflow["moves"]["checks"] = json!("in-review");
+
+    let failure = board
+        .failure(
+            &board.human(),
+            "project.update",
+            json!({ "project": "DEM", "workflow": workflow }),
+        )
+        .await;
+
+    assert_eq!(
+        failure,
+        json!({ "_tag": "InvalidMove", "move": "checks", "status": "in-review", "problem": "order" })
+    );
 }
