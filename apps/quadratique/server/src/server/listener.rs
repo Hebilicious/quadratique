@@ -35,7 +35,7 @@ impl Listening {
 pub(super) struct WebListener {
     served: Mutex<Option<Served>>,
     listening: Option<Listening>,
-    _localhost: Option<TcpSocket>,
+    _ipv6_loopback: Option<TcpSocket>,
 }
 
 /// What opening needs: the routes, and what stops their connections.
@@ -53,7 +53,7 @@ impl WebListener {
             return Ok(WebListener {
                 served: Mutex::new(None),
                 listening: None,
-                _localhost: None,
+                _ipv6_loopback: None,
             });
         };
         let bound = address::listen(ui.address, LISTEN_BACKLOG)?;
@@ -72,7 +72,7 @@ impl WebListener {
                 address,
                 origin: ui.origin.clone(),
             }),
-            _localhost: bound.localhost,
+            _ipv6_loopback: bound.ipv6_loopback,
         })
     }
 

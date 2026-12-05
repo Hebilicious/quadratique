@@ -95,8 +95,6 @@ struct AppFile {
     media_type: &'static str,
 }
 
-/// Where the web app answers: its own numeric address and `localhost` once it listens, and the proxy origin when the server was started
-/// with one. Both are set once, when the listener opens at the start of the server.
 #[derive(Clone, Default)]
 pub struct Origin(Arc<OnceLock<(SocketAddr, Option<ProxyOrigin>)>>);
 
@@ -109,9 +107,6 @@ impl Origin {
         self.0.get().map(|(address, _)| *address)
     }
 
-    /// The origin of a page served under `host`, when `host` is one this server answers to: the numeric address,
-    /// `localhost` with its port (the server holds that port of `[::1]` too, so no other account listens where
-    /// `localhost` may resolve), and the proxy origin; nothing before the web app listens.
     fn page_origin(&self, host: &str) -> Option<String> {
         let (address, proxy) = self.0.get()?;
         let localhost = format!("localhost:{}", address.port());

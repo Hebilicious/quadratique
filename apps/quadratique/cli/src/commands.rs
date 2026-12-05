@@ -249,7 +249,6 @@ fn settings_of(identity: &server::Identity) -> String {
     }
 }
 
-/// A port that another program holds on `127.0.0.1` or `[::1]` is refused before a server is spawned for it.
 fn port_is_free(ui: Option<u16>) -> Result<(), StartFailure> {
     let Some(port) = ui.filter(|port| *port != 0) else {
         return Ok(());

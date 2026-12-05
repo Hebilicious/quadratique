@@ -382,8 +382,6 @@ fn a_port_that_another_program_listens_on_is_refused_and_no_server_is_left() {
     }
 }
 
-/// A socket that holds `port` of `[::1]` as a program listening there would, or `None` when the machine has no IPv6
-/// loopback.
 fn ipv6_loopback(port: u16) -> Option<std::io::Result<std::net::TcpListener>> {
     let address = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
     match std::net::TcpListener::bind(address) {

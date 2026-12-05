@@ -34,28 +34,24 @@ impl Ui {
     }
 }
 
-/// How many ports the system may choose before one is free on both loopback addresses.
-const CHOICES: usize = 16;
+const PORT_CHOICES: usize = 16;
 
-/// The web app's listener, and the same port of `[::1]`, bound but not listening, when the machine has IPv6 loopback.
-/// `localhost` may resolve to `[::1]`: while the server holds that port, no other account can listen there, and a
-/// browser that finds it closed goes on to `127.0.0.1`.
+/// `localhost` may resolve to `[::1]`: a port bound there takes no other listener, and a browser that finds it closed goes
+/// on to `127.0.0.1`.
 pub(super) struct Bound {
     pub listener: TcpListener,
-    pub localhost: Option<TcpSocket>,
+    pub ipv6_loopback: Option<TcpSocket>,
 }
 
-/// Binds and listens on `address`, and holds its port on `[::1]`. A port that another program holds on either is
-/// [`std::io::ErrorKind::AddrInUse`]; with port 0, the system chooses another.
 pub(super) fn listen(address: SocketAddr, backlog: u32) -> std::io::Result<Bound> {
-    for _ in 0..CHOICES {
+    for _ in 0..PORT_CHOICES {
         let listener = listen_on(address, backlog)?;
         match hold_ipv6_loopback(listener.local_addr()?.port()) {
             Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && address.port() == 0 => {}
-            localhost => {
+            ipv6_loopback => {
                 return Ok(Bound {
                     listener,
-                    localhost: localhost?,
+                    ipv6_loopback: ipv6_loopback?,
                 });
             }
         }
@@ -73,8 +69,6 @@ fn listen_on(address: SocketAddr, backlog: u32) -> std::io::Result<TcpListener> 
     socket.listen(backlog)
 }
 
-/// Binds `[::1]:<port>` with no option that lets another socket share it. Nothing, on a machine without IPv6 loopback:
-/// no account can listen there either.
 fn hold_ipv6_loopback(port: u16) -> std::io::Result<Option<TcpSocket>> {
     let Ok(socket) = TcpSocket::new_v6() else {
         return Ok(None);
