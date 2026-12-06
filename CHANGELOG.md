@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/Hebilicious/quadratique/compare/v0.11.1...v0.12.0) (2026-12-06)
+
+
+### Features
+
+* the checks move puts a merged issue in done when its landing commit's checks pass ([#110](https://github.com/Hebilicious/quadratique/issues/110)) ([3e75947](https://github.com/Hebilicious/quadratique/commit/3e75947056e95091b21f21dca7c986848bb30888))
+
 ## [0.11.1](https://github.com/Hebilicious/quadratique/compare/v0.11.0...v0.11.1) (2026-12-05)
 
 
