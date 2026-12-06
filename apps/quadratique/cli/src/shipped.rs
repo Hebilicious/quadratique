@@ -29,6 +29,7 @@ pub const SKILL_MD: &[&str] = &[
     "962a0c9eb1cf081f828dd08c9036607aedd6b20aff3d8eec880232b9285f9242",
     "c055e9ce2511a3a65d98e42ea9a8e596ca40158db2fced24d30d0eb202283910",
     "98dae9ad00c8494e24f2dc51b26dcaceabe9b2e27efc0f111fde7cd345e88321",
+    "9f3cf9bc98a54d413d9d360d1e4aef852b120e59e0e01b200f7538479fd49182",
 ];
 
 pub fn digest(bytes: &[u8]) -> String {
