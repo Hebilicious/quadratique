@@ -4,6 +4,7 @@ mod board;
 mod caller;
 mod catalog;
 mod changed;
+pub(crate) mod checks;
 mod command_line;
 mod cursor;
 mod history;
@@ -198,6 +199,14 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         // The command line runs the rest itself.
         .forward_rest(crate::catalog::declarations(), |_| command_line::provider())
         .build()
+}
+
+/// `text` cut to its first `most` characters.
+pub(crate) fn at_most(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((cut, _)) => text[..cut].to_owned(),
+        None => text.to_owned(),
+    }
 }
 
 #[derive(Debug)]

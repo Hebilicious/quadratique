@@ -26,6 +26,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "imported issues: sources name their system, and an import sets relations",
         sql: include_str!("imported_issues.sql"),
     },
+    Migration {
+        name: "the checks move: done, in a workflow with a done status after the merge status",
+        sql: include_str!("checks_move.sql"),
+    },
 ];
 
 pub(crate) enum Version {

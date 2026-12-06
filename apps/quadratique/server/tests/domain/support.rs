@@ -90,6 +90,7 @@ pub fn code_workflow() -> Workflow {
             review: "in-review".into(),
             merge: "merged".into(),
             release: "todo".into(),
+            checks: Some("done".into()),
         },
     }
 }
@@ -114,6 +115,7 @@ pub fn done_at_merge_workflow() -> Workflow {
             review: "checking".into(),
             merge: "shipped".into(),
             release: "ready".into(),
+            checks: None,
         },
     }
 }

@@ -27,6 +27,7 @@ fn a_workflow_that_drops_or_recategorises_a_status_in_use_is_refused() {
         .iter_mut()
         .filter(|status| status.key == "merged")
         .for_each(|status| status.category = Category::Completed);
+    proposed.workflow.moves.checks = None;
     let mut first = board.issue("backlog");
     first.id = "DEM-1".into();
     let mut second = board.issue("merged");
@@ -51,6 +52,7 @@ fn renaming_reordering_and_changing_moves_are_allowed() {
     proposed.workflow.statuses.reverse();
     proposed.workflow.statuses[0].name = "Abandoned".into();
     proposed.workflow.moves.review = "in-progress".into();
+    proposed.workflow.moves.checks = None;
     let issues = [
         claimed(board.issue("in-progress"), claim_of(&agent())),
         board.issue("todo"),

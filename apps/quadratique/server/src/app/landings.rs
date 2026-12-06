@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::board::Board;
 use super::lifecycle::apply;
-use super::{Context, Refused, board, model};
+use super::{Context, Refused, at_most, board, model};
 use crate::domain::{Actor, Caller, Event, Failure, Landing, Outcome, WorkingCopy, decide};
 use crate::git::ids;
 use crate::git::watch::Landed;
@@ -71,7 +71,7 @@ pub(crate) async fn save(store: &Store, project: &Watched, watch: GitWatch) -> R
     Ok(())
 }
 
-fn still_bound(view: &View<'_>, project: &Watched) -> Result<bool, Refused> {
+pub(super) fn still_bound(view: &View<'_>, project: &Watched) -> Result<bool, Refused> {
     let current = board::project(view, &project.key)?;
     Ok(
         current.repository.as_deref() == Some(project.repository.as_str())
@@ -256,14 +256,10 @@ fn reason(landings: &[IssueLanding]) -> String {
             said.push(&landing.said);
         }
     }
-    let said = said.join("; ");
-    match said.char_indices().nth(MOST_REASON) {
-        Some((cut, _)) => said[..cut].to_owned(),
-        None => said,
-    }
+    at_most(&said.join("; "), MOST_REASON)
 }
 
-fn server(store: &Store, branch: Option<String>) -> Context {
+pub(super) fn server(store: &Store, branch: Option<String>) -> Context {
     Context::new(
         store.clone(),
         Caller {

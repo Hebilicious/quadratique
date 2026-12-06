@@ -27,6 +27,7 @@ pub enum Move {
     Review,
     Merge,
     Release,
+    Checks,
 }
 
 impl Move {
@@ -35,6 +36,7 @@ impl Move {
             Move::Claim | Move::Review => category == Category::Started,
             Move::Merge => matches!(category, Category::Started | Category::Completed),
             Move::Release => category == Category::Unstarted,
+            Move::Checks => category != Category::Canceled,
         }
     }
 }
@@ -52,16 +54,22 @@ pub struct Moves {
     pub review: Status,
     pub merge: Status,
     pub release: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<Status>,
 }
 
 impl Moves {
-    fn each(&self) -> [(Move, &Status); 4] {
-        [
+    fn each(&self) -> Vec<(Move, &Status)> {
+        let mut each = vec![
             (Move::Claim, &self.claim),
             (Move::Review, &self.review),
             (Move::Merge, &self.merge),
             (Move::Release, &self.release),
-        ]
+        ];
+        if let Some(checks) = &self.checks {
+            each.push((Move::Checks, checks));
+        }
+        each
     }
 }
 
@@ -151,6 +159,9 @@ impl Workflow {
                         && *status == self.moves.merge =>
                 {
                     Some(MoveProblem::Merge)
+                }
+                Some(_) if r#move == Move::Checks && !self.is_before(&self.moves.merge, status) => {
+                    Some(MoveProblem::Order)
                 }
                 Some(_) => None,
             };

@@ -821,7 +821,8 @@ export const $defs = {
       "claim",
       "review",
       "merge",
-      "release"
+      "release",
+      "checks"
     ],
     "type": "string"
   },
@@ -1224,6 +1225,7 @@ export const $defs = {
     "additionalProperties": false,
     "default": {
       "moves": {
+        "checks": "done",
         "claim": "in-progress",
         "merge": "merged",
         "release": "todo",
@@ -1267,11 +1269,15 @@ export const $defs = {
         }
       ]
     },
-    "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, and the `merge` status is neither the `claim` nor the `review` status (`InvalidMove` otherwise). `project.create` gives the default.",
+    "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.",
     "properties": {
       "moves": {
         "additionalProperties": false,
         "properties": {
+          "checks": {
+            "$ref": "#/$defs/Status",
+            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with files in `.github/workflows` waits for a run of GitHub Actions, and one without workflows and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
+          },
           "claim": {
             "$ref": "#/$defs/Status",
             "description": "A status of the category started. Used by `issue.claim`."
@@ -2347,43 +2353,47 @@ function checkWorkflow(value: unknown, path: Path, issues: Issues): boolean {
         if (!Object.hasOwn(value1, "review")) report(issues, [...path, "moves"], "must have the property \"review\"");
         if (!Object.hasOwn(value1, "merge")) report(issues, [...path, "moves"], "must have the property \"merge\"");
         if (!Object.hasOwn(value1, "release")) report(issues, [...path, "moves"], "must have the property \"release\"");
+        if (Object.hasOwn(value1, "checks")) {
+          const value2 = value1["checks"];
+          checkStatus(value2, [...path, "moves", "checks"], issues);
+        }
         if (Object.hasOwn(value1, "claim")) {
-          const value2 = value1["claim"];
-          checkStatus(value2, [...path, "moves", "claim"], issues);
+          const value3 = value1["claim"];
+          checkStatus(value3, [...path, "moves", "claim"], issues);
         }
         if (Object.hasOwn(value1, "merge")) {
-          const value3 = value1["merge"];
-          checkStatus(value3, [...path, "moves", "merge"], issues);
+          const value4 = value1["merge"];
+          checkStatus(value4, [...path, "moves", "merge"], issues);
         }
         if (Object.hasOwn(value1, "release")) {
-          const value4 = value1["release"];
-          checkStatus(value4, [...path, "moves", "release"], issues);
+          const value5 = value1["release"];
+          checkStatus(value5, [...path, "moves", "release"], issues);
         }
         if (Object.hasOwn(value1, "review")) {
-          const value5 = value1["review"];
-          checkStatus(value5, [...path, "moves", "review"], issues);
+          const value6 = value1["review"];
+          checkStatus(value6, [...path, "moves", "review"], issues);
         }
-        for (const key6 of Object.keys(value1)) {
-          if (!(["claim","merge","release","review"].includes(key6))) {
-            report(issues, [...path, "moves", key6], "must not be present");
+        for (const key7 of Object.keys(value1)) {
+          if (!(["checks","claim","merge","release","review"].includes(key7))) {
+            report(issues, [...path, "moves", key7], "must not be present");
           }
         }
       }
     }
     if (Object.hasOwn(value, "statuses")) {
-      const value8 = value["statuses"];
-      if (!Array.isArray(value8)) report(issues, [...path, "statuses"], "must be an array");
-      if (Array.isArray(value8)) {
-        if (value8.length < 3) report(issues, [...path, "statuses"], "must have at least 3 items");
-        if (value8.length > 20) report(issues, [...path, "statuses"], "must have at most 20 items");
-        for (const [index9, item10] of value8.entries()) {
-          checkWorkflowStatus(item10, [...path, "statuses", index9], issues);
+      const value9 = value["statuses"];
+      if (!Array.isArray(value9)) report(issues, [...path, "statuses"], "must be an array");
+      if (Array.isArray(value9)) {
+        if (value9.length < 3) report(issues, [...path, "statuses"], "must have at least 3 items");
+        if (value9.length > 20) report(issues, [...path, "statuses"], "must have at most 20 items");
+        for (const [index10, item11] of value9.entries()) {
+          checkWorkflowStatus(item11, [...path, "statuses", index10], issues);
         }
       }
     }
-    for (const key11 of Object.keys(value)) {
-      if (!(["moves","statuses"].includes(key11))) {
-        report(issues, [...path, key11], "must not be present");
+    for (const key12 of Object.keys(value)) {
+      if (!(["moves","statuses"].includes(key12))) {
+        report(issues, [...path, key12], "must not be present");
       }
     }
   }
@@ -4157,9 +4167,9 @@ export const Source = app.withJsonSchema(
   { "$ref":"#/$defs/Source", $defs },
 );
 
-export type Move = "claim" | "review" | "merge" | "release";
+export type Move = "claim" | "review" | "merge" | "release" | "checks";
 export const Move = app.withJsonSchema(
-  Schema.Literals(["claim", "review", "merge", "release"]).annotate({ "description": "A member of a workflow's `moves`.", "identifier": "Move" }),
+  Schema.Literals(["claim", "review", "merge", "release", "checks"]).annotate({ "description": "A member of a workflow's `moves`.", "identifier": "Move" }),
   { "$ref":"#/$defs/Move", $defs },
 );
 
@@ -4343,9 +4353,9 @@ export const Claim = app.withJsonSchema(
   { "$ref":"#/$defs/Claim", $defs },
 );
 
-export type Workflow = { readonly "moves": { readonly "claim": Status, readonly "merge": Status, readonly "release": Status, readonly "review": Status }, readonly "statuses": ReadonlyArray<WorkflowStatus> };
+export type Workflow = { readonly "moves": { readonly "checks"?: Status, readonly "claim": Status, readonly "merge": Status, readonly "release": Status, readonly "review": Status }, readonly "statuses": ReadonlyArray<WorkflowStatus> };
 export const Workflow = app.withJsonSchema(
-  checked(Schema.Struct({ "moves": Schema.Struct({ "claim": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.claim`." }), "merge": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }), "release": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category unstarted. Used by `issue.release`." }), "review": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.finish`: the work is finished and waits for its merge." }) }), "statuses": Schema.Array(WorkflowStatus).annotate({ "description": "In board order, each key once." }).check(Schema.isMinLength(3).annotate({ "expected": "a value with a length of at least 3" })).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }).annotate({ "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, and the `merge` status is neither the `claim` nor the `review` status (`InvalidMove` otherwise). `project.create` gives the default.", "default": { "moves": { "claim": "in-progress", "merge": "merged", "release": "todo", "review": "in-review" }, "statuses": [{ "category": "backlog", "key": "backlog", "name": "Backlog" }, { "category": "unstarted", "key": "todo", "name": "Todo" }, { "category": "started", "key": "in-progress", "name": "In progress" }, { "category": "started", "key": "in-review", "name": "In review" }, { "category": "started", "key": "merged", "name": "Merged" }, { "category": "completed", "key": "done", "name": "Done" }, { "category": "canceled", "key": "canceled", "name": "Canceled" }] }, "identifier": "Workflow" }), checkWorkflow),
+  checked(Schema.Struct({ "moves": Schema.Struct({ "checks": Schema.optionalKey(Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with files in `.github/workflows` waits for a run of GitHub Actions, and one without workflows and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." })), "claim": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.claim`." }), "merge": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }), "release": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category unstarted. Used by `issue.release`." }), "review": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.finish`: the work is finished and waits for its merge." }) }), "statuses": Schema.Array(WorkflowStatus).annotate({ "description": "In board order, each key once." }).check(Schema.isMinLength(3).annotate({ "expected": "a value with a length of at least 3" })).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }).annotate({ "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.", "default": { "moves": { "checks": "done", "claim": "in-progress", "merge": "merged", "release": "todo", "review": "in-review" }, "statuses": [{ "category": "backlog", "key": "backlog", "name": "Backlog" }, { "category": "unstarted", "key": "todo", "name": "Todo" }, { "category": "started", "key": "in-progress", "name": "In progress" }, { "category": "started", "key": "in-review", "name": "In review" }, { "category": "started", "key": "merged", "name": "Merged" }, { "category": "completed", "key": "done", "name": "Done" }, { "category": "canceled", "key": "canceled", "name": "Canceled" }] }, "identifier": "Workflow" }), checkWorkflow),
   { "$ref":"#/$defs/Workflow", $defs },
 );
 
@@ -4752,8 +4762,8 @@ export const FailureDuplicateStatus = app.withJsonSchema(
 export type FailureDuplicateStatus = typeof FailureDuplicateStatus.Type;
 
 export const FailureInvalidMove = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "move": Move, "problem": Schema.Literals(["missing", "category", "merge"]).annotate({ "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status." }), "status": Status, "_tag": Schema.Literal("InvalidMove") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"move":{"$ref":"#/$defs/Move"},"problem":{"description":"`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status.","enum":["missing","category","merge"],"type":"string"},"status":{"$ref":"#/$defs/Status"}},"required":["move","status","problem"],"type":"object", $defs },
+  Schema.StructWithRest(Schema.Struct({ "move": Move, "problem": Schema.Literals(["missing", "category", "merge", "order"]).annotate({ "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status." }), "status": Status, "_tag": Schema.Literal("InvalidMove") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"move":{"$ref":"#/$defs/Move"},"problem":{"description":"`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status.","enum":["missing","category","merge","order"],"type":"string"},"status":{"$ref":"#/$defs/Status"}},"required":["move","status","problem"],"type":"object", $defs },
 );
 export type FailureInvalidMove = typeof FailureInvalidMove.Type;
 
