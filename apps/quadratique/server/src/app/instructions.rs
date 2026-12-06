@@ -7,25 +7,24 @@ use crate::domain::{Actor, ActorKind};
 use crate::store::AsOf;
 
 const REFERENCE: &str = "\
-The skill `quadratique` gives the workflow. This is the command reference. Every command prints JSON; `quadratique <command> --help` lists its flags. Issue ids look like ABC-12. An answer about one issue has it under `issue`; a list has its entries under `items`.
+The command reference; the skill `quadratique` gives the workflow. Every command prints JSON: one issue under `issue`, a list under `items`. `quadratique <command> --help` lists its flags. Issue ids look like ABC-12.
 
 Issues
-- `quadratique issue list` filters by `--where field=a,b` or `field!=a,b` (repeatable), `--claim mine`, `--ready`, `--assignee`, `--text`, `--asOf`. `--claim mine`: your session's claims from every worktree (act on each from any worktree; its `claim.worktree` and `claim.branch` stay those of the claim); without a session id, your name's in this worktree. `notReady` says why an issue is not ready: `category` (backlog, started or finished: only an unstarted issue is ready), `blocked` (an open issue blocks it or a parent, named in `blockedBy`), `children` (open children), `assigned` (to someone else), `claimed` (someone else holds it), `mine` (you hold it). An issue you hold shows `category` and `mine`; it also shows `stacked` while an issue it is stacked on is back before review.
-- `quadratique ready`: the issues you can start now, those for your role first, then by priority (1 urgent to 4 low, 0 none last). A snapshot.
-- `quadratique show --issue ABC-12`: one issue with its notes and relations. `quadratique history query --issue ABC-12`: its changes.
-- `quadratique create --title \"...\" --description \"...\" --acceptance \"...\" --priority 2`; `--acceptance` is required; `--stackedOn ABC-12` starts it from that issue's branch (as `issue link --kind stacked-on`), `--parent ABC-1` makes it a part of that issue, `--discoveredFrom ABC-12` records unrelated work found during that issue; `--assignee '{\"kind\":\"human\"}'` assigns it to the human.
-- `quadratique issue link --issue A --kind blocks --target B`.
-- `quadratique issue link --issue B --kind stacked-on --target A`: B's branch starts from A's. B is ready once A is in review, from A's branch or one on top of it, and reaches merged only after A (`BaseNotMerged`). `stacked` (an issue it is stacked on holds it back, named in `blockedBy`): `show` that issue; before review, wait for it, and a claim you hold stays yours; canceled, remove the link; in review, work from a branch of the same repository that contains its branch.
+- `quadratique issue list`: filter with `--where field=a,b` or `field!=a,b` (repeatable), `--claim mine`, `--ready`, `--assignee`, `--text`, `--asOf`. `--claim mine` lists your session's claims from every worktree (without a session id, your name's in this worktree); act on each from any worktree. `notReady` says why an issue is not ready: `category` (backlog, started or finished: only an unstarted issue is ready), `blocked` (an open issue in `blockedBy` blocks it or a parent), `children` (open parts), `assigned` (to someone else), `claimed` (someone else holds it), `mine` (you hold it), `stacked` (an issue it is stacked on, in `blockedBy`, is back before review).
+- `quadratique ready`: what you can start now, your role's first, then by priority (1 urgent to 4 low, 0 none last).
+- `quadratique show --issue ABC-12`: the issue with its notes and links. `quadratique history query --issue ABC-12`: its changes.
+- `quadratique create --title \"...\" --description \"...\" --acceptance \"...\" --priority 2` (`--acceptance` is required), with `--stackedOn A`, `--parent P`, `--discoveredFrom A`, or `--assignee '{\"kind\":\"human\"}'`.
+- `quadratique issue link --issue A --kind blocks --target B`, or `--kind stacked-on` (B on A). On `stacked`: wait while A is before review (your claim stays yours); remove the link if A is canceled; while A is in review, work from a branch that contains A's. B reaches merged only after A (`BaseNotMerged`).
 
 Work
-- `quadratique claim --issue ABC-12`: atomic; prints the whole issue. `Held` (exit code 1): someone else holds it. `NotReady`: what it waits on.
-- `quadratique issue update --issue ABC-12 --revision <revision>` with `--notes` (added after the earlier notes), `--description` or `--acceptance` (replaced), `--status`, `--priority`. On `Stale`, `show` and write again.
-- `quadratique finish --issue ABC-12 --evidence \"...\"`: on a feature branch the issue moves to review and stays yours until the merge. Repeat `--issue` to finish several, all or none. It answers `items`, one summary per issue; a refusal is `NotFinished`, with the original under `failure`. `quadratique issue finish` takes one issue and answers it whole. Commits end with `Refs: ABC-12`; Quadratique then sees the merge, even a squash, and moves the issue on.
+- `quadratique claim --issue ABC-12`: atomic; prints the issue. `Held` (exit code 1): someone else holds it. `NotReady`: what it waits on.
+- `quadratique issue update --issue ABC-12 --revision <revision>` with `--notes` (appended), `--description` or `--acceptance` (replaced), `--status`, `--priority`. On `Stale`, `show` and write again.
+- `quadratique finish --issue ABC-12 --evidence \"...\"`: on a feature branch, the issue goes to review and stays yours until the merge. Repeat `--issue` to finish several, all or none: a refusal is `NotFinished`, with the original under `failure`. `quadratique issue finish` takes one issue and answers it whole. Commits end with `Refs: ABC-12`, so Quadratique sees the merge, even a squash.
 - `quadratique release --issue ABC-12 --reason \"...\"` gives a claim back.
-- After the merge, with a `checks` move (`quadratique project list`): do nothing, Quadratique moves the issue when its landing commit's checks pass. Without one: move it to `done` when they pass. A failed check: read its note, fix or rerun.
-- An issue with a `source` was imported from another system (`quadratique issue import`): the source's next complete import finishes it when it is gone, and reopens it when it comes back.
+- After the merge, with a `checks` move (`quadratique project list`): Quadratique moves the issue when its landing commit's checks pass. Without one, move it to `done` when they pass. A failed check: read its note, fix or rerun.
+- `quadratique issue import`: issues with a `source` come from another system; its next complete import finishes the ones gone and reopens the ones back.
 
-Keep tasks in Quadratique only: never in files of the repository.";
+Keep tasks in Quadratique only, never in the repository's files.";
 
 #[derive(Serialize)]
 pub(super) struct Instructions {
