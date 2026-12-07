@@ -5477,7 +5477,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "properties": {
                         "checks": {
                             "$ref": "#/$defs/Status",
-                            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that can trigger on a push to the default branch (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
+                            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
                         },
                         "claim": {
                             "$ref": "#/$defs/Status",

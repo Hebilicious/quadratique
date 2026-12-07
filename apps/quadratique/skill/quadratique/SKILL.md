@@ -28,7 +28,7 @@ In the default workflow (a project can rename them):
 1. `todo`: `claim` moves it to `in-progress`; the claim is yours.
 2. `in-progress`: `finish` moves it to `in-review`; the claim stays yours.
 3. `in-review`: when a commit with `Refs: ABC-12`, or the claim's branch, lands on the default branch, in any status, also before `finish`, the issue goes to `merged` and the claim ends. So only the pull request that completes an issue carries its `Refs:` line.
-4. `merged`: what comes next is the `checks` move in the workflow's `moves` (`quadratique project list`). With one (`done` by default, or a later step such as `staging`), Quadratique moves the issue there when every check of its landing commit passes on GitHub, or at once when that commit has no checks and no push workflow for the default branch. Without one, you move it.
+4. `merged`: what comes next is the `checks` move in the workflow's `moves` (`quadratique project list`). With one (`done` by default, or a later step such as `staging`), Quadratique moves the issue there when every check of its landing commit passes on GitHub, or at once when that commit has no checks and no `push` workflow. Without one, you move it.
 
 `canceled`: nobody will do it. `release` gives a claim back.
 
@@ -56,7 +56,7 @@ One issue per change that can be reviewed and merged alone, written for someone 
 
 - Changes requested: `quadratique issue update --issue ABC-12 --revision <revision> --status in-progress`, then change, commit, `finish` again, and ask again.
 - Accepted: merge as `AGENTS.md` says, then `git fetch` and `quadratique show --issue ABC-12` until it says `merged` (it gets a new `revision`). If it stays in review, it waits for an issue it is stacked on, or the merge commit lacks `Refs: ABC-12`: tell the human.
-  - With a `checks` move: nothing more to do. If no workflow runs for the landing commit (path filters, `[skip ci]`), move the issue to the `checks` status yourself.
+  - With a `checks` move: nothing more to do. If no workflow runs for the landing commit (branch or path filters, `[skip ci]`), move the issue to the `checks` status yourself.
   - Without one: once the default branch's checks pass, `quadratique issue update --issue ABC-12 --revision <revision> --status done`.
   - A failed check leaves the issue in `merged` with a note that names the run: rerun the check, or fix the failure in a new issue and then move this one yourself: only its landing commit counts.
 - A claim whose agent ended: in review, anyone may `quadratique release --issue ABC-12 --reason "..."`; in progress, ask its session or the human.

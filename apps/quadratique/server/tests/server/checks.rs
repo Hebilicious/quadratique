@@ -604,44 +604,26 @@ async fn a_landing_commit_with_only_non_push_workflows_and_no_checks_moves_to_do
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn push_branch_filters_decide_whether_the_landing_commit_waits_for_actions() {
+async fn push_workflows_in_list_and_mapping_forms_wait_for_github_actions() {
     let board = Board::open(CODE, Some("done")).await;
 
-    let excluded = board.issue_in_review().await;
-    let landing_excluded = board.land_with_workflows(
-        &excluded,
-        &[
-            (
-                ".github/workflows/release.yml",
-                "on:\n  push:\n    branches: ['release/*']\n",
-            ),
-            (
-                ".github/workflows/non-main.yaml",
-                "on:\n  push:\n    branches-ignore: [main]\n",
-            ),
-        ],
-    );
-    board.github.set(&landing_excluded, vec![]);
-    board.look().await;
-    assert_eq!(board.status(&excluded).await, "done");
-
-    let included = board.issue_in_review().await;
-    let landing_included = board.land_with_workflows(
-        &included,
-        &[(
+    for workflow in [
+        (".github/workflows/ci.yml", "on: [pull_request, push]\n"),
+        (
             ".github/workflows/ci.yaml",
             "\"on\":\n  push:\n    branches: [main]\n",
-        )],
-    );
-    board.github.set(&landing_included, vec![]);
-    board.look().await;
-    assert_eq!(board.status(&included).await, "merged");
+        ),
+    ] {
+        let issue = board.issue_in_review().await;
+        let landing = board.land_with_workflows(&issue, &[workflow]);
+        board.github.set(&landing, vec![]);
+        board.look().await;
+        assert_eq!(board.status(&issue).await, "merged");
 
-    board
-        .github
-        .set(&landing_included, vec![check("ci", State::Passed)]);
-    board.look().await;
-    assert_eq!(board.status(&included).await, "done");
+        board.github.set(&landing, vec![check("ci", State::Passed)]);
+        board.look().await;
+        assert_eq!(board.status(&issue).await, "done");
+    }
     board.stop().await;
 }
 

@@ -330,11 +330,7 @@ impl Repository {
         })
     }
 
-    pub async fn may_trigger_push_workflow(
-        &self,
-        commit: &str,
-        branch: &str,
-    ) -> Result<bool, GitError> {
+    pub async fn may_trigger_push_workflow(&self, commit: &str) -> Result<bool, GitError> {
         let listed = self
             .bytes(&["ls-tree", "-z", commit, "--", ".github/workflows/"])
             .await?;
@@ -359,7 +355,7 @@ impl Repository {
                 return Ok(true);
             }
             let content = self.bytes(&["cat-file", "blob", oid]).await?;
-            if workflows::may_trigger_on_push(&content, branch) {
+            if workflows::may_trigger_on_push(&content) {
                 return Ok(true);
             }
         }

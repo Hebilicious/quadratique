@@ -528,7 +528,7 @@ async fn verdict_on(
         )
         .await?;
     let expects_actions = repository
-        .may_trigger_push_workflow(commit, &project.default_branch)
+        .may_trigger_push_workflow(commit)
         .await
         .unwrap_or(true);
     Ok(Verdict::of(commit.to_owned(), found, expects_actions))
