@@ -66,6 +66,88 @@ fn a_web_design_agent_in_codex() {
 }
 
 #[test]
+fn antigravity_run_directly() {
+    let actor = detect(
+        &[
+            ("ANTIGRAVITY_AGENT", "1"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "conv-1"),
+        ],
+        Binding::Cli,
+        FIX_LOGIN,
+    );
+    assert_eq!(
+        actor,
+        Actor {
+            kind: ActorKind::Agent,
+            name: "antigravity@fix-login".into(),
+            role: None,
+            harness: Some("antigravity".into()),
+            host: None,
+            host_thread: None,
+            parent: None,
+            model: None,
+            session: Some("conv-1".into()),
+        }
+    );
+    assert_eq!(actor.agent_session(), Some(("antigravity", "conv-1")));
+
+    let without_session = detect(&[("ANTIGRAVITY_AGENT", "1")], Binding::Cli, FIX_LOGIN);
+    assert_eq!(without_session.kind, ActorKind::Agent);
+    assert_eq!(without_session.name, "antigravity@fix-login");
+    assert_eq!(without_session.harness.as_deref(), Some("antigravity"));
+    assert_eq!(without_session.session, None);
+    assert_eq!(without_session.agent_session(), None);
+}
+
+#[test]
+fn antigravity_that_t3_drives() {
+    let actor = detect(
+        &[
+            ("ANTIGRAVITY_AGENT", "1"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "conv-9"),
+            ("T3CODE_THREAD_ID", "thread-9"),
+        ],
+        Binding::Cli,
+        FIX_LOGIN,
+    );
+    assert_eq!(
+        actor,
+        Actor {
+            kind: ActorKind::Agent,
+            name: "antigravity(t3)@fix-login".into(),
+            role: None,
+            harness: Some("antigravity".into()),
+            host: Some("t3".into()),
+            host_thread: Some("thread-9".into()),
+            parent: None,
+            model: None,
+            session: Some("conv-9".into()),
+        }
+    );
+    assert_eq!(actor.agent_session(), Some(("antigravity", "conv-9")));
+}
+
+#[test]
+fn an_unknown_harness_that_t3_drives_is_an_agent() {
+    let actor = detect(&[("T3CODE_THREAD_ID", "thread-9")], Binding::Cli, FIX_LOGIN);
+    assert_eq!(
+        actor,
+        Actor {
+            kind: ActorKind::Agent,
+            name: "agent(t3)@fix-login".into(),
+            role: None,
+            harness: None,
+            host: Some("t3".into()),
+            host_thread: Some("thread-9".into()),
+            parent: None,
+            model: None,
+            session: None,
+        }
+    );
+    assert_eq!(actor.agent_session(), None);
+}
+
+#[test]
 fn an_agent_in_the_browser_is_browser() {
     let actor = detect(&[], Binding::WebMcp, None);
     assert_eq!(actor.kind, ActorKind::Agent);
@@ -90,10 +172,14 @@ fn the_server_and_a_call_without_an_actor_header_are_fixed_agents() {
 
 #[test]
 fn with_no_agent_variable_the_caller_is_the_human_by_login_name() {
-    for falsy in ["", "0", "false", " No ", "OFF"] {
-        let actor = detect(&[("CLAUDECODE", falsy)], Binding::Cli, FIX_LOGIN);
-        assert_eq!(actor.kind, ActorKind::Human, "CLAUDECODE={falsy:?}");
-        assert_eq!(actor.name, "sam");
+    for variable in ["CLAUDECODE", "ANTIGRAVITY_AGENT", "T3CODE_THREAD_ID"] {
+        for falsy in ["", " \t", "0", "false", " No ", "OFF"] {
+            let actor = detect(&[(variable, falsy)], Binding::Cli, FIX_LOGIN);
+            assert_eq!(actor.kind, ActorKind::Human, "{variable}={falsy:?}");
+            assert_eq!(actor.name, "sam", "{variable}={falsy:?}");
+            assert_eq!(actor.host, None, "{variable}={falsy:?}");
+            assert_eq!(actor.host_thread, None, "{variable}={falsy:?}");
+        }
     }
     let nameless = Actor::detect(&env(&[]), Binding::Cli, FIX_LOGIN, None).expect("valid");
     assert_eq!(nameless.name, "human");

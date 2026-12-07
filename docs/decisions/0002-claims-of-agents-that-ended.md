@@ -14,7 +14,7 @@ The rules are in `Rules` in `server/src/domain/lifecycle.rs`. Who holds a claim 
 The server knows of an agent only what the agent's actor says (`server/src/domain/actor.rs`):
 
 - `session` comes from the harness: `CLAUDE_CODE_SESSION_ID` for Claude Code,
-  `CODEX_THREAD_ID` for Codex.
+  `CODEX_THREAD_ID` for Codex, `ANTIGRAVITY_CONVERSATION_ID` for Antigravity.
 - `host` and `hostThread` come from the host: `T3CODE_THREAD_ID` for T3 Code.
 - `parent` comes only from `QUADRATIQUE_ACTOR_FIELDS`, the supported override of actor fields.
   No harness or host sets it.

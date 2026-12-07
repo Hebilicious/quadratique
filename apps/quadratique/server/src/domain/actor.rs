@@ -64,10 +64,11 @@ impl std::error::Error for ActorError {}
 const ROLE_VARIABLE: &str = "QUADRATIQUE_ROLE";
 const FIELDS_VARIABLE: &str = "QUADRATIQUE_ACTOR_FIELDS";
 
-const AGENT_VARIABLES: [(&str, Option<&str>); 12] = [
+const AGENT_VARIABLES: [(&str, Option<&str>); 13] = [
     ("AI_AGENT", None),
     ("CLAUDECODE", Some("claude-code")),
     ("CODEX_THREAD_ID", Some("codex")),
+    ("ANTIGRAVITY_AGENT", Some("antigravity")),
     ("CURSOR_AGENT", None),
     ("GEMINI_CLI", None),
     ("OPENCODE", None),
@@ -82,9 +83,10 @@ const FALSE_VALUES: [&str; 5] = ["", "0", "false", "no", "off"];
 const TRIM_CHARACTERS: [char; 6] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r'];
 
 const HOST_VARIABLES: [(&str, &str); 1] = [("T3CODE_THREAD_ID", "t3")];
-const SESSION_VARIABLES: [(&str, &str); 2] = [
+const SESSION_VARIABLES: [(&str, &str); 3] = [
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),
     ("codex", "CODEX_THREAD_ID"),
+    ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
 ];
 
 const SERVER_NAME: &str = "quadratique";
@@ -186,9 +188,16 @@ impl Actor {
             .iter()
             .find(|(name, _)| variable(name).is_some_and(is_truthy));
 
+        let detected_host = HOST_VARIABLES.iter().find_map(|(name, host)| {
+            variable(name)
+                .filter(|value| is_truthy(value))
+                .map(|thread| (slug_member(host, HOST_MAX), thread))
+        });
+
         let kind = if matches!(binding, Binding::Mcp | Binding::WebMcp)
             || role.is_some()
             || first_truthy_agent_variable.is_some()
+            || detected_host.is_some()
         {
             ActorKind::Agent
         } else {
@@ -205,9 +214,6 @@ impl Actor {
         .flatten()
         .find_map(|value| slug_member(value, HARNESS_MAX));
 
-        let detected_host = HOST_VARIABLES.iter().find_map(|(name, host)| {
-            variable(name).map(|thread| (slug_member(host, HOST_MAX), thread))
-        });
         let (host, host_variable_thread) = match fields
             .get("host")
             .and_then(|host| slug_member(host, HOST_MAX))
