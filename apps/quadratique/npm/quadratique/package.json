@@ -1,6 +1,6 @@
 {
   "name": "quadratique",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "A local issue tracker for one human and many AI agents in the same git repository.",
   "license": "MIT",
   "homepage": "https://github.com/Hebilicious/quadratique",
@@ -25,8 +25,8 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@quadratique/darwin-arm64": "0.12.1",
-    "@quadratique/linux-arm64": "0.12.1",
-    "@quadratique/linux-x64": "0.12.1"
+    "@quadratique/darwin-arm64": "0.12.2",
+    "@quadratique/linux-arm64": "0.12.2",
+    "@quadratique/linux-x64": "0.12.2"
   }
 }

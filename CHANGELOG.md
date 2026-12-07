@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/Hebilicious/quadratique/compare/v0.12.1...v0.12.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* detect push-triggered workflows before waiting on post-merge checks ([#121](https://github.com/Hebilicious/quadratique/issues/121)) ([b4918c9](https://github.com/Hebilicious/quadratique/commit/b4918c9cb56c119e1ce8b276ed9d78c16c4e5ff4))
+
 ## [0.12.1](https://github.com/Hebilicious/quadratique/compare/v0.12.0...v0.12.1) (2026-12-07)
 
 
