@@ -9,6 +9,7 @@ use tokio::process::Command;
 use super::environment::{self, Configuration};
 use super::ids;
 use super::watch::{Commit, Head, Place, Reached, Reading, Seen};
+use super::workflows;
 use crate::store::GitWatch;
 
 const HEADS: &str = "refs/heads/";
@@ -329,11 +330,36 @@ impl Repository {
         })
     }
 
-    pub async fn has_workflow_files(&self, commit: &str) -> Result<bool, GitError> {
+    pub async fn may_trigger_push_workflow(&self, commit: &str) -> Result<bool, GitError> {
         let listed = self
-            .text(&["ls-tree", "--name-only", commit, "--", ".github/workflows/"])
+            .bytes(&["ls-tree", "-z", commit, "--", ".github/workflows/"])
             .await?;
-        Ok(!listed.trim().is_empty())
+        for entry in listed
+            .split(|&byte| byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
+                return Ok(true);
+            };
+            let meta = std::str::from_utf8(&entry[..tab]).ok();
+            let mut parts = meta.into_iter().flat_map(str::split_whitespace);
+            let (Some(mode), Some(kind), Some(oid), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Ok(true);
+            };
+            if kind != "blob" || !is_workflow_path(&entry[tab + 1..]) {
+                continue;
+            }
+            if mode == "120000" {
+                return Ok(true);
+            }
+            let content = self.bytes(&["cat-file", "blob", oid]).await?;
+            if workflows::may_trigger_on_push(&content) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The first line git prints for `args`, or `None` when git fails or prints nothing. What
@@ -453,4 +479,16 @@ fn upstream_of(text: &str, branch: &str) -> Option<Place> {
         name: name.to_owned(),
         tip: tip.to_owned(),
     })
+}
+
+fn is_workflow_path(path: &[u8]) -> bool {
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+    let Some(dot) = name.iter().rposition(|&byte| byte == b'.') else {
+        return false;
+    };
+    if dot == 0 {
+        return false;
+    }
+    let ext = &name[dot + 1..];
+    ext.eq_ignore_ascii_case(b"yml") || ext.eq_ignore_ascii_case(b"yaml")
 }

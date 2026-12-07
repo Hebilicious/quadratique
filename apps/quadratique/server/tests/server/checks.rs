@@ -198,16 +198,30 @@ impl Board {
         );
     }
 
-    fn land_with_a_workflow(&self, issue: &str) -> String {
-        std::fs::create_dir_all(self.repository.root.join(".github/workflows"))
-            .expect("the workflows folder");
-        let landing = self.repository.commit(
+    fn land_with_workflows(&self, issue: &str, files: &[(&str, &str)]) -> String {
+        for (relative, contents) in files {
+            let path = self.repository.root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("the file's parent folder");
+            }
+            std::fs::write(&path, contents).expect("the workflow file");
+            git(&self.repository.root, &["add", relative]);
+        }
+        let message = format!("Add workflows\n\nRefs: {issue}");
+        git(
             &self.repository.root,
-            ".github/workflows/ci.yml",
-            &format!("Run the tests on each push\n\nRefs: {issue}"),
+            &["commit", "--quiet", "--message", &message],
         );
+        let landing = self.repository.tip(&self.repository.root, "HEAD");
         self.push();
         landing
+    }
+
+    fn land_with_a_workflow(&self, issue: &str) -> String {
+        self.land_with_workflows(
+            issue,
+            &[(".github/workflows/ci.yml", "name: CI\non: push\njobs: {}\n")],
+        )
     }
 
     async fn look(&self) {
@@ -552,6 +566,85 @@ async fn a_completed_merge_status_moves_on_to_the_checks_status() {
 
     board.look().await;
 
+    assert_eq!(board.status(&issue).await, "done");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landing_commit_with_only_non_push_workflows_and_no_checks_moves_to_done() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.land_with_workflows(
+        &issue,
+        &[
+            (
+                ".github/workflows/dalari.yml",
+                "name: Dalari\non:\n  workflow_dispatch:\njobs: {}\n",
+            ),
+            (
+                ".github/workflows/pr.yaml",
+                "name: PR\non: [pull_request, schedule, release]\njobs: {}\n",
+            ),
+            (".github/workflows/README.md", "not a workflow\n"),
+            (
+                ".github/workflows/templates/ci.yml",
+                "name: Ignored nested\non: push\njobs: {}\n",
+            ),
+        ],
+    );
+    board.github.set(&landing, vec![]);
+
+    board.look().await;
+
+    let (record, _) = board.issue(&issue).await;
+    assert_eq!(record.status, "done");
+    let evidence = record.evidence.expect("the move adds evidence");
+    assert!(evidence.contains(&landing), "{evidence}");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_workflows_in_list_and_mapping_forms_wait_for_github_actions() {
+    let board = Board::open(CODE, Some("done")).await;
+
+    for workflow in [
+        (".github/workflows/ci.yml", "on: [pull_request, push]\n"),
+        (
+            ".github/workflows/ci.yaml",
+            "\"on\":\n  push:\n    branches: [main]\n",
+        ),
+    ] {
+        let issue = board.issue_in_review().await;
+        let landing = board.land_with_workflows(&issue, &[workflow]);
+        board.github.set(&landing, vec![]);
+        board.look().await;
+        assert_eq!(board.status(&issue).await, "merged");
+
+        board.github.set(&landing, vec![check("ci", State::Passed)]);
+        board.look().await;
+        assert_eq!(board.status(&issue).await, "done");
+    }
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_workflow_file_fails_safe_and_waits_for_github_actions() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.land_with_workflows(
+        &issue,
+        &[
+            (".github/workflows/manual.yml", "on: workflow_dispatch\n"),
+            (".github/workflows/broken.yml", "on: [push\n"),
+        ],
+    );
+    board.github.set(&landing, vec![]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+
+    board.github.set(&landing, vec![check("ci", State::Passed)]);
+    board.look().await;
     assert_eq!(board.status(&issue).await, "done");
     board.stop().await;
 }

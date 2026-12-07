@@ -51,7 +51,7 @@ every change to the skill:
    Look at the workflow's `moves` with `quadratique project list`. With a `checks` move, do
    nothing more: Quadratique moves the issue to that status (`done` by default, or a later step
    such as `staging`) when every check of its landing commit passes, or at once when that commit
-   has no checks and no workflow files.
+   has no checks and no `push` workflow.
    Without one, move it yourself with `quadratique issue update --issue ABC-12 --revision
    <revision> --status done` when the default branch's checks pass. A failed check leaves the
    issue in `merged` with a note that names the run: read the note, then fix the failure or rerun
