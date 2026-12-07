@@ -66,72 +66,41 @@ fn push_triggers_branch(push: &Yaml<'_>, branch: &str) -> bool {
 
 fn push_filters_allow_branch(filters: &Mapping<'_>, branch: &str) -> bool {
     let mut branches = None;
-    let mut branches_ignore = None;
     let mut tags = None;
-    let mut tags_ignore = None;
     let mut paths = None;
-    let mut paths_ignore = None;
 
     for (key, value) in filters {
         let Some(name) = key.as_str() else {
             return true;
         };
-        if name.eq_ignore_ascii_case("branches") {
-            if branches.replace(value).is_some() {
-                return true;
-            }
+        let conflict = if name.eq_ignore_ascii_case("branches") {
+            branches.replace((value, false)).is_some()
         } else if name.eq_ignore_ascii_case("branches-ignore") {
-            if branches_ignore.replace(value).is_some() {
-                return true;
-            }
-        } else if name.eq_ignore_ascii_case("tags") {
-            if tags.replace(value).is_some() {
-                return true;
-            }
-        } else if name.eq_ignore_ascii_case("tags-ignore") {
-            if tags_ignore.replace(value).is_some() {
-                return true;
-            }
-        } else if name.eq_ignore_ascii_case("paths") {
-            if paths.replace(value).is_some() {
-                return true;
-            }
-        } else if name.eq_ignore_ascii_case("paths-ignore") {
-            if paths_ignore.replace(value).is_some() {
-                return true;
-            }
+            branches.replace((value, true)).is_some()
+        } else if name.eq_ignore_ascii_case("tags") || name.eq_ignore_ascii_case("tags-ignore") {
+            tags.replace(value).is_some()
+        } else if name.eq_ignore_ascii_case("paths") || name.eq_ignore_ascii_case("paths-ignore") {
+            paths.replace(value).is_some()
         } else {
+            return true;
+        };
+        if conflict {
             return true;
         }
     }
 
-    if (branches.is_some() && branches_ignore.is_some())
-        || (tags.is_some() && tags_ignore.is_some())
-        || (paths.is_some() && paths_ignore.is_some())
+    if [tags, paths]
+        .into_iter()
+        .flatten()
+        .any(|list| pattern_list(list).is_none())
     {
         return true;
     }
 
-    if tags
-        .or(tags_ignore)
-        .is_some_and(|list| pattern_list(list).is_none())
-        || paths
-            .or(paths_ignore)
-            .is_some_and(|list| pattern_list(list).is_none())
-    {
-        return true;
+    if let Some((list, ignore)) = branches {
+        return matches_branch_filter(list, branch, ignore).unwrap_or(true);
     }
-
-    if let Some(list) = branches {
-        return matches_branch_filter(list, branch, false).unwrap_or(true);
-    }
-    if let Some(list) = branches_ignore {
-        return matches_branch_filter(list, branch, true).unwrap_or(true);
-    }
-    if tags.is_some() || tags_ignore.is_some() {
-        return false;
-    }
-    true
+    tags.is_none()
 }
 
 fn pattern_list<'a>(value: &'a Yaml<'a>) -> Option<Vec<&'a str>> {
