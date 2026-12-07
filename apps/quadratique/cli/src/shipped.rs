@@ -10,10 +10,6 @@
 
 use sha2::{Digest, Sha256};
 
-/// `.agents/skills/quadratique/SKILL.md`, oldest first: 3b8a755, 57e4140, f4e2319, acbb941,
-/// f0b3930 (QUA-30, pull request 20), 9104b31 (QUA-64 and QUA-66, `finish`), cc8051e (QUA-65),
-/// a2b41e9 (QUA-101), 607e12c (QUA-104), a1dba81 (QUA-105), 171db1b (QUA-103), 4d5f1d5 (QUA-100), 70edd58
-/// (QUA-99), and the text of QUA-141.
 pub const SKILL_MD: &[&str] = &[
     "fab0cd822aae542fe583f3ded982e56a7f00a651b662539cff800df8416ae0aa",
     "436608de203dc8c8fb0704c8ac70ca3fad2fc7bf04a7b5055072bb9c70322f2b",
@@ -30,6 +26,7 @@ pub const SKILL_MD: &[&str] = &[
     "c055e9ce2511a3a65d98e42ea9a8e596ca40158db2fced24d30d0eb202283910",
     "98dae9ad00c8494e24f2dc51b26dcaceabe9b2e27efc0f111fde7cd345e88321",
     "9f3cf9bc98a54d413d9d360d1e4aef852b120e59e0e01b200f7538479fd49182",
+    "0b1c418860c329a074de6c1ca8e3c01f1880a4dc2b2a90b7c83f54f1a5320399",
 ];
 
 pub fn digest(bytes: &[u8]) -> String {

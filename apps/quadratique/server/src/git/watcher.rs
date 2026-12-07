@@ -527,8 +527,11 @@ async fn verdict_on(
             memory.git_limit,
         )
         .await?;
-    let has_workflows = repository.has_workflow_files(commit).await.unwrap_or(true);
-    Ok(Verdict::of(commit.to_owned(), found, has_workflows))
+    let expects_actions = repository
+        .may_trigger_push_workflow(commit, &project.default_branch)
+        .await
+        .unwrap_or(true);
+    Ok(Verdict::of(commit.to_owned(), found, expects_actions))
 }
 
 async fn watch(

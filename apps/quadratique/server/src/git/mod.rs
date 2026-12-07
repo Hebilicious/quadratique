@@ -6,3 +6,4 @@ pub mod remote;
 pub mod repository;
 pub mod watch;
 pub mod watcher;
+pub mod workflows;

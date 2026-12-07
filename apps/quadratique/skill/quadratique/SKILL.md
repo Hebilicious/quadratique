@@ -28,7 +28,7 @@ In the default workflow (a project can rename them):
 1. `todo`: `claim` moves it to `in-progress`; the claim is yours.
 2. `in-progress`: `finish` moves it to `in-review`; the claim stays yours.
 3. `in-review`: when a commit with `Refs: ABC-12`, or the claim's branch, lands on the default branch, in any status, also before `finish`, the issue goes to `merged` and the claim ends. So only the pull request that completes an issue carries its `Refs:` line.
-4. `merged`: what comes next is the `checks` move in the workflow's `moves` (`quadratique project list`). With one (`done` by default, or a later step such as `staging`), Quadratique moves the issue there when every check of its landing commit passes on GitHub, or at once when that commit has no checks and no workflow files. Without one, you move it.
+4. `merged`: what comes next is the `checks` move in the workflow's `moves` (`quadratique project list`). With one (`done` by default, or a later step such as `staging`), Quadratique moves the issue there when every check of its landing commit passes on GitHub, or at once when that commit has no checks and no push workflow for the default branch. Without one, you move it.
 
 `canceled`: nobody will do it. `release` gives a claim back.
 

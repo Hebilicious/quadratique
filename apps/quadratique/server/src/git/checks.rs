@@ -45,7 +45,7 @@ pub enum Verdict {
 impl Verdict {
     /// GitHub has no answer that says a commit will get no checks: GitHub Actions makes its check
     /// runs some seconds after the push.
-    pub fn of(commit: String, found: Found, has_workflows: bool) -> Verdict {
+    pub fn of(commit: String, found: Found, expects_actions: bool) -> Verdict {
         let Found::Checks(checks) = found else {
             return Verdict::Waiting;
         };
@@ -59,7 +59,7 @@ impl Verdict {
                 commit,
                 checks: failed,
             }
-        } else if (has_workflows && !checks.iter().any(|check| check.from_actions))
+        } else if (expects_actions && !checks.iter().any(|check| check.from_actions))
             || checks.iter().any(|check| check.state == State::Running)
         {
             Verdict::Waiting

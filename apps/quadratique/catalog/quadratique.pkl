@@ -108,7 +108,7 @@ local workflowMoves = new Listing<Dynamic> {
   new { name = "review"; category = "started"; status = "in-review"; text = "Used by `issue.finish`: the work is finished and waits for its merge." }
   new { name = "merge"; category = "started or completed"; status = "merged"; text = "Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }
   new { name = "release"; category = "unstarted"; status = "todo"; text = "Used by `issue.release`." }
-  new { name = "checks"; category = "backlog, unstarted, started or completed"; status = "done"; optional = true; text = "Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with files in `.github/workflows` waits for a run of GitHub Actions, and one without workflows and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." }
+  new { name = "checks"; category = "backlog, unstarted, started or completed"; status = "done"; optional = true; text = "Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that can trigger on a push to the default branch (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." }
 }
 
 local timestamp = new Dynamic { type = "string"; format = "date-time" }
