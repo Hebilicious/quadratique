@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/Hebilicious/quadratique/compare/v0.12.0...v0.12.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* detect Antigravity and T3 Code host variables as agent actors ([#119](https://github.com/Hebilicious/quadratique/issues/119)) ([4ac356d](https://github.com/Hebilicious/quadratique/commit/4ac356dbbd4f5683582f917a654bda84011a7601))
+
 ## [0.12.0](https://github.com/Hebilicious/quadratique/compare/v0.11.1...v0.12.0) (2026-12-06)
 
 
