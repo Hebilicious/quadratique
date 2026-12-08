@@ -39,7 +39,7 @@ pub enum State {
 pub enum Verdict {
     Passed { commit: String, checks: Vec<Check> },
     Failed { commit: String, checks: Vec<Check> },
-    Waiting,
+    Waiting { running: bool },
 }
 
 impl Verdict {
@@ -47,7 +47,7 @@ impl Verdict {
     /// runs some seconds after the push.
     pub fn of(commit: String, found: Found, expects_actions: bool) -> Verdict {
         let Found::Checks(checks) = found else {
-            return Verdict::Waiting;
+            return Verdict::Waiting { running: false };
         };
         let failed: Vec<Check> = checks
             .iter()
@@ -59,10 +59,10 @@ impl Verdict {
                 commit,
                 checks: failed,
             }
-        } else if (expects_actions && !checks.iter().any(|check| check.from_actions))
-            || checks.iter().any(|check| check.state == State::Running)
-        {
-            Verdict::Waiting
+        } else if checks.iter().any(|check| check.state == State::Running) {
+            Verdict::Waiting { running: true }
+        } else if expects_actions && !checks.iter().any(|check| check.from_actions) {
+            Verdict::Waiting { running: false }
         } else {
             Verdict::Passed { commit, checks }
         }
@@ -103,45 +103,52 @@ async fn from_github(
     else {
         return Ok(Found::Unknown);
     };
-    let Some(runs) = gh(
-        &format!("repos/{repository}/commits/{commit}/check-runs?per_page=100"),
+    let suites: Vec<CheckSuites> = read("check suites", &suites)?;
+    let suite_ids = branch_suite_ids(suites, default_branch);
+    let runs: Vec<CheckRuns> = if suite_ids.is_empty() {
+        Vec::new()
+    } else {
+        let Some(runs) = gh(
+            &format!("repos/{repository}/commits/{commit}/check-runs?per_page=100"),
+            limit,
+        )
+        .await?
+        else {
+            return Ok(Found::Unknown);
+        };
+        read("check runs", &runs)?
+    };
+    let Some(statuses) = gh(
+        &format!("repos/{repository}/commits/{commit}/status?per_page=100"),
         limit,
     )
     .await?
     else {
         return Ok(Found::Unknown);
     };
-    let statuses = gh(
-        &format!("repos/{repository}/commits/{commit}/status?per_page=100"),
-        limit,
-    )
-    .await?;
-    let Some(statuses) = statuses else {
-        return Ok(Found::Unknown);
-    };
-    let suites: Vec<CheckSuites> = read("check suites", &suites)?;
-    let runs: Vec<CheckRuns> = read("check runs", &runs)?;
     let statuses: Vec<CombinedStatus> = read("commit statuses", &statuses)?;
-    let checks = on_branch(suites, runs, statuses, default_branch);
+    let checks = checks_from(&suite_ids, runs, statuses);
     Ok(Found::Checks(checks))
 }
 
-fn on_branch(
-    suites: Vec<CheckSuites>,
-    runs: Vec<CheckRuns>,
-    statuses: Vec<CombinedStatus>,
-    branch: &str,
-) -> Vec<Check> {
-    let on_branch: Vec<u64> = suites
+fn branch_suite_ids(suites: Vec<CheckSuites>, branch: &str) -> Vec<u64> {
+    suites
         .into_iter()
         .flat_map(|page| page.check_suites)
         .filter(|suite| suite.head_branch.as_deref() == Some(branch))
         .map(|suite| suite.id)
-        .collect();
+        .collect()
+}
+
+fn checks_from(
+    suite_ids: &[u64],
+    runs: Vec<CheckRuns>,
+    statuses: Vec<CombinedStatus>,
+) -> Vec<Check> {
     let mut checks: Vec<Check> = runs
         .into_iter()
         .flat_map(|page| page.check_runs)
-        .filter(|run| on_branch.contains(&run.check_suite.id))
+        .filter(|run| suite_ids.contains(&run.check_suite.id))
         .map(Check::from)
         .collect();
     checks.extend(
@@ -151,6 +158,17 @@ fn on_branch(
             .map(Check::from),
     );
     checks
+}
+
+#[cfg(test)]
+fn on_branch(
+    suites: Vec<CheckSuites>,
+    runs: Vec<CheckRuns>,
+    statuses: Vec<CombinedStatus>,
+    branch: &str,
+) -> Vec<Check> {
+    let suite_ids = branch_suite_ids(suites, branch);
+    checks_from(&suite_ids, runs, statuses)
 }
 
 /// serde's message quotes the value it could not read, which must not reach a log.
@@ -328,7 +346,7 @@ mod tests {
         );
         assert_eq!(
             Verdict::of(C.into(), Found::Checks(vec![]), true),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
     }
 
@@ -340,7 +358,7 @@ mod tests {
         };
         assert_eq!(
             Verdict::of(C.into(), Found::Checks(vec![other_app.clone()]), true),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
         let both = vec![other_app, check("ci", State::Passed)];
         assert_eq!(
@@ -371,10 +389,13 @@ mod tests {
             check("lint", State::Passed),
             check("test", State::Running),
         ]);
-        assert_eq!(Verdict::of(C.into(), running, true), Verdict::Waiting);
+        assert_eq!(
+            Verdict::of(C.into(), running, true),
+            Verdict::Waiting { running: true }
+        );
         assert_eq!(
             Verdict::of(C.into(), Found::Unknown, false),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
     }
 

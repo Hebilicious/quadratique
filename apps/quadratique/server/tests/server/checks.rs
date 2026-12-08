@@ -55,24 +55,40 @@ fn check(name: &str, state: State) -> Check {
     }
 }
 
+#[derive(Default)]
+struct GitHubState {
+    responses: BTreeMap<String, Found>,
+    calls: Vec<String>,
+}
+
 #[derive(Clone, Default)]
-struct GitHub(Arc<Mutex<BTreeMap<String, Found>>>);
+struct GitHub(Arc<Mutex<GitHubState>>);
 
 impl GitHub {
     fn set(&self, commit: &str, checks: Vec<Check>) {
         self.0
             .lock()
             .expect("the table")
+            .responses
             .insert(commit.to_owned(), Found::Checks(checks));
     }
 
+    fn calls(&self) -> Vec<String> {
+        self.0.lock().expect("the table").calls.clone()
+    }
+
+    fn clear_calls(&self) {
+        self.0.lock().expect("the table").calls.clear();
+    }
+
     fn checks(&self) -> Checks {
-        let table = Arc::clone(&self.0);
+        let state = Arc::clone(&self.0);
         Checks::Given(Arc::new(move |web_address: &str, commit: &str| {
             assert_eq!(web_address, WEB_ADDRESS);
-            Ok(table
-                .lock()
-                .expect("the table")
+            let mut guard = state.lock().expect("the table");
+            guard.calls.push(commit.to_owned());
+            Ok(guard
+                .responses
                 .get(commit)
                 .cloned()
                 .unwrap_or(Found::Unknown))
@@ -94,6 +110,10 @@ fn author() -> Author {
 
 impl Board {
     async fn open(statuses: &[(&str, &str)], checks: Option<&str>) -> Board {
+        Board::open_every(statuses, checks, Duration::ZERO).await
+    }
+
+    async fn open_every(statuses: &[(&str, &str)], checks: Option<&str>, every: Duration) -> Board {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
         let repository = Repository::new();
@@ -145,7 +165,7 @@ impl Board {
             HANG_GUARD,
             Checking {
                 checks: github.checks(),
-                every: Duration::ZERO,
+                every,
             },
         );
         within("the first look", watcher.look()).await;
@@ -646,5 +666,65 @@ async fn a_malformed_workflow_file_fails_safe_and_waits_for_github_actions() {
     board.github.set(&landing, vec![check("ci", State::Passed)]);
     board.look().await;
     assert_eq!(board.status(&issue).await, "done");
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_commit_is_not_polled_again_before_its_cooldown_elapses() {
+    let board = Board::open_every(CODE, Some("done"), Duration::from_secs(60)).await;
+    let issue = board.issue_in_review().await;
+    let landing = board.land_with_a_workflow(&issue);
+    board.github.set(&landing, vec![]);
+
+    board.look().await;
+    board.look().await;
+
+    assert_eq!(board.status(&issue).await, "merged");
+    assert_eq!(board.github.calls(), vec![landing]);
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passed_commit_of_a_multi_commit_issue_is_not_queried_again_while_another_waits() {
+    let board = Board::open(CODE, Some("done")).await;
+    let issue = board.issue_in_review().await;
+    let first = board.land(&issue);
+    let second = board.repository.commit(
+        &board.repository.root,
+        "lexer.rs",
+        &format!("Finish headers\n\nRefs: {issue}"),
+    );
+    board.push();
+    board.github.set(&first, vec![check("ci", State::Passed)]);
+    board.github.set(&second, vec![check("ci", State::Running)]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+    assert_eq!(
+        board
+            .github
+            .calls()
+            .iter()
+            .filter(|commit| *commit == &first)
+            .count(),
+        1
+    );
+
+    board.github.clear_calls();
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "merged");
+    assert_eq!(board.github.calls(), vec![second.clone()]);
+
+    board.github.clear_calls();
+    board.github.set(&second, vec![check("ci", State::Passed)]);
+    board.look().await;
+    let (record, _) = board.issue(&issue).await;
+    assert_eq!(record.status, "done");
+    assert_eq!(board.github.calls(), vec![second.clone()]);
+    let evidence = record.evidence.expect("the move adds evidence");
+    assert!(
+        evidence.contains(&first) && evidence.contains(&second),
+        "{evidence}"
+    );
     board.stop().await;
 }
