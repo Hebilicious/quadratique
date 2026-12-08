@@ -1,10 +1,12 @@
 # Quadratique — Product Requirements Document
 
-Date: 2026-11-17 · Status: draft 1.
+Date: 2026-12-08 · Status: draft 2 (revised with [decision 0006](decisions/0006-multiplayer-architecture.md)).
 
-Quadratique is an issue tracker for **one person working with many AI agents**. It keeps every
-task, claim and change in one local server, shows the work of all agents on one board, and
-follows each task from the first idea through the merge to deployment and review.
+Quadratique is an issue tracker for **one person or a small team of trusted collaborators working
+with many AI agents**. It keeps every task, claim and change in one authoritative server (local for
+solo use, or hosted on a VPS/Docker or Cloudflare Workers + Durable Objects for a team), shows the
+work of all agents on one board, and follows each task from the first idea through the merge to
+deployment and review.
 
 ## 1. Summary
 
@@ -29,21 +31,31 @@ for decisions.
 - **G6 — Clean agent integration.** One skill in the repository and one line in `AGENTS.md`
   that points to it; no hooks, no plugins, nothing written into agent configuration.
 - **G7 — A UI a person enjoys.** List and board, keyboard first, live.
+- **G8 — Effortless solo-to-team hosting.** The same tracker runs locally offline for solo use, or
+  as a single-authority hosted board for trusted collaborators on either a VPS/Docker host or
+  Cloudflare Workers + Durable Objects (free-tier self-hosting), with portable export/import
+  (`store export` / `store import`) to move a workspace and its history between them.
 
 ### Non-goals
-- Team collaboration between several humans (roles, permissions, notifications).
+- Enterprise access control, per-field permissions, or adversarial multi-tenant RBAC between
+  humans.
+- Built-in communication features (notifications, mentions, presence, private-vs-shared view
+  permissions): external scripts and bots subscribe to the typed AcidCat `issue.changed` stream and
+  `history.query` instead.
+- Offline multi-master sync between local and remote stores.
 - Orchestrating agents (starting, steering or scheduling them).
 - Cycles, initiatives, capacity planning, SLAs.
 
 ## 3. Constraints
 
-- Local-first: runs on the developer's machine, works offline.
-- Backend in Rust.
-- Storage: **doltlite** (a SQLite fork with Dolt's versioning: commits, diffs, blame, history
-  queries), embedded in the server.
+- Local-first for solo use (works offline); single-authority hosted server for teams (no sync).
+- Backend in Rust, with a Tokio-free, wasm-compatible core shared by native and Cloudflare runtimes
+  ([decision 0006](decisions/0006-multiplayer-architecture.md)).
+- Storage: **SQLite** with an append-only event log and periodic snapshots (planned replacement for
+  the current `doltlite` store per [decision 0006](decisions/0006-multiplayer-architecture.md)).
 - Agent interface defined once as an **AcidCat** catalog
-  (https://github.com/Hebilicious/acidcat), from which the CLI, the MCP server, HTTP and the
-  page's WebMCP tools are generated.
+  (https://github.com/Hebilicious/acidcat), from which the CLI, the MCP server, HTTP (with
+  WebSocket and SSE event subscriptions), and the page's WebMCP tools are generated.
 - UI built with **heb-stack** (https://github.com/Hebilicious/heb-stack): Vue Vapor, Effect,
   XState, cssforge.
 - Quadratique was first built inside another repository under the name Quadratic. On
@@ -54,9 +66,9 @@ for decisions.
 
 | User | Needs |
 |---|---|
-| The human | One view of all work; only decisions reach them; fast triage by keyboard |
+| The human(s) | One view of all work across their agents; only decisions reach them; fast triage by keyboard |
 | Agents | The next ready task, an atomic claim, clear acceptance criteria, a short workflow text, JSON output |
-| Other tools | Import of findings (e.g. a linter or a checker), events (deploys) that move issues on after the merge |
+| Other tools | Import of findings (e.g. a linter or a checker), events (deploys) that move issues on after the merge, and subscribing to `issue.changed` / `history.query` for custom automation |
 
 ## 5. Prior art, and what Quadratique takes from it
 
@@ -68,10 +80,11 @@ for decisions.
 | **lific** | One server owning one database; a web UI and MCP built in; an identity per agent; a "workable" filter; closing with evidence | No git awareness; history as an activity log only |
 
 What Quadratique adds that none of them has:
-1. **Git and worktrees:** claims record branch and worktree; merges are seen by watching the
-   repository; commits link to issues through `Refs: ABC-12`.
+1. **Git and worktrees:** claims record branch and worktree; merges are detected by watching the
+   local repository or receiving forge webhooks; commits link to issues through `Refs: ABC-12`.
 2. **Life after the merge:** `merged` is a status, and the workflow can name more after it.
-3. **Real history:** every change is a database commit with its diff and blame.
+3. **Real history:** every change is recorded with its author, reason, and exact field diff, with
+   `--asOf` time-travel.
 4. **Findings from other tools become issues automatically** (§10).
 5. **The AcidCat interface and the heb-stack UI.**
 
@@ -79,36 +92,41 @@ What Quadratique adds that none of them has:
 
 ```
 agents (CLI, MCP) ─┐
-web UI (heb-stack) ├──▶ Quadratique server (Rust) ──▶ doltlite database (one file)
-importers, events ─┘         │
-                             └──▶ git repository (read-only: refs, commit messages)
+web UI (heb-stack) ├──▶ Quadratique runtime (local / VPS / Cloudflare DO)
+importers, hooks  ─┘         │
+                             ├──▶ quadratique-core (Rust) ──▶ SQLite (state + event log)
+                             └──▶ git signals (local repo watcher OR forge webhooks)
 ```
 
-- **One server owns the database.** The CLI, the MCP server and the web UI all talk to it;
-  the CLI starts it when it is not running. Nothing else opens the database file.
-- **One database commit per capability call that changes something.** The commit's author is the agent's identity;
-  its message is the event (`issue.claim ABC-12`, agent, branch, worktree). Each change thus
-  carries its meaning and its exact row diff.
-- **Claims are atomic** because every agent writes to the main database branch through the
-  one server, in one transaction. Database branches remain available for other uses (trying
-  a bulk re-plan, then merging or dropping it).
+- **One authoritative server owns the workspace database.** The CLI, the MCP server, the web UI
+  and external subscribers all talk to it. Nothing else opens the database file.
+- **One recorded event per capability call that changes something.** Each mutation writes current
+  state and appends an immutable event (author, timestamp, operation, reason, exact field diffs)
+  in one SQLite transaction. Internal patches stay private to the store; external automation
+  consumes the typed `issue.changed` stream and `history.query`.
+- **Claims are atomic** because every agent writes through the single workspace authority (a single
+  writer on native SQLite, or a single-threaded Durable Object on Cloudflare) in one transaction.
 - **Numbered IDs** (`ABC-12`) come from the server; they never change.
-- **Live updates:** the server broadcasts each committed change (`issue.changed`) to the UI
-  and to `watch` on the CLI.
-- **Remote access:** the local listener answers only processes of the account that runs the
-  server, and every administration capability is there (on macOS and Windows, see
-  [decision 0003](decisions/0003-the-caller-check-on-macos-and-windows.md)). The rest is planned
-  and not built: a browser on another device of the user's tailnet holds a session that the user
-  approved on the machine that runs the server. An agent off the tailnet uses MCP over the
-  internet with an agent token, through a backend that serves nothing else. Each ingress has its
-  own backend. Agent tokens can be created and revoked, but no route accepts one yet.
+- **Live updates:** the server streams each committed event (`issue.changed`, typed and versioned by
+  AcidCat) to the UI, CLI `watch`, and external automation over AcidCat WebSockets or SSE.
+- **Local vs. hosted access:**
+  - In **local solo mode**, CLI and MCP connect over a `0600` Unix socket in the private data
+    folder and the web UI uses a paired bearer token over local TCP
+    ([0004](decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md),
+    [0005](decisions/0005-explicit-start-and-a-proxy-origin.md)).
+  - In **hosted multiplayer mode**, every request authenticates to a verified workspace user. See
+    [decision 0006](decisions/0006-multiplayer-architecture.md) for auth, storage, hosted forge
+    integration, and Durable Object cold-history sharding.
 
 ## 7. Data model
 
-- **Workspace → project → issue.** A project has a prefix (`ABC`).
+- **Workspace → project → issue.** A project has a prefix (`ABC`) and an optional canonical
+  repository remote (`github.com/owner/repo`, falling back to a local path when a repo has no
+  remote).
 - **Issue fields:** title; status; priority (0 none, 1 urgent … 4 low); labels; parent
   (sub-issues, any depth); milestone; sort order (a float); due date (optional);
-  assignee (the human or an agent); claim (agent, branch, worktree, since).
+  assignee (any human, a specific user, or an agent role); claim (verified user + agent metadata,
+  branch, optional head SHA, worktree, since).
 - **Body as separate fields**, never markers in one text: description, acceptance criteria,
   notes, evidence. The acceptance criteria are required when an issue is created.
 - **Relations:** `blocks`, `related`, `duplicate`, `discovered-from`, `stacked-on`. Only
@@ -117,7 +135,8 @@ importers, events ─┘         │
 - **Ready** is computed, never stored, and fails closed: an unclear blocker blocks.
 - **Status categories:** backlog, unstarted, started, completed, canceled; each project names
   its statuses inside them.
-- **Events** on every issue; every actor has an identity.
+- **Actor identity:** every human and agent actor carries an identity (OS login in solo mode;
+  verified workspace user plus self-declared agent metadata in hosted mode).
 
 ## 8. Lifecycle
 
@@ -130,9 +149,10 @@ Default workflow for a code project:
   after `merged`, and a script, an agent or the human moves the issue on to done; a project
   with no such step is done at merge. Work to check after the merge is a new issue that the
   first one blocks, so it becomes ready when the first is done.
-- **Merge detection** without git hooks: the server watches the repository's refs (polling or
-  a file watch on `.git/refs`) and matches the `Refs: ABC-12` trailer in commit messages and
-  the issue ID in branch names (`abc-12-short-title`).
+- **Merge and check detection** without git hooks: local mode watches repository refs and checks,
+  and hosted mode pairs forge webhooks with forge API reads through the same landing and check
+  handlers ([decision 0006](decisions/0006-multiplayer-architecture.md)). Both match `Refs: ABC-12`
+  trailers and issue IDs in branch names (`abc-12-short-title`).
 
 ## 9. Agent interface (AcidCat catalog, first draft)
 
@@ -143,21 +163,20 @@ Default workflow for a code project:
 | `issue.get` | yes | One issue with relations and events |
 | `issue.create` | no | Create; idempotent with a client key |
 | `issue.update` | no | Change fields or status |
-| `issue.claim` | no | Atomic; fails if held; records agent, branch, worktree. An MCP session that runs outside the worktree names it (`worktree`) and then acts from it. Planned, not built: a remote agent gives its branch, has no worktree, and its token is the holder |
+| `issue.claim` | no | Atomic; fails if held; records actor (OS login in solo mode; verified user in hosted mode, plus agent metadata), branch, and worktree. An MCP session outside the worktree names it (`worktree`) and acts from it |
 | `issue.release` | no | Give a claim back |
 | `issue.link` | no | Add or remove a relation |
 | `issue.finish` | no | Finish with evidence (what was checked); named `issue.close` before 0.2 |
 | `issue.import` | no | Import the issues of another system (a linter, a checker, a scanner, an error tracker): each key becomes an issue; a complete import finishes the issues whose key is gone |
-| `issue.advance` | no | On the machine that runs the server: move to a later status every issue that landed up to a commit of the default branch and waits after the merge (for a deploy script) |
+| `issue.advance` | no | Move to a later status every issue that landed up to a commit of the default branch and waits after the merge (local git ancestry in solo mode; forge compare API with authenticated token in hosted mode) |
 | `history.query` | yes | Changes to an issue or the board, as of a time or commit, with authors |
 | `workspace.instructions` | yes | The command reference for agents, and who the caller is |
-| `token.create` | no | On the machine that runs the server: a token for one agent (a label), written only to a new file |
-| `token.list` | yes | On the machine that runs the server: every token's label and dates, never its value |
-| `token.revoke` | no | On the machine that runs the server: end a token |
-| `session.approve` | no | Planned, not built. On the machine that runs the server: approve the tailnet browser session that shows a pairing code |
-| `session.list` | yes | Planned, not built. On the machine that runs the server: every browser session's label, origin and dates |
-| `session.revoke` | no | Planned, not built. On the machine that runs the server: end a browser session and its live streams |
-| event `issue.changed` | – | Live stream for the UI and `watch` |
+| `token.create` | no | Create a token for an agent or automation (on the machine that runs the server in solo mode; authenticated user/admin in hosted mode), written only to a new `0600` file locally, never printed to stdout |
+| `token.list` | yes | Every token's label and dates, never its value (local machine in solo mode; caller's tokens / admin in hosted mode) |
+| `token.revoke` | no | End a token and close its open live streams (local machine in solo mode; caller's tokens / admin in hosted mode) |
+| `session.list` | yes | Hosted OAuth mode (planned): list the caller's active browser sessions and dates |
+| `session.revoke` | no | Hosted OAuth mode (planned): end a browser session and close its open live streams |
+| event `issue.changed` | – | Live stream for the UI, `watch`, and external automation |
 
 - **Discovery**, in three steps, each read only when it is needed: one line in a repository's
   `AGENTS.md` ("We use Quadratique for issues: every task is an issue there. Use the
@@ -165,8 +184,8 @@ Default workflow for a code project:
   skill in the repository's skills folder, which says when to use Quadratique and how the work
   flows from a plan to a merge; and `quadratique instructions`, which prints the commands and who
   the caller is. Nothing else is written into agent configuration.
-- The CLI derives the project, branch and worktree from the working directory
-  (`git rev-parse --git-common-dir`, `--abbrev-ref HEAD`).
+- The CLI derives the project, canonical remote, branch and worktree from the working directory
+  (`git rev-parse --git-common-dir`, `--abbrev-ref HEAD`, `git remote get-url`).
 - Every command takes `--json`.
 
 ## 10. Issue import
@@ -227,8 +246,9 @@ change is kept only if the scores improve. The harness and the latest results ar
 | M4 | Git awareness: ref watcher, `Refs:` trailers, branch names, `merged` | Merging a branch moves its issue to `merged` with no manual step |
 | M5 | The findings importer | Checker findings open and close issues |
 | M6 | Evaluation harness against lific and Beads | Quadratique wins or ties on every measure but two, which were accepted: one setup step more than Beads (since then tied), and a whole MCP tool list larger than lific's |
-| M7 | Remote access, in parts that can each be the last. Part 0: spikes of the ingress and the claude.ai connector. Part 1, private: a local listener for the server's own account only (the kernel names the caller's account; no secret), agent tokens, the board on a tailnet browser with an approved session. Part 2: MCP on the internet for a cloud agent, with an agent token, only after Part 0 and an explicit go-ahead. Part 3: a move by commit, `issue.advance`, a local command: "every issue that landed up to this commit moves to this status". Built: Part 1's local listener and agent tokens, and Part 3. Not built: the tailnet browser board, Part 0 and Part 2 | A phone and a cloud agent use the same board; a deploy script moves the issues of the commit it deployed |
+| M7 | Remote access (superseded for multiplayer by M9 / [decision 0006](decisions/0006-multiplayer-architecture.md)). Built from M7: Part 1's local listener (later replaced by [0004](decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md)) and agent tokens, and Part 3's `issue.advance` | Deploy scripts advance issues by commit; remaining remote access moves to M9 |
 | M8 | Quadratique in T3 Code (proposal): a tracker for T3's issues feature that reads and writes through the `web` target as the human; threads linked to the issues their agents claim | In T3 on a phone, the human lists a project's issues, opens one with its notes, moves it, and sees the thread that claimed it with no manual link |
+| M9 | Multiplayer & unified SQLite store ([decision 0006](decisions/0006-multiplayer-architecture.md); `ACID-109` done, prerequisite `ACID-127`): SQLite event-log store + `store export`/`import`, shared wasm-safe core, forge webhooks + API for hosted mode, verified user auth, and VPS/Docker + Cloudflare Workers/DO hosting | Trusted collaborators and their agents share one hosted board (free on Cloudflare or self-hosted on a VPS) with live updates, forge landings/checks, and full `--asOf` history |
 
 ## 14. Success metrics
 
@@ -241,7 +261,8 @@ change is kept only if the scores improve. The harness and the latest results ar
 
 | Risk | Mitigation |
 |---|---|
-| doltlite is young | Backups of the single file; its SQLite API keeps a path back to plain SQLite |
-| The server is not running | The CLI starts it; a user service keeps it up |
+| Event-log drift from materialized SQLite state | Replay-equivalence tests proving the event log reproduces current state ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
+| Cloudflare Free-tier limits | DO-tuned SQLite schema + warm read cache, AcidCat WebSocket hibernation, cold history epochs, and VPS/Docker alternative ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
+| Local server is not running | Explicit `quadratique server start` (agents start it themselves); documented user service keeps it up |
 | Agents ignore the tracker | `instructions` is short; `issue.ready` is the easiest way to find work |
-| Scope creep toward orchestration | Non-goals; the evaluation measures only tracking |
+| Scope creep toward orchestration or team chat | Non-goals; evaluation measures only tracking; typed `issue.changed` stream handles external notifications/automation |

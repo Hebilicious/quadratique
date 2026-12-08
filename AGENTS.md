@@ -13,9 +13,13 @@ We use Quadratique for issues: every task is an issue there. Use the `quadratiqu
 
 ## No code for earlier releases
 
-Quadratique supports only its current release: people upgrade the command line, the server, the web app and the skill together. Never add code that detects, talks to, or imports from an earlier release: an older server or control version, an earlier file layout, or data a browser kept. The only upgrade paths are the store's schema migrations and `init` replacing an earlier skill text.
+Quadratique supports only its current release: people upgrade the command line, the server, the web app and the skill together. Never add code that detects, talks to, or imports from an earlier release: an older server or control version, an earlier file layout, or data a browser kept. The only upgrade paths are the store's schema migrations, `init` replacing an earlier skill text, and the narrow exceptions recorded in [decision 0006](docs/decisions/0006-multiplayer-architecture.md):
 
-When a rename changes what the store holds (a table, a column, a value), a schema migration renames it in the store too, so the store's names match the code's. Never keep an old name in the store to avoid a migration.
+- versioned patch and snapshot upcasters for reading the immutable append-only event log (live current-state tables still rename on every migration, as below);
+- the one-time `CTLD` header check that refuses an unmigrated `workspace.db` and prints the standalone `quadratique-migrate-doltlite` + `store import` command;
+- portable `store export` / `store import` in the current release's bundle format.
+
+When a rename changes what the store holds (a table, a column, a value), a schema migration renames it in the live store tables too, so their names match the code's. Never keep an old name in live tables to avoid a migration.
 
 ## The skill and the store
 
