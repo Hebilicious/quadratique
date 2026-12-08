@@ -33,7 +33,8 @@ for decisions.
 - **G7 — A UI a person enjoys.** List and board, keyboard first, live.
 - **G8 — Effortless solo-to-team hosting.** The same tracker runs locally offline for solo use, or
   as a single-authority hosted board for trusted collaborators on either a VPS/Docker host or
-  Cloudflare Workers + Durable Objects (free-tier self-hosting).
+  Cloudflare Workers + Durable Objects (free-tier self-hosting), with portable export/import
+  (`store export` / `store import`) to move a workspace and its history between them.
 
 ### Non-goals
 - Enterprise access control, per-field permissions, or adversarial multi-tenant RBAC between
@@ -105,16 +106,16 @@ importers, hooks  ─┘         │
 - **Claims are atomic** because every agent writes through the single workspace authority (a single
   writer on native SQLite, or a single-threaded Durable Object on Cloudflare) in one transaction.
 - **Numbered IDs** (`ABC-12`) come from the server; they never change.
-- **Live updates:** the server streams each committed event (`issue.changed`) to the UI, CLI
-  `watch`, and external consumers over AcidCat WebSockets or SSE.
+- **Live updates:** the server streams each committed event (`issue.changed`, typed and versioned by
+  AcidCat) to the UI, CLI `watch`, and external automation over AcidCat WebSockets or SSE.
 - **Local vs. hosted access:**
   - In **local solo mode**, CLI and MCP connect over a `0600` Unix socket in the private data
     folder and the web UI uses a paired bearer token over local TCP
     ([0004](decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md),
     [0005](decisions/0005-explicit-start-and-a-proxy-origin.md)).
   - In **hosted multiplayer mode**, every request authenticates to a verified workspace user. See
-    [decision 0006](decisions/0006-multiplayer-architecture.md) for auth, storage, unified git
-    handling, and Durable Object horizontal sharding.
+    [decision 0006](decisions/0006-multiplayer-architecture.md) for auth, storage, hosted forge
+    integration, and Durable Object cold-history sharding.
 
 ## 7. Data model
 
@@ -133,6 +134,8 @@ importers, hooks  ─┘         │
 - **Ready** is computed, never stored, and fails closed: an unclear blocker blocks.
 - **Status categories:** backlog, unstarted, started, completed, canceled; each project names
   its statuses inside them.
+- **Actor identity:** every human and agent actor carries an identity (OS login in solo mode;
+  verified workspace user plus self-declared agent metadata in hosted mode).
 
 ## 8. Lifecycle
 
@@ -146,9 +149,9 @@ Default workflow for a code project:
   with no such step is done at merge. Work to check after the merge is a new issue that the
   first one blocks, so it becomes ready when the first is done.
 - **Merge and check detection** without git hooks: local mode watches repository refs and checks,
-  and hosted mode ingests forge webhooks through the same landing and check handlers
-  ([decision 0006](decisions/0006-multiplayer-architecture.md)). Both match `Refs: ABC-12` trailers
-  and issue IDs in branch names (`abc-12-short-title`).
+  and hosted mode pairs forge webhooks with forge API reads through the same landing and check
+  handlers ([decision 0006](decisions/0006-multiplayer-architecture.md)). Both match `Refs: ABC-12`
+  trailers and issue IDs in branch names (`abc-12-short-title`).
 
 ## 9. Agent interface (AcidCat catalog, first draft)
 
@@ -159,17 +162,19 @@ Default workflow for a code project:
 | `issue.get` | yes | One issue with relations and events |
 | `issue.create` | no | Create; idempotent with a client key |
 | `issue.update` | no | Change fields or status |
-| `issue.claim` | no | Atomic; fails if held; records verified user, agent metadata, branch, and worktree. An MCP session outside the worktree names it (`worktree`) and acts from it |
+| `issue.claim` | no | Atomic; fails if held; records actor (OS login in solo mode; verified user in hosted mode, plus agent metadata), branch, and worktree. An MCP session outside the worktree names it (`worktree`) and acts from it |
 | `issue.release` | no | Give a claim back |
 | `issue.link` | no | Add or remove a relation |
 | `issue.finish` | no | Finish with evidence (what was checked); named `issue.close` before 0.2 |
 | `issue.import` | no | Import the issues of another system (a linter, a checker, a scanner, an error tracker): each key becomes an issue; a complete import finishes the issues whose key is gone |
-| `issue.advance` | no | Move to a later status every issue that landed up to a commit of the default branch and waits after the merge (for a deploy script; local socket in solo mode, authenticated token in hosted mode) |
+| `issue.advance` | no | Move to a later status every issue that landed up to a commit of the default branch and waits after the merge (local git ancestry in solo mode; forge compare API with authenticated token in hosted mode) |
 | `history.query` | yes | Changes to an issue or the board, as of a time or commit, with authors |
 | `workspace.instructions` | yes | The command reference for agents, and who the caller is |
 | `token.create` | no | Create a token for an agent or automation (written only to a new file or shown once on creation) |
 | `token.list` | yes | Every token's label and dates, never its value |
-| `token.revoke` | no | End a token |
+| `token.revoke` | no | End a token and close its open live streams |
+| `session.list` | yes | Hosted OAuth mode (planned): list active browser sessions and dates |
+| `session.revoke` | no | Hosted OAuth mode (planned): end a browser session and close its open live streams |
 | event `issue.changed` | – | Live stream for the UI, `watch`, and external automation |
 
 - **Discovery**, in three steps, each read only when it is needed: one line in a repository's
@@ -242,7 +247,7 @@ change is kept only if the scores improve. The harness and the latest results ar
 | M6 | Evaluation harness against lific and Beads | Quadratique wins or ties on every measure but two, which were accepted: one setup step more than Beads (since then tied), and a whole MCP tool list larger than lific's |
 | M7 | Remote access (superseded for multiplayer by M9 / [decision 0006](decisions/0006-multiplayer-architecture.md)). Built from M7: agent tokens and `issue.advance` | Deploy scripts advance issues by commit; remaining remote access moves to M9 |
 | M8 | Quadratique in T3 Code (proposal): a tracker for T3's issues feature that reads and writes through the `web` target as the human; threads linked to the issues their agents claim | In T3 on a phone, the human lists a project's issues, opens one with its notes, moves it, and sees the thread that claimed it with no manual link |
-| M9 | Multiplayer & unified SQLite store ([decision 0006](decisions/0006-multiplayer-architecture.md), prerequisite `ACID-109`): SQLite event-log store, shared core, unified git/webhook model, verified user auth, and VPS/Docker + Cloudflare Workers/DO hosting | Trusted collaborators and their agents share one hosted board (free on Cloudflare or self-hosted on a VPS) with live updates, webhook landings/checks, and full `--asOf` history |
+| M9 | Multiplayer & unified SQLite store ([decision 0006](decisions/0006-multiplayer-architecture.md), prerequisite `ACID-109`): SQLite event-log store + `store export`/`import`, shared core, forge webhooks + API for hosted mode, verified user auth, and VPS/Docker + Cloudflare Workers/DO hosting | Trusted collaborators and their agents share one hosted board (free on Cloudflare or self-hosted on a VPS) with live updates, forge landings/checks, and full `--asOf` history |
 
 ## 14. Success metrics
 
@@ -256,7 +261,7 @@ change is kept only if the scores improve. The harness and the latest results ar
 | Risk | Mitigation |
 |---|---|
 | Event-log drift from materialized SQLite state | Replay-equivalence tests proving the event log reproduces current state ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
-| Cloudflare Free-tier limits | Plain SQLite event log, AcidCat WebSocket hibernation, horizontal sharding design, and VPS/Docker alternative ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
+| Cloudflare Free-tier limits | DO-tuned SQLite schema + warm read cache, AcidCat WebSocket hibernation, cold history epochs, and VPS/Docker alternative ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
 | Local server is not running | Explicit `quadratique server start` (agents start it themselves); documented user service keeps it up |
 | Agents ignore the tracker | `instructions` is short; `issue.ready` is the easiest way to find work |
 | Scope creep toward orchestration or team chat | Non-goals; evaluation measures only tracking; open event log handles external notifications/automation |
