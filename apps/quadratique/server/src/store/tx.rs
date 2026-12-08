@@ -2,7 +2,7 @@ use super::engine::{Cells, execute, text_param};
 use super::error::{Kind, StoreError};
 use super::json::{canonical, canonical_opt};
 use super::types::{
-    ImportedLink, IssueCreated, IssueFields, NewIssue, Project, ProjectChanges, Workflow,
+    ImportedLink, IssueCreated, IssueFields, KeyOwner, NewIssue, Project, ProjectChanges, Workflow,
 };
 use super::view::View;
 use doltlite::Value;
@@ -12,8 +12,8 @@ use std::ops::Deref;
 pub struct Tx<'c> {
     view: View<'c>,
     now: String,
-    created: BTreeSet<String>,
-    revised: BTreeSet<String>,
+    created: BTreeSet<i64>,
+    revised: BTreeSet<i64>,
     reason: Option<String>,
 }
 
@@ -55,25 +55,25 @@ impl<'c> Tx<'c> {
         for id in self.revised.difference(&self.created) {
             self.execute(
                 "UPDATE issues SET revision = revision + 1, updated_at = ? WHERE id = ?",
-                &[self.now.as_str().into(), id.as_str().into()],
+                &[self.now.as_str().into(), (*id).into()],
             )?;
         }
         Ok(self.reason)
     }
 
     pub fn create_project(&mut self, project: &Project) -> Result<(), StoreError> {
-        if self
-            .row(
-                "SELECT 1 FROM projects WHERE key = ?",
-                &[project.key.as_str().into()],
-            )?
-            .is_some()
-        {
-            return Err(StoreError::ProjectExists(project.key.clone()));
-        }
+        self.create_project_taking_key(project, false).map(|_| ())
+    }
+
+    pub fn create_project_taking_key(
+        &mut self,
+        project: &Project,
+        take_key: bool,
+    ) -> Result<Option<String>, StoreError> {
         if let Some(repository) = &project.repository {
-            self.refuse_bound_repository(&project.key, repository)?;
+            self.refuse_bound_repository(None, repository)?;
         }
+        let taken_from = self.take_or_reserve_key(&project.key, None, take_key)?;
         self.execute(
             "INSERT INTO projects (key, name, repository, default_branch, moves, extra) \
              VALUES (?, ?, ?, ?, ?, ?)",
@@ -86,7 +86,94 @@ impl<'c> Tx<'c> {
                 canonical("extra", &project.extra)?.into(),
             ],
         )?;
-        self.write_statuses(&project.key, &project.workflow)
+        let project_id = self.connection.last_insert_rowid();
+        self.write_statuses(project_id, &project.workflow)?;
+        Ok(taken_from)
+    }
+
+    pub fn rename_project(
+        &mut self,
+        project: &str,
+        new_key: &str,
+        take_key: bool,
+    ) -> Result<Option<String>, StoreError> {
+        let project_id = self.require_project_id(project)?;
+        let current_key = self
+            .project_key(project_id)?
+            .ok_or_else(|| StoreError::NotFound {
+                kind: Kind::Project,
+                id: project.to_owned(),
+            })?;
+        if current_key == new_key {
+            return Ok(None);
+        }
+        let taken_from = self.take_or_reserve_key(new_key, Some(project_id), take_key)?;
+        self.execute(
+            "UPDATE projects SET key = ? WHERE id = ?",
+            &[new_key.into(), project_id.into()],
+        )?;
+        self.execute(
+            "INSERT OR REPLACE INTO project_old_keys (key, project_id) VALUES (?, ?)",
+            &[current_key.as_str().into(), project_id.into()],
+        )?;
+        Ok(taken_from)
+    }
+
+    fn take_or_reserve_key(
+        &mut self,
+        key: &str,
+        self_project_id: Option<i64>,
+        take_key: bool,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(owner) = self.key_owner(key)? else {
+            return Ok(None);
+        };
+        if self_project_id == Some(owner.project_id) {
+            self.execute("DELETE FROM project_old_keys WHERE key = ?", &[key.into()])?;
+            return Ok(None);
+        }
+        if !take_key {
+            return Err(StoreError::KeyReserved(owner.current_key));
+        }
+        Ok(Some(self.release_key(&owner, key)?))
+    }
+
+    fn release_key(&mut self, owner: &KeyOwner, key: &str) -> Result<String, StoreError> {
+        if !owner.is_current {
+            self.execute("DELETE FROM project_old_keys WHERE key = ?", &[key.into()])?;
+            return Ok(owner.current_key.clone());
+        }
+        let replacement = self.next_derived_key(&owner.current_key)?;
+        self.execute(
+            "UPDATE projects SET key = ? WHERE id = ?",
+            &[replacement.as_str().into(), owner.project_id.into()],
+        )?;
+        Ok(replacement)
+    }
+
+    fn next_derived_key(&self, base: &str) -> Result<String, StoreError> {
+        for suffix_number in 2u64.. {
+            let suffix = suffix_number.to_string();
+            let prefix_len = 10usize.saturating_sub(suffix.len()).max(1).min(base.len());
+            let candidate = format!("{}{}", &base[..prefix_len], suffix);
+            if self.key_owner(&candidate)?.is_none() {
+                return Ok(candidate);
+            }
+        }
+        unreachable!("unbounded integer suffix search")
+    }
+
+    pub fn held_claim_issues(&self, project_id: i64) -> Result<Vec<String>, StoreError> {
+        Ok(self
+            .rows(
+                "SELECT p.key || '-' || i.number FROM issues i \
+                 JOIN projects p ON p.id = i.project_id \
+                 WHERE i.project_id = ? AND i.claim_holder IS NOT NULL ORDER BY i.number",
+                &[project_id.into()],
+            )?
+            .iter()
+            .map(|row| Cells(row).text(0))
+            .collect())
     }
 
     pub fn update_project(
@@ -94,9 +181,9 @@ impl<'c> Tx<'c> {
         key: &str,
         changes: &ProjectChanges,
     ) -> Result<(), StoreError> {
-        self.require_project(key)?;
+        let project_id = self.require_project_id(key)?;
         if let Some(Some(repository)) = &changes.repository {
-            self.refuse_bound_repository(key, repository)?;
+            self.refuse_bound_repository(Some(project_id), repository)?;
         }
         let extra = changes
             .extra
@@ -122,9 +209,9 @@ impl<'c> Tx<'c> {
             if let Some(value) = value {
                 self.execute(
                     &format!(
-                        "UPDATE projects SET {column} = ?1 WHERE key = ?2 AND {column} IS NOT ?1"
+                        "UPDATE projects SET {column} = ?1 WHERE id = ?2 AND {column} IS NOT ?1"
                     ),
-                    &[value, key.into()],
+                    &[value, project_id.into()],
                 )?;
             }
         }
@@ -132,21 +219,27 @@ impl<'c> Tx<'c> {
     }
 
     pub fn replace_workflow(&mut self, key: &str, workflow: &Workflow) -> Result<(), StoreError> {
-        self.require_project(key)?;
+        let project_id = self.require_project_id(key)?;
         self.execute(
-            "UPDATE projects SET moves = ?1 WHERE key = ?2 AND moves IS NOT ?1",
-            &[canonical("moves", &workflow.moves)?.into(), key.into()],
+            "UPDATE projects SET moves = ?1 WHERE id = ?2 AND moves IS NOT ?1",
+            &[
+                canonical("moves", &workflow.moves)?.into(),
+                project_id.into(),
+            ],
         )?;
-        self.execute("DELETE FROM statuses WHERE project = ?", &[key.into()])?;
-        self.write_statuses(key, workflow)
+        self.execute(
+            "DELETE FROM statuses WHERE project_id = ?",
+            &[project_id.into()],
+        )?;
+        self.write_statuses(project_id, workflow)
     }
 
-    fn write_statuses(&self, key: &str, workflow: &Workflow) -> Result<(), StoreError> {
+    fn write_statuses(&self, project_id: i64, workflow: &Workflow) -> Result<(), StoreError> {
         for (position, status) in workflow.statuses.iter().enumerate() {
             self.execute(
-                "INSERT INTO statuses (project, key, name, category, position) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO statuses (project_id, key, name, category, position) VALUES (?, ?, ?, ?, ?)",
                 &[
-                    key.into(),
+                    project_id.into(),
                     status.key.as_str().into(),
                     status.name.as_str().into(),
                     status.category.as_str().into(),
@@ -157,83 +250,92 @@ impl<'c> Tx<'c> {
         Ok(())
     }
 
-    fn refuse_bound_repository(&self, key: &str, repository: &str) -> Result<(), StoreError> {
-        let bound = self.row(
-            "SELECT key FROM projects WHERE repository = ? AND key <> ?",
-            &[repository.into(), key.into()],
-        )?;
+    fn refuse_bound_repository(
+        &self,
+        project_id: Option<i64>,
+        repository: &str,
+    ) -> Result<(), StoreError> {
+        let bound = match project_id {
+            Some(project_id) => self.row(
+                "SELECT key FROM projects WHERE repository = ? AND id <> ?",
+                &[repository.into(), project_id.into()],
+            )?,
+            None => self.row(
+                "SELECT key FROM projects WHERE repository = ?",
+                &[repository.into()],
+            )?,
+        };
         match bound {
             Some(row) => Err(StoreError::RepositoryBound(Cells(&row).text(0))),
             None => Ok(()),
         }
     }
 
-    fn require_project(&self, key: &str) -> Result<(), StoreError> {
-        match self.row("SELECT 1 FROM projects WHERE key = ?", &[key.into()])? {
-            Some(_) => Ok(()),
-            None => Err(StoreError::NotFound {
+    pub(crate) fn require_project_id(&self, key: &str) -> Result<i64, StoreError> {
+        self.resolve_project_id(key)?
+            .ok_or_else(|| StoreError::NotFound {
                 kind: Kind::Project,
                 id: key.to_owned(),
-            }),
-        }
+            })
     }
 
-    pub(crate) fn require_issue(&self, id: &str) -> Result<(), StoreError> {
-        match self.row("SELECT 1 FROM issues WHERE id = ?", &[id.into()])? {
-            Some(_) => Ok(()),
-            None => Err(StoreError::NotFound {
+    pub(crate) fn require_issue_id(&self, id: &str) -> Result<i64, StoreError> {
+        self.resolve_issue_id(id)?
+            .ok_or_else(|| StoreError::NotFound {
                 kind: Kind::Issue,
                 id: id.to_owned(),
-            }),
-        }
+            })
     }
 
     pub fn create_issue(&mut self, issue: &NewIssue) -> Result<IssueCreated, StoreError> {
-        if let Some(key) = &issue.client_key {
-            let existing = self.row(
-                "SELECT id FROM issues WHERE client_key = ?",
-                &[key.as_str().into()],
-            )?;
-            if let Some(row) = existing {
-                return Ok(IssueCreated::Existing(Cells(&row).text(0)));
-            }
+        if let Some(key) = &issue.client_key
+            && let Some(existing) = self.keyed_issue(key)?
+        {
+            return Ok(IssueCreated::Existing(existing.id));
         }
-        let numbered = self.row(
-            "UPDATE projects SET next_number = next_number + 1 WHERE key = ? RETURNING next_number - 1",
-            &[issue.project.as_str().into()],
-        )?;
-        let Some(numbered) = numbered else {
-            return Err(StoreError::NotFound {
+        let project_id = self.require_project_id(&issue.project)?;
+        let parent_id = issue
+            .parent
+            .as_deref()
+            .map(|parent| self.require_issue_id(parent))
+            .transpose()?;
+        let numbered = self
+            .row(
+                "UPDATE projects SET next_number = next_number + 1 WHERE id = ? \
+                 RETURNING key, next_number - 1",
+                &[project_id.into()],
+            )?
+            .ok_or_else(|| StoreError::NotFound {
                 kind: Kind::Project,
                 id: issue.project.clone(),
-            });
-        };
-        let number = Cells(&numbered).int(0);
-        let id = format!("{}-{number}", issue.project);
+            })?;
+        let cells = Cells(&numbered);
+        let project_key = cells.text(0);
+        let number = cells.int(1);
+        let id = format!("{project_key}-{number}");
         let order = match issue.order {
             Some(order) => order,
             None => self
                 .row(
-                    "SELECT coalesce(max(sort_order), 0) + 1 FROM issues WHERE project = ?",
-                    &[issue.project.as_str().into()],
+                    "SELECT coalesce(max(sort_order), 0) + 1 FROM issues WHERE project_id = ?",
+                    &[project_id.into()],
                 )?
                 .map(|row| Cells(&row).real(0))
                 .unwrap_or(1.0),
         };
         self.execute(
-            "INSERT INTO issues (id, project, number, title, status, priority, assignee, parent, \
+            "INSERT INTO issues (project_id, number, title, status, priority, assignee, parent_id, \
              milestone, sort_order, due, description, acceptance, \
              client_key, client_request, created_by, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             &[
-                id.as_str().into(),
-                issue.project.as_str().into(),
+                project_id.into(),
                 number.into(),
                 issue.title.as_str().into(),
                 issue.status.as_str().into(),
                 issue.priority.into(),
                 text_param(canonical_opt("assignee", issue.assignee.as_deref())?.as_deref()),
-                text_param(issue.parent.as_deref()),
+                parent_id.map(Value::from).unwrap_or(Value::Null),
                 text_param(issue.milestone.as_deref()),
                 order.into(),
                 text_param(issue.due.as_deref()),
@@ -248,28 +350,33 @@ impl<'c> Tx<'c> {
                 self.now.as_str().into(),
             ],
         )?;
-        self.insert_labels(&id, &issue.labels)?;
+        let issue_id = self.connection.last_insert_rowid();
+        self.insert_labels_by_id(issue_id, &issue.labels)?;
         if let Some(note) = &issue.notes {
-            self.add_note(&id, note, &issue.created_by)?;
+            self.add_note_by_id(issue_id, note, &issue.created_by)?;
         }
-        self.created.insert(id.clone());
+        self.created.insert(issue_id);
         Ok(IssueCreated::Created(id))
     }
 
-    fn set_column(&mut self, id: &str, column: &str, value: Value) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+    fn set_column_by_id(
+        &mut self,
+        issue_id: i64,
+        column: &str,
+        value: Value,
+    ) -> Result<bool, StoreError> {
         let changed = self.execute(
             &format!("UPDATE issues SET {column} = ?1 WHERE id = ?2 AND {column} IS NOT ?1"),
-            &[value, id.into()],
+            &[value, issue_id.into()],
         )? > 0;
         if changed {
-            self.revised.insert(id.to_owned());
+            self.revised.insert(issue_id);
         }
         Ok(changed)
     }
 
     pub fn update_fields(&mut self, id: &str, fields: &IssueFields) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
         let assignee = match &fields.assignee {
             Some(assignee) => Some(text_param(
                 canonical_opt("assignee", assignee.as_deref())?.as_deref(),
@@ -292,41 +399,57 @@ impl<'c> Tx<'c> {
         let mut changed = false;
         for (column, value) in updates {
             if let Some(value) = value {
-                changed |= self.set_column(id, column, value)?;
+                changed |= self.set_column_by_id(issue_id, column, value)?;
             }
         }
         Ok(changed)
     }
 
     pub fn add_note(&mut self, id: &str, text: &str, author: &str) -> Result<(), StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
+        self.add_note_by_id(issue_id, text, author)
+    }
+
+    fn add_note_by_id(
+        &mut self,
+        issue_id: i64,
+        text: &str,
+        author: &str,
+    ) -> Result<(), StoreError> {
         self.execute(
-            "INSERT INTO notes (issue, number, text, author, at) \
-             SELECT ?1, coalesce(max(number), 0) + 1, ?2, ?3, ?4 FROM notes WHERE issue = ?1",
+            "INSERT INTO notes (issue_id, number, text, author, at) \
+             SELECT ?1, coalesce(max(number), 0) + 1, ?2, ?3, ?4 FROM notes WHERE issue_id = ?1",
             &[
-                id.into(),
+                issue_id.into(),
                 text.into(),
                 canonical("note author", author)?.into(),
                 self.now.as_str().into(),
             ],
         )?;
-        self.revised.insert(id.to_owned());
+        self.revised.insert(issue_id);
         Ok(())
     }
 
     pub fn set_status(&mut self, id: &str, status: &str) -> Result<bool, StoreError> {
-        self.set_column(id, "status", status.into())
+        let issue_id = self.require_issue_id(id)?;
+        self.set_column_by_id(issue_id, "status", status.into())
     }
 
     pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<bool, StoreError> {
-        if let Some(parent) = parent {
-            self.require_issue(parent)?;
-        }
-        self.set_column(id, "parent", text_param(parent))
+        let issue_id = self.require_issue_id(id)?;
+        let parent_id = parent
+            .map(|parent| self.require_issue_id(parent))
+            .transpose()?;
+        self.set_column_by_id(
+            issue_id,
+            "parent_id",
+            parent_id.map(Value::from).unwrap_or(Value::Null),
+        )
     }
 
     pub fn set_order(&mut self, id: &str, order: f64) -> Result<bool, StoreError> {
-        self.set_column(id, "sort_order", order.into())
+        let issue_id = self.require_issue_id(id)?;
+        self.set_column_by_id(issue_id, "sort_order", order.into())
     }
 
     pub fn take_claim(
@@ -337,7 +460,7 @@ impl<'c> Tx<'c> {
         branch: &str,
         worktree: &str,
     ) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
         let won = self.execute(
             "UPDATE issues SET claim_holder = ?, claim_key = ?, claim_branch = ?, claim_worktree = ?, \
              claim_since = ? WHERE id = ? AND claim_holder IS NULL",
@@ -347,50 +470,52 @@ impl<'c> Tx<'c> {
                 branch.into(),
                 worktree.into(),
                 self.now.as_str().into(),
-                id.into(),
+                issue_id.into(),
             ],
         )? == 1;
         if won {
-            self.revised.insert(id.to_owned());
+            self.revised.insert(issue_id);
         }
         Ok(won)
     }
 
     pub fn clear_claim(&mut self, id: &str) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
         let cleared = self.execute(
             "UPDATE issues SET claim_holder = NULL, claim_key = NULL, claim_branch = NULL, \
              claim_worktree = NULL, claim_since = NULL WHERE id = ? AND claim_holder IS NOT NULL",
-            &[id.into()],
+            &[issue_id.into()],
         )? == 1;
         if cleared {
-            self.revised.insert(id.to_owned());
+            self.revised.insert(issue_id);
         }
         Ok(cleared)
     }
 
     pub fn set_labels(&mut self, id: &str, labels: &[String]) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
         let wanted: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
-        let current = self
-            .issue(id)?
-            .map(|issue| issue.labels)
-            .unwrap_or_default();
-        let current: BTreeSet<&str> = current.iter().map(String::as_str).collect();
+        let current_rows = self.rows(
+            "SELECT label FROM labels WHERE issue_id = ?",
+            &[issue_id.into()],
+        )?;
+        let current_labels: Vec<String> =
+            current_rows.iter().map(|row| Cells(row).text(0)).collect();
+        let current: BTreeSet<&str> = current_labels.iter().map(String::as_str).collect();
         if wanted == current {
             return Ok(false);
         }
-        self.execute("DELETE FROM labels WHERE issue = ?", &[id.into()])?;
-        self.insert_labels(id, labels)?;
-        self.revised.insert(id.to_owned());
+        self.execute("DELETE FROM labels WHERE issue_id = ?", &[issue_id.into()])?;
+        self.insert_labels_by_id(issue_id, labels)?;
+        self.revised.insert(issue_id);
         Ok(true)
     }
 
-    fn insert_labels(&self, id: &str, labels: &[String]) -> Result<(), StoreError> {
+    fn insert_labels_by_id(&self, issue_id: i64, labels: &[String]) -> Result<(), StoreError> {
         for label in labels.iter().collect::<BTreeSet<_>>() {
             self.execute(
-                "INSERT INTO labels (issue, label) VALUES (?, ?)",
-                &[id.into(), label.as_str().into()],
+                "INSERT INTO labels (issue_id, label) VALUES (?, ?)",
+                &[issue_id.into(), label.as_str().into()],
             )?;
         }
         Ok(())
@@ -402,11 +527,11 @@ impl<'c> Tx<'c> {
         kind: &str,
         target: &str,
     ) -> Result<bool, StoreError> {
-        self.require_issue(source)?;
-        self.require_issue(target)?;
+        let source_id = self.require_issue_id(source)?;
+        let target_id = self.require_issue_id(target)?;
         Ok(self.execute(
-            "INSERT OR IGNORE INTO relations (source, kind, target) VALUES (?, ?, ?)",
-            &[source.into(), kind.into(), target.into()],
+            "INSERT OR IGNORE INTO relations (source_id, kind, target_id) VALUES (?, ?, ?)",
+            &[source_id.into(), kind.into(), target_id.into()],
         )? == 1)
     }
 
@@ -416,13 +541,19 @@ impl<'c> Tx<'c> {
         kind: &str,
         target: &str,
     ) -> Result<bool, StoreError> {
+        let (Some(source_id), Some(target_id)) = (
+            self.resolve_issue_id(source)?,
+            self.resolve_issue_id(target)?,
+        ) else {
+            return Ok(false);
+        };
         self.execute(
-            "DELETE FROM imported_relations WHERE source = ? AND kind = ? AND target = ?",
-            &[source.into(), kind.into(), target.into()],
+            "DELETE FROM imported_relations WHERE source_id = ? AND kind = ? AND target_id = ?",
+            &[source_id.into(), kind.into(), target_id.into()],
         )?;
         Ok(self.execute(
-            "DELETE FROM relations WHERE source = ? AND kind = ? AND target = ?",
-            &[source.into(), kind.into(), target.into()],
+            "DELETE FROM relations WHERE source_id = ? AND kind = ? AND target_id = ?",
+            &[source_id.into(), kind.into(), target_id.into()],
         )? == 1)
     }
 
@@ -433,31 +564,37 @@ impl<'c> Tx<'c> {
         kind: &str,
         target: &str,
     ) -> Result<bool, StoreError> {
+        let source_id = self.require_issue_id(source)?;
+        let target_id = self.require_issue_id(target)?;
         if !self.add_relation(source, kind, target)? {
             return Ok(false);
         }
         self.execute(
-            "INSERT INTO imported_relations (source, kind, target) VALUES (?, ?, ?)",
-            &[source.into(), kind.into(), target.into()],
+            "INSERT INTO imported_relations (source_id, kind, target_id) VALUES (?, ?, ?)",
+            &[source_id.into(), kind.into(), target_id.into()],
         )?;
         Ok(true)
     }
 
     pub fn set_source(&mut self, id: &str, name: &str, key: &str) -> Result<bool, StoreError> {
-        let project =
-            self.issue(id)?
-                .map(|issue| issue.project)
-                .ok_or_else(|| StoreError::NotFound {
-                    kind: Kind::Issue,
-                    id: id.to_owned(),
-                })?;
+        let issue_id = self.require_issue_id(id)?;
+        let project_id = self
+            .row(
+                "SELECT project_id FROM issues WHERE id = ?",
+                &[issue_id.into()],
+            )?
+            .map(|row| Cells(&row).int(0))
+            .ok_or_else(|| StoreError::NotFound {
+                kind: Kind::Issue,
+                id: id.to_owned(),
+            })?;
         let changed = self.execute(
-            "INSERT INTO sources (issue, project, name, key) VALUES (?1, ?2, ?3, ?4) \
-             ON CONFLICT (issue) DO NOTHING",
-            &[id.into(), project.as_str().into(), name.into(), key.into()],
+            "INSERT INTO sources (issue_id, project_id, name, key) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (issue_id) DO NOTHING",
+            &[issue_id.into(), project_id.into(), name.into(), key.into()],
         )? > 0;
         if changed {
-            self.revised.insert(id.to_owned());
+            self.revised.insert(issue_id);
         }
         Ok(changed)
     }
@@ -467,9 +604,12 @@ impl<'c> Tx<'c> {
         id: &str,
         evidence: Option<&str>,
     ) -> Result<(), StoreError> {
+        let Some(issue_id) = self.resolve_issue_id(id)? else {
+            return Ok(());
+        };
         self.execute(
-            "UPDATE sources SET finished_evidence = ?1 WHERE issue = ?2 AND finished_evidence IS NOT ?1",
-            &[text_param(evidence), id.into()],
+            "UPDATE sources SET finished_evidence = ?1 WHERE issue_id = ?2 AND finished_evidence IS NOT ?1",
+            &[text_param(evidence), issue_id.into()],
         )?;
         Ok(())
     }
@@ -479,24 +619,27 @@ impl<'c> Tx<'c> {
         id: &str,
         links: &[ImportedLink],
     ) -> Result<bool, StoreError> {
-        self.require_issue(id)?;
+        let issue_id = self.require_issue_id(id)?;
         let wanted: BTreeSet<&ImportedLink> = links.iter().collect();
         let current = self.imported_links(id)?;
         if wanted == current.iter().collect::<BTreeSet<_>>() {
             return Ok(false);
         }
-        self.execute("DELETE FROM imported_links WHERE issue = ?", &[id.into()])?;
+        self.execute(
+            "DELETE FROM imported_links WHERE issue_id = ?",
+            &[issue_id.into()],
+        )?;
         for link in wanted {
             self.execute(
-                "INSERT INTO imported_links (issue, kind, id) VALUES (?, ?, ?)",
+                "INSERT INTO imported_links (issue_id, kind, id) VALUES (?, ?, ?)",
                 &[
-                    id.into(),
+                    issue_id.into(),
                     link.kind.as_str().into(),
                     link.id.as_str().into(),
                 ],
             )?;
         }
-        self.revised.insert(id.to_owned());
+        self.revised.insert(issue_id);
         Ok(true)
     }
 }

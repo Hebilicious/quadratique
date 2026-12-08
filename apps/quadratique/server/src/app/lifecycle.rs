@@ -167,6 +167,7 @@ async fn move_issue<R: Send + 'static>(
             request.reason().map(str::to_owned),
             move |tx| {
                 let record = board::issue(tx, &id)?;
+                let id = record.id.clone();
                 let project = model::domain_project(&board::project(tx, &record.project)?)?;
                 let board = Board::load(tx)?;
                 let issue = board.issue(&record)?;
@@ -436,7 +437,7 @@ fn finish_in(tx: &mut Tx<'_>, id: &str, caller: &Caller, evidence: &str) -> Resu
     let project = model::domain_project(&board::project(tx, &record.project)?)?;
     let issue = Board::load(tx)?.issue(&record)?;
     if let Outcome::Changed(change) = decide(&Event::Finish, &issue, caller, &project)? {
-        apply(tx, id, &change, Some(evidence))?;
+        apply(tx, &record.id, &change, Some(evidence))?;
     }
     Ok(())
 }

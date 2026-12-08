@@ -524,6 +524,7 @@ impl Ledger {
                 moves: r#"{"claim":"in-progress","review":"in-review","merge":"merged","release":"todo"}"#
                     .into(),
             },
+            ..Project::default()
         };
         store
             .write(Call::new(author, "project.create"), move |tx| {

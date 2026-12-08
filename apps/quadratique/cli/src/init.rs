@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use acid_cat_core::{CallFailure, Kind, Outcome};
 use quadratique_server::app::input_refusal;
-use quadratique_server::catalog::WorkspaceInitInput;
+use quadratique_server::catalog::{
+    ClaimsHeld, FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, HumanOnly, KeyReserved,
+    WorkspaceInitInput,
+};
 use quadratique_server::domain::Binding;
 use quadratique_server::git::{default_branch, environment};
 use serde_json::{Map, Value, json};
@@ -11,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::agents_line;
 use crate::background;
 use crate::caller;
-use crate::commands::{self, refused};
+use crate::commands::{self, Refusal, refused};
 use crate::shipped;
 
 struct SkillFile {
@@ -373,7 +376,7 @@ struct Plan {
     dry_run: bool,
 }
 
-pub async fn init(request: WorkspaceInitInput) -> Result<Value, CallFailure> {
+pub async fn init(request: WorkspaceInitInput) -> Result<Value, Refusal<InitFailure>> {
     apply(check(request).await?).await
 }
 
@@ -432,12 +435,16 @@ async fn running_server(_home: &background::Home) -> Result<background::Endpoint
     Err(background::LifeError::Unsupported.to_string())
 }
 
-async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
+async fn check(request: WorkspaceInitInput) -> Result<Plan, Refusal<InitFailure>> {
     let dry_run = request.dry_run.unwrap_or_default();
+    let dangerously_take_key = request.dangerously_take_key.unwrap_or_default();
     let caller = match caller::detect(Binding::Cli) {
         Ok(caller) => caller,
-        Err(error) => return Err(refused(Kind::InvalidInput, error.to_string())),
+        Err(error) => return Err(refused(Kind::InvalidInput, error.to_string()).into()),
     };
+    if dangerously_take_key && !caller.is_human() {
+        return Err(Refusal::Failure(HumanOnly {}.into()));
+    }
     let (Some(repository), Some(root)) = (
         caller.working_copy.repository.clone(),
         caller.working_copy.worktree.clone().map(PathBuf::from),
@@ -445,11 +452,12 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
         return Err(refused(
             Kind::InvalidInput,
             "quadratique init runs inside a git repository.",
-        ));
+        )
+        .into());
     };
     let root = match root.canonicalize() {
         Ok(root) => root,
-        Err(error) => return Err(refused(Kind::Internal, error.to_string())),
+        Err(error) => return Err(refused(Kind::Internal, error.to_string()).into()),
     };
     let folder = Path::new(&repository)
         .parent()
@@ -471,7 +479,8 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
             return Err(refused(
                 Kind::InvalidInput,
                 format!("{refusal} Nothing was changed."),
-            ));
+            )
+            .into());
         }
     };
     let targets: Vec<(&str, &Path)> = skills
@@ -487,7 +496,8 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
                     "{other} and {shown} both lead to {}: quadratique init writes them as separate files. Nothing was changed.",
                     target.display()
                 ),
-            ));
+            )
+            .into());
         }
     }
     let client = match server(dry_run).await? {
@@ -503,17 +513,7 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
             });
         }
     };
-    let projects = match client.invoke("project.list", &json!({})).await {
-        Outcome::Value(value) => value,
-        // project.list declares no failure.
-        Outcome::Failure(failure) => {
-            return Err(refused(
-                Kind::Internal,
-                format!("project.list failed: {failure}"),
-            ));
-        }
-        Outcome::CallFailure(failure) => return Err(failure),
-    };
+    let projects = invoke_value(&client, "project.list", &json!({})).await?;
     let bound = projects["items"]
         .as_array()
         .into_iter()
@@ -529,23 +529,28 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
                     format!(
                         "The folder's name {folder:?} gives no project key: give --key ABC. Nothing was changed."
                     ),
-                ));
+                )
+                .into());
             };
             let taken = projects["items"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|project| project["key"] == json!(key));
-            if let Some(project) = taken {
-                return Err(refused(
-                    Kind::InvalidInput,
-                    format!(
-                        "The key {key} is taken by the project of {}: give another --key. Nothing was changed.",
-                        project["repository"]
-                            .as_str()
-                            .unwrap_or("another repository")
-                    ),
-                ));
+                .find(|project| {
+                    project["key"] == json!(key)
+                        || project["oldKeys"]
+                            .as_array()
+                            .is_some_and(|keys| keys.iter().any(|old| old == &json!(key)))
+                });
+            if let Some(owner) = taken {
+                let owner_key = owner["key"].as_str().unwrap_or_default().to_owned();
+                if !dangerously_take_key {
+                    return Err(Refusal::Failure(KeyReserved { project: owner_key }.into()));
+                }
+                let held = held_claims(&client, &owner_key).await?;
+                if !held.is_empty() {
+                    return Err(Refusal::Failure(ClaimsHeld { issues: held }.into()));
+                }
             }
             let (default_branch, from) = match request.default_branch {
                 Some(branch) => (branch, "--default-branch".to_owned()),
@@ -558,12 +563,16 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, CallFailure> {
                 },
             };
             let name = request.name.unwrap_or_else(|| folder.clone());
-            let input = json!({ "key": key, "name": name, "defaultBranch": default_branch });
+            let mut input = json!({ "key": key, "name": name, "defaultBranch": default_branch });
+            if dangerously_take_key {
+                input["dangerously-take-key"] = json!(true);
+            }
             if let Some(refusal) = input_refusal("project.create", &input) {
                 return Err(refused(
                     Kind::InvalidInput,
                     format!("The project cannot be created: {refusal}. Nothing was changed."),
-                ));
+                )
+                .into());
             }
             ProjectStep::Create {
                 key,
@@ -605,19 +614,22 @@ impl Progress {
     }
 }
 
-async fn apply(plan: Plan) -> Result<Value, CallFailure> {
+async fn apply(plan: Plan) -> Result<Value, Refusal<InitFailure>> {
     let mut progress = Progress::default();
     let skill_words = match write_skills(&plan, &mut progress) {
         Ok(words) => words,
-        Err((step, error)) => return Err(progress.failed(&step, error)),
+        Err((step, error)) => return Err(progress.failed(&step, error).into()),
     };
     let project = match create_project(&plan, &mut progress).await {
         Ok(project) => project,
-        Err((step, error)) => return Err(progress.failed(&step, error)),
+        Err(CreateProjectError::Failure(failure)) => return Err(Refusal::Failure(failure)),
+        Err(CreateProjectError::Step(step, error)) => {
+            return Err(progress.failed(&step, error).into());
+        }
     };
     let agents_word = match add_agents_line(&plan, &mut progress) {
         Ok(word) => word,
-        Err((step, error)) => return Err(progress.failed(&step, error)),
+        Err((step, error)) => return Err(progress.failed(&step, error).into()),
     };
 
     let mut files: Map<String, Value> = skill_words
@@ -740,8 +752,58 @@ fn write_skill(
     Ok(said(plan, &skill.target, done, would, shown, progress))
 }
 
-async fn create_project(plan: &Plan, progress: &mut Progress) -> Result<Value, StepFailure> {
-    let failed = |message: String| ("Creating the project".to_owned(), message);
+enum CreateProjectError {
+    Failure(InitFailure),
+    Step(String, String),
+}
+
+async fn invoke_value(
+    client: &caller::Client,
+    capability: &str,
+    input: &Value,
+) -> Result<Value, CallFailure> {
+    match client.invoke(capability, input).await {
+        Outcome::Value(value) => Ok(value),
+        Outcome::Failure(failure) => Err(refused(
+            Kind::Internal,
+            format!("{capability} failed: {failure}"),
+        )),
+        Outcome::CallFailure(failure) => Err(failure),
+    }
+}
+
+async fn held_claims(client: &caller::Client, project: &str) -> Result<Vec<String>, CallFailure> {
+    let mut issues = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut input = json!({
+            "where": [{ "field": "project", "op": "=", "values": [project] }],
+            "claim": "any",
+        });
+        if let Some(token) = cursor.take() {
+            input["cursor"] = json!(token);
+        }
+        let answer = invoke_value(client, "issue.list", &input).await?;
+        issues.extend(
+            answer["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|issue| issue["id"].as_str().map(str::to_owned)),
+        );
+        cursor = answer
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if cursor.is_none() {
+            return Ok(issues);
+        }
+    }
+}
+
+async fn create_project(plan: &Plan, progress: &mut Progress) -> Result<Value, CreateProjectError> {
+    let failed =
+        |message: String| CreateProjectError::Step("Creating the project".to_owned(), message);
     match (&plan.project, &plan.client) {
         (ProjectStep::NotLookedUp(reason), _) => Ok(json!({
             "lookedUp": false,
@@ -777,14 +839,21 @@ async fn create_project(plan: &Plan, progress: &mut Progress) -> Result<Value, S
         ) => match client.invoke("project.create", checked_input).await {
             Outcome::Value(value) => {
                 progress.done.push(format!("created the project {key}"));
-                Ok(json!({
+                let mut project = json!({
                     "key": value["key"],
                     "created": true,
                     "defaultBranch": value["defaultBranch"],
                     "defaultBranchFrom": from,
-                }))
+                });
+                if let Some(taken_from) = value.get("takenFrom").filter(|value| !value.is_null()) {
+                    project["takenFrom"] = taken_from.clone();
+                }
+                Ok(project)
             }
             Outcome::Failure(failure) => {
+                if let Ok(typed) = serde_json::from_value::<InitFailure>(failure.clone()) {
+                    return Err(CreateProjectError::Failure(typed));
+                }
                 Err(failed(serde_json::to_string(&failure).unwrap_or_default()))
             }
             Outcome::CallFailure(failure) => Err(failed(failure.message)),

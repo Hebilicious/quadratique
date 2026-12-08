@@ -1,4 +1,4 @@
-use crate::support::{Home, Repository, git};
+use crate::support::{self, Home, Repository, git};
 
 const SKILL: &str = include_str!("../../../skill/quadratique/SKILL.md");
 const LINE: &str = "We use Quadratique for issues: every task is an issue there. Use the `quadratique` skill (`.agents/skills/quadratique/SKILL.md`) for anything about tasks.";
@@ -272,9 +272,9 @@ fn a_project_key_that_another_repository_has_is_refused_before_any_change() {
         .run();
 
     assert_ne!(refused.code, 0, "{refused:?}");
-    assert!(
-        refused.stderr.contains("Nothing was changed"),
-        "{refused:?}"
+    assert_eq!(
+        support::typed_failure(&refused),
+        serde_json::json!({ "_tag": "KeyReserved", "project": "TAL" })
     );
     assert!(!second.root.join(".agents").exists());
     assert!(!second.root.join("AGENTS.md").exists());
@@ -419,4 +419,91 @@ fn the_default_branch_comes_from_the_flag_else_from_the_branch_of_the_main_workt
         .run()
         .ok();
     assert_eq!(created["defaultBranch"], "master", "{created}");
+}
+
+#[test]
+fn cli_init_refuses_old_keys_takes_keys_only_as_human_without_claims_and_renames_projects() {
+    let home = Home::started();
+    let first = Repository::new();
+    home.quadratique(&first.root)
+        .args(["init", "--key", "FOO", "--name", "First"])
+        .run()
+        .ok();
+    let issue = home
+        .quadratique(&first.root)
+        .args([
+            "create",
+            "--title",
+            "First issue",
+            "--acceptance",
+            "It works",
+        ])
+        .run()
+        .ok();
+    assert_eq!(issue["issue"]["id"], "FOO-1");
+
+    let renamed = home
+        .quadratique(&first.root)
+        .args(["project", "rename", "--project", "FOO", "--key", "BAR"])
+        .run()
+        .ok();
+    assert_eq!(renamed["key"], "BAR");
+    assert_eq!(renamed["oldKeys"], serde_json::json!(["FOO"]));
+
+    let shown = home
+        .quadratique(&first.root)
+        .args(["show", "--issue", "FOO-1"])
+        .run()
+        .ok();
+    assert_eq!(shown["issue"]["id"], "BAR-1");
+
+    let second = Repository::new();
+    let reserved_old = home
+        .quadratique(&second.root)
+        .args(["init", "--key", "FOO"])
+        .run();
+    assert_eq!(
+        support::typed_failure(&reserved_old),
+        serde_json::json!({ "_tag": "KeyReserved", "project": "BAR" })
+    );
+    assert!(!second.root.join(".agents").exists());
+
+    let agent_take = home
+        .quadratique(&second.root)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .args(["init", "--key", "FOO", "--dangerously-take-key"])
+        .run();
+    assert_eq!(
+        support::typed_failure(&agent_take),
+        serde_json::json!({ "_tag": "HumanOnly" })
+    );
+    assert!(!second.root.join(".agents").exists());
+
+    home.quadratique(&first.root)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .args(["claim", "--issue", "BAR-1"])
+        .run()
+        .ok();
+    let held_take = home
+        .quadratique(&second.root)
+        .args(["init", "--key", "FOO", "--dangerously-take-key"])
+        .run();
+    assert_eq!(
+        support::typed_failure(&held_take),
+        serde_json::json!({ "_tag": "ClaimsHeld", "issues": ["BAR-1"] })
+    );
+    assert!(!second.root.join(".agents").exists());
+
+    home.quadratique(&first.root)
+        .env("CODEX_THREAD_ID", "thread-1")
+        .args(["release", "--issue", "BAR-1"])
+        .run()
+        .ok();
+    let took = home
+        .quadratique(&second.root)
+        .args(["init", "--key", "FOO", "--dangerously-take-key"])
+        .run()
+        .ok();
+    assert_eq!(took["project"]["key"], "FOO");
+    assert_eq!(took["project"]["takenFrom"], "BAR");
 }

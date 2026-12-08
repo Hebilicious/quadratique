@@ -74,7 +74,7 @@ for decisions.
 
 | Tool | Take | Leave |
 |---|---|---|
-| **Linear** | Status categories with named statuses inside them; priority 0–4; float sort order; sub-issues; `blocks` relations; keyboard-first list and board; saved views; branch names containing the issue ID | Teams, cycles, initiatives, triage, IDs that change when an issue moves |
+| **Linear** | Status categories with named statuses inside them; priority 0–4; float sort order; sub-issues; `blocks` relations; keyboard-first list and board; saved views; branch names containing the issue ID | Teams, cycles, initiatives, triage |
 | **Beads** | A dependency graph where only some links block; "ready" as the main query; atomic claim; `discovered-from` links; one shared store for all worktrees | Gates on external events; hooks and plugins written into each agent's configuration; several install paths that must detect each other; no UI; unbounded scope |
 | **Backlog.md** | "Ready" computed, never stored, failing closed; a short instruction pointer in `AGENTS.md`; a browser board | Task state stored per branch, invisible to other worktrees until a merge; body sections as markers agents can break |
 | **lific** | One server owning one database; a web UI and MCP built in; an identity per agent; a "workable" filter; closing with evidence | No git awareness; history as an activity log only |
@@ -106,7 +106,7 @@ importers, hooks  ─┘         │
   consumes the typed `issue.changed` stream and `history.query`.
 - **Claims are atomic** because every agent writes through the single workspace authority (a single
   writer on native SQLite, or a single-threaded Durable Object on Cloudflare) in one transaction.
-- **Numbered IDs** (`ABC-12`) come from the server; they never change.
+- **Numbered IDs** (`ABC-12`) derive from a renamable project key and a server-assigned number; old keys still resolve to the current ID.
 - **Live updates:** the server streams each committed event (`issue.changed`, typed and versioned by
   AcidCat) to the UI, CLI `watch`, and external automation over AcidCat WebSockets or SSE.
 - **Local vs. hosted access:**
@@ -120,7 +120,7 @@ importers, hooks  ─┘         │
 
 ## 7. Data model
 
-- **Workspace → project → issue.** A project has a prefix (`ABC`) and an optional canonical
+- **Workspace → project → issue.** A project has a renamable prefix (`ABC`, with old keys still resolving) and an optional canonical
   repository remote (`github.com/owner/repo`, falling back to a local path when a repo has no
   remote).
 - **Issue fields:** title; status; priority (0 none, 1 urgent … 4 low); labels; parent

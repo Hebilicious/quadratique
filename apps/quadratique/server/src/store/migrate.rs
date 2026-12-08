@@ -30,6 +30,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "the checks move: done, in a workflow with a done status after the merge status",
         sql: include_str!("checks_move.sql"),
     },
+    Migration {
+        name: "stable internal ids for projects and issues, and reserved old project keys",
+        sql: include_str!("stable_ids.sql"),
+    },
 ];
 
 pub(crate) enum Version {

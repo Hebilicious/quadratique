@@ -49,21 +49,22 @@ async fn query_history(context: &Context, input: QueryInput) -> Result<ChangePag
     let cursor = listing.position(input.cursor)?;
     context
         .read(as_of(input.as_of), move |view| {
-            if let Some(key) = &input.project {
-                board::project(view, key)?;
-            }
-            let subject = match (input.issue, input.project) {
+            let project = match &input.project {
+                Some(key) => Some(board::project(view, key)?),
+                None => None,
+            };
+            let subject = match (input.issue, project) {
                 (Some(issue), project) => {
                     let record = board::issue(view, &issue)?;
-                    if project.is_some_and(|project| project != record.project) {
+                    if project.is_some_and(|project| project.key != record.project) {
                         return Ok(ChangePage {
                             items: Vec::new(),
                             next_cursor: None,
                         });
                     }
-                    Subject::Issue(issue)
+                    Subject::Issue(record.id)
                 }
-                (None, Some(project)) => Subject::Project(project),
+                (None, Some(project)) => Subject::Project(project.key),
                 (None, None) => Subject::Board,
             };
             let page = view.history(&subject, cursor.as_deref(), input.limit)?;

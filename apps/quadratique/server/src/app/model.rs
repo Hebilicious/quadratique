@@ -104,7 +104,9 @@ fn claim(stored: &store::Claim) -> Result<domain::Claim, Refused> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Project {
-    key: String,
+    pub(crate) key: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) old_keys: Vec<String>,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     repository: Option<String>,
@@ -117,6 +119,7 @@ impl Project {
     pub(crate) fn of(project: &store::Project) -> Result<Project, Refused> {
         Ok(Project {
             key: project.key.clone(),
+            old_keys: project.old_keys.clone(),
             name: project.name.clone(),
             repository: project.repository.clone(),
             default_branch: project.default_branch.clone(),
@@ -124,6 +127,15 @@ impl Project {
             extra: parse("extra", &project.extra)?,
         })
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProjectWriteResult {
+    #[serde(flatten)]
+    pub(crate) project: Project,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) taken_from: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

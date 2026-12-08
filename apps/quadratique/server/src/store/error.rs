@@ -54,8 +54,8 @@ pub enum StoreError {
     BadCursor,
     #[error("no {kind} {id}")]
     NotFound { kind: Kind, id: String },
-    #[error("a project with the key {0} exists")]
-    ProjectExists(String),
+    #[error("the project key {0} is reserved")]
+    KeyReserved(String),
     #[error("the repository is bound to the project {0}")]
     RepositoryBound(String),
     #[error("a commit message of the store cannot be read: {0}")]

@@ -210,3 +210,18 @@ fn each_newly_reached_commit_with_a_refs_trailer_is_a_landing() {
     let (observed, _) = step(Some(&known("m0", &[])), &seen("s1", &[], &[], reached));
     assert_eq!(observed[0].trailers, [trailer]);
 }
+
+#[test]
+fn old_keys_in_branches_and_refs_trailers_resolve_to_the_current_project_key() {
+    let old = vec!["FOO".to_owned(), "LEG".to_owned()];
+    assert_eq!(ids::in_branch_keys("foo-12-x", "BAR", &old), ["BAR-12"]);
+    assert_eq!(
+        ids::in_branch_keys("foo-12-and-bar-12-leg-4", "BAR", &old),
+        ["BAR-12", "BAR-4"]
+    );
+    let values = vec!["FOO-12, leg-5".to_owned(), "bar-12 OTHER-1".to_owned()];
+    assert_eq!(
+        ids::in_trailers_keys(&values, "BAR", &old),
+        ["BAR-12", "BAR-5"]
+    );
+}

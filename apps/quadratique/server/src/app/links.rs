@@ -1,7 +1,7 @@
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
 
-use super::board::{self, Board, require_issue};
+use super::board::{self, Board};
 use super::lifecycle::release_held;
 use super::model::{IssueSummary, Relation};
 use super::{Context, Refused, finish, model, retyped};
@@ -38,22 +38,25 @@ async fn link_issues(context: &Context, input: LinkInput) -> Result<Relations, R
     }
     let (relations, issue) = context
         .write_issue("issue.link", None, move |tx| {
-            require_issue(tx, &input.issue)?;
-            require_issue(tx, &input.target)?;
+            let source = board::issue(tx, &input.issue)?;
+            let target = board::issue(tx, &input.target)?;
+            if source.id == target.id {
+                return Err(Refused::tagged("SelfLink"));
+            }
             if input.remove {
-                tx.remove_relation(&input.issue, &input.kind, &input.target)?;
+                tx.remove_relation(&source.id, &input.kind, &target.id)?;
                 if input.kind == STACKED_ON {
-                    release_held(tx, vec![input.issue.clone()])?;
+                    release_held(tx, vec![source.id.clone()])?;
                 }
             } else {
-                add_link(tx, &input.issue, &input.kind, &input.target)?;
+                add_link(tx, &source.id, &input.kind, &target.id)?;
             }
             let relations: Vec<Relation> = tx
-                .relations(&input.issue)?
+                .relations(&source.id)?
                 .iter()
                 .map(Relation::of)
                 .collect::<Result<_, _>>()?;
-            Ok((relations, input.issue))
+            Ok((relations, source.id))
         })
         .await?;
     Ok(Relations { issue, relations })
@@ -67,21 +70,23 @@ pub(super) fn add_link(
     kind: &str,
     target: &str,
 ) -> Result<(), Refused> {
-    if link_exists(tx, issue, kind, target)? {
+    let issue = board::issue(tx, issue)?.id;
+    let target = board::issue(tx, target)?.id;
+    if link_exists(tx, &issue, kind, &target)? {
         return Ok(());
     }
-    if let Some(change) = RelationChange::link(issue, kind, target) {
+    if let Some(change) = RelationChange::link(&issue, kind, &target) {
         Board::load(tx)?.check(&change)?;
         if kind == STACKED_ON {
             may_stack(
-                &issue.to_owned(),
-                stage_of(tx, issue)?,
-                &target.to_owned(),
-                stage_of(tx, target)?,
+                &issue,
+                stage_of(tx, &issue)?,
+                &target,
+                stage_of(tx, &target)?,
             )?;
         }
     }
-    tx.add_relation(issue, kind, target)?;
+    tx.add_relation(&issue, kind, &target)?;
     Ok(())
 }
 

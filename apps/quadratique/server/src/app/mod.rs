@@ -173,6 +173,7 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(instructions::instructions())
         .capability(projects::list())
         .capability(projects::create(default_workflow))
+        .capability(projects::rename())
         .capability(projects::update())
         .capability(issues::ready())
         .capability(issues::list())
@@ -241,8 +242,8 @@ impl From<StoreError> for Refused {
             StoreError::RepositoryBound(project) => {
                 Refused::Failure(json!({ "_tag": "RepositoryBound", "project": project }))
             }
-            StoreError::ProjectExists(project) => {
-                Refused::Failure(json!({ "_tag": "KeyTaken", "project": project }))
+            StoreError::KeyReserved(project) => {
+                Refused::Failure(json!({ "_tag": "KeyReserved", "project": project }))
             }
             other => Refused::Store(other),
         }

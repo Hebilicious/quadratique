@@ -6,7 +6,7 @@ use super::message::{Message, committer};
 use super::migrate::{self, Migration, Version, schema_version};
 use super::tx::Tx;
 use super::types::{Author, Call, Commit, Written};
-use super::view::View;
+use super::view::{View, is_v6_migration};
 use doltlite::{Connection, Value};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -200,6 +200,7 @@ impl Writer {
             .into_iter()
             .map(|recorded| {
                 let message = Message::decode(&recorded.message)?;
+                let (issues, projects) = recorded.subjects.display(&self.connection)?;
                 Ok(Commit {
                     hash: recorded.hash,
                     at: message.at,
@@ -208,8 +209,8 @@ impl Writer {
                     reason: message.reason,
                     branch: message.branch,
                     worktree: message.worktree,
-                    issues: recorded.subjects.issues.into_iter().collect(),
-                    projects: recorded.subjects.projects.into_iter().collect(),
+                    issues,
+                    projects,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
@@ -345,8 +346,10 @@ impl Writer {
         }
         let first =
             query_one(&self.connection, "SELECT 1 FROM commit_index LIMIT 1", &[])?.is_none();
-        let subjects = if first {
-            Subjects::default()
+        let v6 = schema_version(&self.connection)? >= 6;
+        let schema_crossing = is_v6_migration(&call.operation, call.reason.as_deref());
+        let subjects = if first || schema_crossing {
+            Subjects::empty(v6)
         } else {
             index::subjects(&self.connection, &durable.parent, &durable.hash)?
         };
@@ -358,6 +361,7 @@ impl Writer {
             at,
             &subjects,
         )?;
+        let (issues, projects) = subjects.display(&self.connection)?;
         self.connection.execute_batch("COMMIT")?;
         Ok(Commit {
             hash: durable.hash.clone(),
@@ -367,8 +371,8 @@ impl Writer {
             reason: call.reason.clone(),
             branch: call.branch.clone(),
             worktree: call.worktree.clone(),
-            issues: subjects.issues.into_iter().collect(),
-            projects: subjects.projects.into_iter().collect(),
+            issues,
+            projects,
         })
     }
 
