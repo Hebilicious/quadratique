@@ -40,7 +40,8 @@ for decisions.
 - Enterprise access control, per-field permissions, or adversarial multi-tenant RBAC between
   humans.
 - Built-in communication features (notifications, mentions, presence, private-vs-shared view
-  permissions): external scripts and bots subscribe to the append-only event log instead.
+  permissions): external scripts and bots subscribe to the typed AcidCat `issue.changed` stream and
+  `history.query` instead.
 - Offline multi-master sync between local and remote stores.
 - Orchestrating agents (starting, steering or scheduling them).
 - Cycles, initiatives, capacity planning, SLAs.
@@ -67,7 +68,7 @@ for decisions.
 |---|---|
 | The human(s) | One view of all work across their agents; only decisions reach them; fast triage by keyboard |
 | Agents | The next ready task, an atomic claim, clear acceptance criteria, a short workflow text, JSON output |
-| Other tools | Import of findings (e.g. a linter or a checker), events (deploys) that move issues on after the merge, and subscribing to the event log for custom automation |
+| Other tools | Import of findings (e.g. a linter or a checker), events (deploys) that move issues on after the merge, and subscribing to `issue.changed` / `history.query` for custom automation |
 
 ## 5. Prior art, and what Quadratique takes from it
 
@@ -100,9 +101,9 @@ importers, hooks  ─┘         │
 - **One authoritative server owns the workspace database.** The CLI, the MCP server, the web UI
   and external subscribers all talk to it. Nothing else opens the database file.
 - **One recorded event per capability call that changes something.** Each mutation writes current
-  state and appends an immutable event (author, timestamp, operation, reason, exact field patches)
-  in one SQLite transaction. Each change thus carries its meaning, its exact diff, and a stable
-  log that external automation can consume.
+  state and appends an immutable event (author, timestamp, operation, reason, exact field diffs)
+  in one SQLite transaction. Internal patches stay private to the store; external automation
+  consumes the typed `issue.changed` stream and `history.query`.
 - **Claims are atomic** because every agent writes through the single workspace authority (a single
   writer on native SQLite, or a single-threaded Durable Object on Cloudflare) in one transaction.
 - **Numbered IDs** (`ABC-12`) come from the server; they never change.
@@ -170,10 +171,10 @@ Default workflow for a code project:
 | `issue.advance` | no | Move to a later status every issue that landed up to a commit of the default branch and waits after the merge (local git ancestry in solo mode; forge compare API with authenticated token in hosted mode) |
 | `history.query` | yes | Changes to an issue or the board, as of a time or commit, with authors |
 | `workspace.instructions` | yes | The command reference for agents, and who the caller is |
-| `token.create` | no | Create a token for an agent or automation (written only to a new file or shown once on creation) |
-| `token.list` | yes | Every token's label and dates, never its value |
-| `token.revoke` | no | End a token and close its open live streams |
-| `session.list` | yes | Hosted OAuth mode (planned): list active browser sessions and dates |
+| `token.create` | no | Create a token for an agent or automation (on the machine that runs the server in solo mode; authenticated user/admin in hosted mode), written only to a new `0600` file locally, never printed to stdout |
+| `token.list` | yes | Every token's label and dates, never its value (local machine in solo mode; caller's tokens / admin in hosted mode) |
+| `token.revoke` | no | End a token and close its open live streams (local machine in solo mode; caller's tokens / admin in hosted mode) |
+| `session.list` | yes | Hosted OAuth mode (planned): list the caller's active browser sessions and dates |
 | `session.revoke` | no | Hosted OAuth mode (planned): end a browser session and close its open live streams |
 | event `issue.changed` | – | Live stream for the UI, `watch`, and external automation |
 
@@ -245,9 +246,9 @@ change is kept only if the scores improve. The harness and the latest results ar
 | M4 | Git awareness: ref watcher, `Refs:` trailers, branch names, `merged` | Merging a branch moves its issue to `merged` with no manual step |
 | M5 | The findings importer | Checker findings open and close issues |
 | M6 | Evaluation harness against lific and Beads | Quadratique wins or ties on every measure but two, which were accepted: one setup step more than Beads (since then tied), and a whole MCP tool list larger than lific's |
-| M7 | Remote access (superseded for multiplayer by M9 / [decision 0006](decisions/0006-multiplayer-architecture.md)). Built from M7: agent tokens and `issue.advance` | Deploy scripts advance issues by commit; remaining remote access moves to M9 |
+| M7 | Remote access (superseded for multiplayer by M9 / [decision 0006](decisions/0006-multiplayer-architecture.md)). Built from M7: Part 1's local listener (later replaced by [0004](decisions/0004-a-socket-for-commands-and-a-token-for-the-browser.md)) and agent tokens, and Part 3's `issue.advance` | Deploy scripts advance issues by commit; remaining remote access moves to M9 |
 | M8 | Quadratique in T3 Code (proposal): a tracker for T3's issues feature that reads and writes through the `web` target as the human; threads linked to the issues their agents claim | In T3 on a phone, the human lists a project's issues, opens one with its notes, moves it, and sees the thread that claimed it with no manual link |
-| M9 | Multiplayer & unified SQLite store ([decision 0006](decisions/0006-multiplayer-architecture.md), prerequisite `ACID-109`): SQLite event-log store + `store export`/`import`, shared core, forge webhooks + API for hosted mode, verified user auth, and VPS/Docker + Cloudflare Workers/DO hosting | Trusted collaborators and their agents share one hosted board (free on Cloudflare or self-hosted on a VPS) with live updates, forge landings/checks, and full `--asOf` history |
+| M9 | Multiplayer & unified SQLite store ([decision 0006](decisions/0006-multiplayer-architecture.md); `ACID-109` done, prerequisite `ACID-127`): SQLite event-log store + `store export`/`import`, shared wasm-safe core, forge webhooks + API for hosted mode, verified user auth, and VPS/Docker + Cloudflare Workers/DO hosting | Trusted collaborators and their agents share one hosted board (free on Cloudflare or self-hosted on a VPS) with live updates, forge landings/checks, and full `--asOf` history |
 
 ## 14. Success metrics
 
@@ -264,4 +265,4 @@ change is kept only if the scores improve. The harness and the latest results ar
 | Cloudflare Free-tier limits | DO-tuned SQLite schema + warm read cache, AcidCat WebSocket hibernation, cold history epochs, and VPS/Docker alternative ([decision 0006](decisions/0006-multiplayer-architecture.md)) |
 | Local server is not running | Explicit `quadratique server start` (agents start it themselves); documented user service keeps it up |
 | Agents ignore the tracker | `instructions` is short; `issue.ready` is the easiest way to find work |
-| Scope creep toward orchestration or team chat | Non-goals; evaluation measures only tracking; open event log handles external notifications/automation |
+| Scope creep toward orchestration or team chat | Non-goals; evaluation measures only tracking; typed `issue.changed` stream handles external notifications/automation |
