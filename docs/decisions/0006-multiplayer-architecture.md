@@ -229,30 +229,34 @@ The SQLite schema balances write cost against the 5M/day read cap:
 - **`AGENTS.md` updated in this PR** to explicitly permit these three narrow exceptions: event/snapshot
   upcasting, the one-time `doltlite` cutover guard, and portable `store export`/`import`.
 
-#### 2.5 Migrating existing `doltlite` stores & solo-to-hosted transfer (breaking cutover)
+#### 2.5 Migrating existing `doltlite` stores & solo-to-hosted transfer (standalone migrator)
 
 A `doltlite` file starts with the 4-byte header `CTLD` (not `"SQLite format 3\0"`), so plain SQLite
 cannot open it, and `program.upgrade` runs inside the *already-installed* binary
 (`upgrade/mod.rs:362`, where `version >= running` passes `store_opens()` and overwrites the binary
-on disk before the new binary runs). To keep the cutover smooth and agent-automatable even for
-users upgrading straight from `<= 0.12.2` or via package managers:
+on disk before the new binary runs). Rather than shipping a `0.x-last` release dance or a runtime
+binary downloader inside the main binary, keep the main binary **100% pure SQLite** from `1.0.0`
+onward:
 
 1. **New SQLite filename (preserves backup):** The SQLite engine stores data in `workspace.sqlite`,
    leaving any existing `workspace.db` (`CTLD`) untouched as a backup.
-2. **Last `doltlite` release (`0.x-last`):** Ships `quadratique store export <path.jsonl>` (writing
-   a portable JSONL bundle of current state + full history: `commit_id`, `at`, `author`,
-   `operation`, `reason`, patches), and updates its `program.upgrade` to export `workspace.db`
-   before replacing the binary across the breaking major bump (`1.0.0`).
-3. **First SQLite release (`1.0.0`):** Drops `doltlite` and `spikes/doltlite-wasm/`, resets
-   `SCHEMA_RELEASES` for the SQLite engine (preventing `--allow-downgrade` from mapping SQLite
-   schema 1 to `0.1.0`), and ships:
-   - `quadratique store import <path.jsonl>` (also used for solo-to-hosted migration, PRD G8, and
-     mapping pre-import open claims to a `machine` ID), and
-   - `quadratique store migrate-doltlite`: when the SQLite CLI/server sees `workspace.db` (`CTLD`)
-     with no `workspace.sqlite`, it refuses with this one command. Running `migrate-doltlite`
-     fetches the pinned, SHA-256-verified `0.x-last` release binary into a temporary path, executes
-     `store export`, imports the bundle into `workspace.sqlite`, and verifies integrity — so an
-     agent can migrate any prior `0.x` install in one command.
+2. **Standalone `quadratique-migrate-doltlite` package/tool:** A small, separately published CLI
+   (never linked into `quadratique`, `quadratique-server`, or the Cloudflare Worker) reads a
+   `doltlite` `workspace.db` (`dolt_log`, `dolt_diff_*`, current tables) and writes the portable
+   JSONL bundle (current state + full history: `commit_id`, `at`, `author`, `operation`, `reason`,
+   patches). Because it is standalone and pinned to reading `doltlite`, anyone upgrading from
+   `<= 0.12.2` — even after skipping 10+ releases — runs the same one-shot export.
+3. **Pure SQLite `1.0.0` binary + 5-line `CTLD` guard:** `1.0.0` drops `doltlite` and
+   `spikes/doltlite-wasm/`, resets `SCHEMA_RELEASES` for the SQLite engine (preventing
+   `--allow-downgrade` from mapping SQLite schema 1 to `0.1.0`), and ships `quadratique store export`
+   and `quadratique store import <path.jsonl>` (which also powers solo-to-hosted workspace transfer,
+   PRD G8, and maps pre-import open claims to a `machine` ID). If the CLI or server sees a `CTLD`
+   `workspace.db` with no `workspace.sqlite`, a ~5-line check refuses cleanly with an actionable
+   error giving the exact `quadratique-migrate-doltlite` → `quadratique store import` commands so a
+   human or agent can migrate in one step. Ongoing SQLite schema migrations and `upcast_patch` /
+   `migrate_snapshot` stay linked in-process (e.g. an internal `migrations` module/crate inside
+   `quadratique-core`) so Cloudflare Durable Objects auto-migrate on wake and `--asOf` /
+   `history.query` can upcast at runtime.
 
 ### 3. Shared core and three thin runtime shells
 
@@ -420,12 +424,12 @@ multi-worktree refs) and define a hosted forge adapter over shared domain transi
    - **Pre-migration hot-path cleanup (on current `doltlite`):** Remove internal `asOf` reads from
      write responses, `changed.rs`, and `views.rs` (§2.1), and materialize `last_claim_branch`,
      `last_claim_seq`, `last_landing_seq`, and `projects.bound_since` (§2.2).
-2. **Export + SQLite store cutover:** Ship `store export` + major-bump upgrade export in the final
-   `doltlite` release (`0.x-last`); then release `1.0.0` replacing `doltlite` with the DO-tuned
+2. **SQLite store cutover + standalone migrator:** Publish the standalone
+   `quadratique-migrate-doltlite` exporter; release `1.0.0` replacing `doltlite` with the DO-tuned
    plain SQLite + `events` + slim `BoardSnapshot` store (`workspace.sqlite`, pure-Rust `flate2`),
-   `store import`, `store migrate-doltlite`, reset `SCHEMA_RELEASES`, and delete
-   `spikes/doltlite-wasm/`. Clears the upstream storage blocker for Windows (`QUA-47`; Windows
-   named-pipe/home policy in `QUA-61` remains separate).
+   `store export` / `store import`, the 5-line `CTLD` pointer error, reset `SCHEMA_RELEASES`, and
+   delete `spikes/doltlite-wasm/`. Clears the upstream storage blocker for Windows (`QUA-47`;
+   Windows named-pipe/home policy in `QUA-61` remains separate).
 3. **Core extraction:** Invert `app/`'s dependencies on `crate::git`, `tokio`, and `spawn_blocking`
    into `quadratique-core` and verify `wasm32-unknown-unknown` builds cleanly with `ACID-127`.
 4. **Multiplayer domain, auth & CLI targeting:** Verified `Principal` on `Actor`, user-scoped
@@ -453,6 +457,7 @@ multi-worktree refs) and define a hosted forge adapter over shared domain transi
   while hosted mode uses forge webhooks + API reads + alarm reconciliation.
 - **Lean product surface:** Trusted-collaborator semantics and AcidCat's typed `issue.changed`
   stream avoid notification/RBAC bloat while enabling external automation.
-- **Smooth, agent-automatable breaking cutover:** `workspace.sqlite` leaves `workspace.db` as a
-  backup, `store migrate-doltlite` handles upgrades even from `<= 0.12.2`, and the same
-  `store export`/`import` bundle powers solo-to-hosted workspace migration.
+- **Smooth, pure-binary breaking cutover:** `workspace.sqlite` leaves `workspace.db` as a backup,
+  the standalone `quadratique-migrate-doltlite` tool handles upgrades from any `0.x` release
+  (even after skipping many releases) without keeping migration/download code in the main binary,
+  and the same `store export`/`import` bundle powers solo-to-hosted workspace migration.
