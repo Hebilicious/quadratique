@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.4](https://github.com/Hebilicious/quadratique/compare/v0.12.3...v0.12.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* document GitHub squash_merge_commit_message Refs quirk in skill ([#127](https://github.com/Hebilicious/quadratique/issues/127)) ([67b0fdf](https://github.com/Hebilicious/quadratique/commit/67b0fdf275458bf2bd1a350f0be9142ebd3c665f))
+
 ## [0.12.3](https://github.com/Hebilicious/quadratique/compare/v0.12.2...v0.12.3) (2026-12-08)
 
 
