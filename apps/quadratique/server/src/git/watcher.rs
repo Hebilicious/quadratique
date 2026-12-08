@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-use super::checks::{Checks, Verdict};
+use super::checks::{Check, Checks, ChecksError, Verdict};
 use super::remote;
 use super::repository::{GitError, LandingTips, Repository, landing_tips};
 use super::watch::{Landed, Observed, continues, step};
@@ -17,6 +17,7 @@ use crate::store::{ClaimedWork, Store};
 pub const EVERY: Duration = Duration::from_secs(2);
 pub const READ_WAIT: Duration = EVERY;
 pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
+const MAX_BACKOFF_FACTOR: u32 = 120;
 const MOVES_OF_A_HOLDER: [&str; 4] = [
     "issue.claim",
     "issue.finish",
@@ -196,12 +197,28 @@ impl Default for Checking {
     }
 }
 
+enum CommitCheck {
+    Passed(Vec<Check>),
+    Pending {
+        backoff_attempts: u32,
+        next_check: Instant,
+    },
+}
+
+enum CommitDecision {
+    Query,
+    UsePassed(Vec<Check>),
+    Skip,
+}
+
 struct Memory {
     looked: BTreeMap<String, Looked>,
     unreadable: BTreeSet<String>,
     git_limit: Duration,
     checking: Checking,
     checked: BTreeMap<String, Instant>,
+    commit_checks: BTreeMap<(String, String), CommitCheck>,
+    rate_limited_until: Option<Instant>,
     unchecked: BTreeSet<String>,
 }
 
@@ -243,6 +260,8 @@ impl Watcher {
                 git_limit,
                 checking,
                 checked: BTreeMap::new(),
+                commit_checks: BTreeMap::new(),
+                rate_limited_until: None,
                 unchecked: BTreeSet::new(),
             };
             let mut phase = Phase::Observing(Looking::of(Scope::Every, None));
@@ -355,6 +374,9 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
     memory
         .checked
         .retain(|key, _| projects.iter().any(|project| project.key == *key));
+    memory
+        .commit_checks
+        .retain(|(key, _), _| projects.iter().any(|project| project.key == *key));
     for project in projects.iter().filter(|project| scope.covers(&project.key)) {
         let outcome = watch(store, project, memory).await;
         match &outcome {
@@ -370,12 +392,18 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
                 }
             }
         }
-        if outcome.is_ok() && memory.checks_due(&project.key) {
-            match check(store, project, memory).await {
-                Ok(()) => {
+        if outcome.is_ok() && memory.checks_due(&project.key, Instant::now()) {
+            let result = check(store, project, memory).await;
+            match result {
+                Ok(true) => {
+                    memory.mark_checked(&project.key, Instant::now());
+                    memory.unchecked.remove(&project.key);
+                }
+                Ok(false) => {
                     memory.unchecked.remove(&project.key);
                 }
                 Err(problem) => {
+                    memory.mark_checked(&project.key, Instant::now());
                     if memory.unchecked.insert(project.key.clone()) {
                         eprintln!(
                             "quadratique: the ref watcher cannot read the checks of the project {}: {problem}",
@@ -390,27 +418,108 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
     report
 }
 
+fn backoff_delay(every: Duration, attempts: u32) -> Duration {
+    let shift = attempts.saturating_sub(1).min(7);
+    every
+        .saturating_mul(1u32 << shift)
+        .min(every.saturating_mul(MAX_BACKOFF_FACTOR))
+}
+
 impl Memory {
-    fn checks_due(&mut self, key: &str) -> bool {
-        let now = Instant::now();
-        let due = self
-            .checked
-            .get(key)
-            .is_none_or(|last| now.duration_since(*last) >= self.checking.every);
-        if due {
-            self.checked.insert(key.to_owned(), now);
+    fn is_rate_limited(&self, now: Instant) -> bool {
+        self.rate_limited_until.is_some_and(|until| now < until)
+    }
+
+    fn pause_checks(&mut self, retry_after: Duration, now: Instant) {
+        self.rate_limited_until = Some(now + retry_after);
+    }
+
+    fn checks_due(&self, key: &str, now: Instant) -> bool {
+        if self.is_rate_limited(now) {
+            return false;
         }
-        due
+        self.checked
+            .get(key)
+            .is_none_or(|last| now.duration_since(*last) >= self.checking.every)
+    }
+
+    fn mark_checked(&mut self, key: &str, now: Instant) {
+        self.checked.insert(key.to_owned(), now);
+    }
+
+    fn commit_decision(&self, project: &str, commit: &str, now: Instant) -> CommitDecision {
+        match self
+            .commit_checks
+            .get(&(project.to_owned(), commit.to_owned()))
+        {
+            None => CommitDecision::Query,
+            Some(CommitCheck::Passed(checks)) => CommitDecision::UsePassed(checks.clone()),
+            Some(CommitCheck::Pending { next_check, .. }) if now >= *next_check => {
+                CommitDecision::Query
+            }
+            Some(CommitCheck::Pending { .. }) => CommitDecision::Skip,
+        }
+    }
+
+    fn record_commit_verdict(
+        &mut self,
+        project: &str,
+        commit: &str,
+        verdict: &Verdict,
+        now: Instant,
+    ) {
+        match verdict {
+            Verdict::Passed { checks, .. } => {
+                self.commit_checks.insert(
+                    (project.to_owned(), commit.to_owned()),
+                    CommitCheck::Passed(checks.clone()),
+                );
+            }
+            Verdict::Waiting { running: true } => {
+                self.commit_checks.insert(
+                    (project.to_owned(), commit.to_owned()),
+                    CommitCheck::Pending {
+                        backoff_attempts: 0,
+                        next_check: now + self.checking.every,
+                    },
+                );
+            }
+            Verdict::Waiting { running: false } | Verdict::Failed { .. } => {
+                self.record_commit_backoff(project, commit, now);
+            }
+        }
+    }
+
+    fn record_commit_backoff(&mut self, project: &str, commit: &str, now: Instant) {
+        let key = (project.to_owned(), commit.to_owned());
+        let previous = match self.commit_checks.get(&key) {
+            Some(CommitCheck::Pending {
+                backoff_attempts, ..
+            }) => *backoff_attempts,
+            _ => 0,
+        };
+        let attempts = previous.saturating_add(1);
+        let delay = backoff_delay(self.checking.every, attempts);
+        self.commit_checks.insert(
+            key,
+            CommitCheck::Pending {
+                backoff_attempts: attempts,
+                next_check: now + delay,
+            },
+        );
     }
 }
 
-async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), String> {
+async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<bool, String> {
     let refused = |refused| format!("{refused:?}");
     let waiting = checks::waiting(store, &project.key)
         .await
         .map_err(refused)?;
     if waiting.is_empty() {
-        return Ok(());
+        memory
+            .commit_checks
+            .retain(|(key, _), _| key != &project.key);
+        return Ok(false);
     }
     let repository = Repository::at(&project.repository, memory.git_limit);
     let Some(web_address) = remote::web_address(&repository, &project.default_branch).await else {
@@ -427,6 +536,7 @@ async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), 
     };
     let mut landing_commits: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut verdicts: BTreeMap<String, Verdict> = BTreeMap::new();
+    let mut seen_commits: BTreeSet<String> = BTreeSet::new();
     let mut first_problem = None;
     for issue in waiting {
         let mut passed = Vec::new();
@@ -454,15 +564,48 @@ async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), 
             if !judged.insert(commit.clone()) {
                 continue;
             }
+            seen_commits.insert(commit.clone());
             if !verdicts.contains_key(&commit) {
-                match verdict_on(&repository, &web_address, project, &commit, memory).await {
-                    Ok(verdict) => {
-                        verdicts.insert(commit.clone(), verdict);
+                match memory.commit_decision(&project.key, &commit, Instant::now()) {
+                    CommitDecision::UsePassed(runs) => {
+                        verdicts.insert(
+                            commit.clone(),
+                            Verdict::Passed {
+                                commit: commit.clone(),
+                                checks: runs,
+                            },
+                        );
                     }
-                    Err(problem) => {
-                        first_problem.get_or_insert(problem);
+                    CommitDecision::Skip => {
                         settled = false;
                         continue;
+                    }
+                    CommitDecision::Query => {
+                        match verdict_on(&repository, &web_address, project, &commit, memory).await
+                        {
+                            Ok(verdict) => {
+                                memory.record_commit_verdict(
+                                    &project.key,
+                                    &commit,
+                                    &verdict,
+                                    Instant::now(),
+                                );
+                                verdicts.insert(commit.clone(), verdict);
+                            }
+                            Err(ChecksError::RateLimited {
+                                retry_after,
+                                message,
+                            }) => {
+                                memory.pause_checks(retry_after, Instant::now());
+                                return Err(message);
+                            }
+                            Err(ChecksError::Other(problem)) => {
+                                memory.record_commit_backoff(&project.key, &commit, Instant::now());
+                                first_problem.get_or_insert(problem);
+                                settled = false;
+                                continue;
+                            }
+                        }
                     }
                 }
             }
@@ -480,7 +623,7 @@ async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), 
                         .await
                         .map_err(refused)?;
                 }
-                Verdict::Waiting => settled = false,
+                Verdict::Waiting { .. } => settled = false,
             }
         }
         if settled {
@@ -489,7 +632,10 @@ async fn check(store: &Store, project: &Watched, memory: &Memory) -> Result<(), 
                 .map_err(refused)?;
         }
     }
-    first_problem.map_or(Ok(()), Err)
+    memory
+        .commit_checks
+        .retain(|(key, commit), _| key != &project.key || seen_commits.contains(commit));
+    first_problem.map_or(Ok(true), Err)
 }
 
 /// The commit of GitHub's default branch that brought `landed` in; `None` while that branch
@@ -516,7 +662,7 @@ async fn verdict_on(
     project: &Watched,
     commit: &str,
     memory: &Memory,
-) -> Result<Verdict, String> {
+) -> Result<Verdict, ChecksError> {
     let found = memory
         .checking
         .checks
@@ -618,4 +764,113 @@ async fn confirm(
         place: place.clone(),
     }));
     Ok(landed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::checks::State;
+
+    fn memory_with(every: Duration) -> Memory {
+        Memory {
+            looked: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
+            git_limit: Duration::from_secs(3),
+            checking: Checking {
+                checks: Checks::GitHub,
+                every,
+            },
+            checked: BTreeMap::new(),
+            commit_checks: BTreeMap::new(),
+            rate_limited_until: None,
+            unchecked: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn backoff_doubles_per_attempt_and_caps_at_one_hour_for_default_cadence() {
+        assert_eq!(backoff_delay(CHECKS_EVERY, 1), Duration::from_secs(30));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 2), Duration::from_secs(60));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 3), Duration::from_secs(120));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 4), Duration::from_secs(240));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 7), Duration::from_secs(1920));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 8), Duration::from_secs(3600));
+        assert_eq!(backoff_delay(CHECKS_EVERY, 20), Duration::from_secs(3600));
+        assert_eq!(backoff_delay(Duration::ZERO, 5), Duration::ZERO);
+    }
+
+    #[test]
+    fn project_cooldown_waits_after_completion_and_rate_limit_pauses_every_project() {
+        let mut memory = memory_with(CHECKS_EVERY);
+        let start = Instant::now();
+        assert!(memory.checks_due("ACID", start));
+        let finished = start + Duration::from_secs(40);
+        memory.mark_checked("ACID", finished);
+        assert!(!memory.checks_due("ACID", finished + Duration::from_secs(29)));
+        assert!(memory.checks_due("ACID", finished + Duration::from_secs(30)));
+
+        memory.pause_checks(Duration::from_secs(300), finished);
+        assert!(!memory.checks_due("ACID", finished + Duration::from_secs(299)));
+        assert!(!memory.checks_due("QUA", finished + Duration::from_secs(299)));
+        assert!(memory.checks_due("QUA", finished + Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn commit_backoff_grows_while_idle_resets_when_running_and_caches_passed() {
+        let mut memory = memory_with(CHECKS_EVERY);
+        let t0 = Instant::now();
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t0),
+            CommitDecision::Query
+        ));
+
+        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: false }, t0);
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t0 + Duration::from_secs(29)),
+            CommitDecision::Skip
+        ));
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t0 + Duration::from_secs(30)),
+            CommitDecision::Query
+        ));
+
+        let t1 = t0 + Duration::from_secs(30);
+        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: false }, t1);
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t1 + Duration::from_secs(59)),
+            CommitDecision::Skip
+        ));
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t1 + Duration::from_secs(60)),
+            CommitDecision::Query
+        ));
+
+        let t2 = t1 + Duration::from_secs(60);
+        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: true }, t2);
+        assert!(matches!(
+            memory.commit_decision("ACID", "c1", t2 + Duration::from_secs(30)),
+            CommitDecision::Query
+        ));
+
+        let t3 = t2 + Duration::from_secs(30);
+        let passed = vec![Check {
+            name: "ci".into(),
+            state: State::Passed,
+            url: None,
+            from_actions: true,
+        }];
+        memory.record_commit_verdict(
+            "ACID",
+            "c1",
+            &Verdict::Passed {
+                commit: "c1".into(),
+                checks: passed.clone(),
+            },
+            t3,
+        );
+        match memory.commit_decision("ACID", "c1", t3) {
+            CommitDecision::UsePassed(cached) => assert_eq!(cached, passed),
+            _ => panic!("expected cached passed verdict"),
+        }
+    }
 }

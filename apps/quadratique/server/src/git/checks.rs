@@ -1,12 +1,34 @@
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, String> + Send + Sync;
+const RATE_LIMIT_BUFFER_SECS: u64 = 5;
+const MIN_RATE_LIMIT_PAUSE_SECS: u64 = 60;
+const MAX_RATE_LIMIT_PAUSE_SECS: u64 = 3600;
+const SECONDARY_RATE_LIMIT_PAUSE: Duration = Duration::from_secs(300);
+
+pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, ChecksError> + Send + Sync;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChecksError {
+    RateLimited {
+        retry_after: Duration,
+        message: String,
+    },
+    Other(String),
+}
+
+impl ChecksError {
+    pub fn message(&self) -> &str {
+        match self {
+            ChecksError::RateLimited { message, .. } | ChecksError::Other(message) => message,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub enum Checks {
@@ -39,7 +61,7 @@ pub enum State {
 pub enum Verdict {
     Passed { commit: String, checks: Vec<Check> },
     Failed { commit: String, checks: Vec<Check> },
-    Waiting,
+    Waiting { running: bool },
 }
 
 impl Verdict {
@@ -47,7 +69,7 @@ impl Verdict {
     /// runs some seconds after the push.
     pub fn of(commit: String, found: Found, expects_actions: bool) -> Verdict {
         let Found::Checks(checks) = found else {
-            return Verdict::Waiting;
+            return Verdict::Waiting { running: false };
         };
         let failed: Vec<Check> = checks
             .iter()
@@ -59,10 +81,10 @@ impl Verdict {
                 commit,
                 checks: failed,
             }
-        } else if (expects_actions && !checks.iter().any(|check| check.from_actions))
-            || checks.iter().any(|check| check.state == State::Running)
-        {
-            Verdict::Waiting
+        } else if checks.iter().any(|check| check.state == State::Running) {
+            Verdict::Waiting { running: true }
+        } else if expects_actions && !checks.iter().any(|check| check.from_actions) {
+            Verdict::Waiting { running: false }
         } else {
             Verdict::Passed { commit, checks }
         }
@@ -76,7 +98,7 @@ impl Checks {
         commit: &str,
         default_branch: &str,
         limit: Duration,
-    ) -> Result<Found, String> {
+    ) -> Result<Found, ChecksError> {
         match self {
             Checks::Given(given) => given(web_address, commit),
             Checks::GitHub => from_github(web_address, commit, default_branch, limit).await,
@@ -91,10 +113,12 @@ async fn from_github(
     commit: &str,
     default_branch: &str,
     limit: Duration,
-) -> Result<Found, String> {
+) -> Result<Found, ChecksError> {
     let repository = web_address
         .strip_prefix("https://github.com/")
-        .ok_or_else(|| format!("{web_address} is not a repository of github.com"))?;
+        .ok_or_else(|| {
+            ChecksError::Other(format!("{web_address} is not a repository of github.com"))
+        })?;
     let Some(suites) = gh(
         &format!("repos/{repository}/commits/{commit}/check-suites?per_page=100"),
         limit,
@@ -103,45 +127,53 @@ async fn from_github(
     else {
         return Ok(Found::Unknown);
     };
-    let Some(runs) = gh(
-        &format!("repos/{repository}/commits/{commit}/check-runs?per_page=100"),
+    let suites: Vec<CheckSuites> = read("check suites", &suites).map_err(ChecksError::Other)?;
+    let suite_ids = branch_suite_ids(suites, default_branch);
+    let runs: Vec<CheckRuns> = if suite_ids.is_empty() {
+        Vec::new()
+    } else {
+        let Some(runs) = gh(
+            &format!("repos/{repository}/commits/{commit}/check-runs?per_page=100"),
+            limit,
+        )
+        .await?
+        else {
+            return Ok(Found::Unknown);
+        };
+        read("check runs", &runs).map_err(ChecksError::Other)?
+    };
+    let Some(statuses) = gh(
+        &format!("repos/{repository}/commits/{commit}/status?per_page=100"),
         limit,
     )
     .await?
     else {
         return Ok(Found::Unknown);
     };
-    let statuses = gh(
-        &format!("repos/{repository}/commits/{commit}/status?per_page=100"),
-        limit,
-    )
-    .await?;
-    let Some(statuses) = statuses else {
-        return Ok(Found::Unknown);
-    };
-    let suites: Vec<CheckSuites> = read("check suites", &suites)?;
-    let runs: Vec<CheckRuns> = read("check runs", &runs)?;
-    let statuses: Vec<CombinedStatus> = read("commit statuses", &statuses)?;
-    let checks = on_branch(suites, runs, statuses, default_branch);
+    let statuses: Vec<CombinedStatus> =
+        read("commit statuses", &statuses).map_err(ChecksError::Other)?;
+    let checks = checks_from(&suite_ids, runs, statuses);
     Ok(Found::Checks(checks))
 }
 
-fn on_branch(
-    suites: Vec<CheckSuites>,
-    runs: Vec<CheckRuns>,
-    statuses: Vec<CombinedStatus>,
-    branch: &str,
-) -> Vec<Check> {
-    let on_branch: Vec<u64> = suites
+fn branch_suite_ids(suites: Vec<CheckSuites>, branch: &str) -> Vec<u64> {
+    suites
         .into_iter()
         .flat_map(|page| page.check_suites)
         .filter(|suite| suite.head_branch.as_deref() == Some(branch))
         .map(|suite| suite.id)
-        .collect();
+        .collect()
+}
+
+fn checks_from(
+    suite_ids: &[u64],
+    runs: Vec<CheckRuns>,
+    statuses: Vec<CombinedStatus>,
+) -> Vec<Check> {
     let mut checks: Vec<Check> = runs
         .into_iter()
         .flat_map(|page| page.check_runs)
-        .filter(|run| on_branch.contains(&run.check_suite.id))
+        .filter(|run| suite_ids.contains(&run.check_suite.id))
         .map(Check::from)
         .collect();
     checks.extend(
@@ -151,6 +183,17 @@ fn on_branch(
             .map(Check::from),
     );
     checks
+}
+
+#[cfg(test)]
+fn on_branch(
+    suites: Vec<CheckSuites>,
+    runs: Vec<CheckRuns>,
+    statuses: Vec<CombinedStatus>,
+    branch: &str,
+) -> Vec<Check> {
+    let suite_ids = branch_suite_ids(suites, branch);
+    checks_from(&suite_ids, runs, statuses)
 }
 
 /// serde's message quotes the value it could not read, which must not reach a log.
@@ -239,18 +282,25 @@ impl From<CommitStatus> for Check {
     }
 }
 
-async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
+#[derive(Deserialize)]
+struct RateLimitResponse {
+    resources: RateLimitResources,
+}
+
+#[derive(Deserialize)]
+struct RateLimitResources {
+    core: RateLimitBucket,
+}
+
+#[derive(Deserialize)]
+struct RateLimitBucket {
+    remaining: u64,
+    reset: u64,
+}
+
+async fn run_gh(args: &[&str], limit: Duration) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
     let mut child = Command::new("gh")
-        .args([
-            "api",
-            "--hostname",
-            "github.com",
-            "--method",
-            "GET",
-            "--paginate",
-            "--slurp",
-            path,
-        ])
+        .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
@@ -274,13 +324,77 @@ async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
         Ok::<_, std::io::Error>((status?, out, err))
     })
     .await;
-    let (status, out, err) = match finished {
-        Ok(output) => output.map_err(|error| format!("gh failed: {error}"))?,
+    match finished {
+        Ok(output) => output.map_err(|error| format!("gh failed: {error}")),
         Err(_) => {
             let _ = child.kill().await;
-            return Err(format!("gh api took more than {limit:?}"));
+            Err(format!("gh api took more than {limit:?}"))
         }
+    }
+}
+
+fn is_rate_limited(stderr: &str) -> bool {
+    stderr.to_ascii_lowercase().contains("rate limit")
+}
+
+fn retry_after_from_bucket(bucket: &RateLimitBucket, now_unix_secs: u64) -> Duration {
+    if bucket.remaining > 0 {
+        return SECONDARY_RATE_LIMIT_PAUSE;
+    }
+    let wait_secs = bucket
+        .reset
+        .saturating_sub(now_unix_secs)
+        .saturating_add(RATE_LIMIT_BUFFER_SECS)
+        .clamp(MIN_RATE_LIMIT_PAUSE_SECS, MAX_RATE_LIMIT_PAUSE_SECS);
+    Duration::from_secs(wait_secs)
+}
+
+/// GitHub does not charge `GET /rate_limit` against the core quota, so querying it after a 403
+/// gives the exact reset time without consuming another request.
+async fn rate_limit_retry_after(limit: Duration) -> Duration {
+    let Ok((status, out, _)) = run_gh(
+        &[
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "rate_limit",
+        ],
+        limit,
+    )
+    .await
+    else {
+        return SECONDARY_RATE_LIMIT_PAUSE;
     };
+    if !status.success() {
+        return SECONDARY_RATE_LIMIT_PAUSE;
+    }
+    let Ok(response) = read::<RateLimitResponse>("rate limit", &out) else {
+        return SECONDARY_RATE_LIMIT_PAUSE;
+    };
+    let now_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs());
+    retry_after_from_bucket(&response.resources.core, now_unix_secs)
+}
+
+async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, ChecksError> {
+    let (status, out, err) = run_gh(
+        &[
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "--paginate",
+            "--slurp",
+            path,
+        ],
+        limit,
+    )
+    .await
+    .map_err(ChecksError::Other)?;
     if status.success() {
         return Ok(Some(out));
     }
@@ -288,7 +402,19 @@ async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
     if message.contains("No commit found for SHA") {
         return Ok(None);
     }
-    Err(format!("gh api {path} failed ({status})"))
+    if is_rate_limited(&message) {
+        let retry_after = rate_limit_retry_after(limit).await;
+        return Err(ChecksError::RateLimited {
+            retry_after,
+            message: format!(
+                "gh api {path} hit GitHub rate limit; pausing checks for {}s",
+                retry_after.as_secs()
+            ),
+        });
+    }
+    Err(ChecksError::Other(format!(
+        "gh api {path} failed ({status})"
+    )))
 }
 
 #[cfg(test)]
@@ -328,7 +454,7 @@ mod tests {
         );
         assert_eq!(
             Verdict::of(C.into(), Found::Checks(vec![]), true),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
     }
 
@@ -340,7 +466,7 @@ mod tests {
         };
         assert_eq!(
             Verdict::of(C.into(), Found::Checks(vec![other_app.clone()]), true),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
         let both = vec![other_app, check("ci", State::Passed)];
         assert_eq!(
@@ -371,10 +497,13 @@ mod tests {
             check("lint", State::Passed),
             check("test", State::Running),
         ]);
-        assert_eq!(Verdict::of(C.into(), running, true), Verdict::Waiting);
+        assert_eq!(
+            Verdict::of(C.into(), running, true),
+            Verdict::Waiting { running: true }
+        );
         assert_eq!(
             Verdict::of(C.into(), Found::Unknown, false),
-            Verdict::Waiting
+            Verdict::Waiting { running: false }
         );
     }
 
@@ -448,5 +577,60 @@ mod tests {
             .err()
             .unwrap();
         assert!(!refused.contains("SECRET"), "{refused}");
+    }
+
+    #[test]
+    fn rate_limit_errors_are_detected_from_gh_stderr() {
+        assert!(is_rate_limited(
+            "gh: API rate limit exceeded for user ID 123 (HTTP 403)"
+        ));
+        assert!(is_rate_limited(
+            "gh: You have exceeded a secondary rate limit (HTTP 403)"
+        ));
+        assert!(!is_rate_limited("gh: Not Found (HTTP 404)"));
+    }
+
+    #[test]
+    fn retry_after_uses_reset_when_exhausted_and_secondary_pause_otherwise() {
+        assert_eq!(
+            retry_after_from_bucket(
+                &RateLimitBucket {
+                    remaining: 0,
+                    reset: 1_900,
+                },
+                1_000,
+            ),
+            Duration::from_secs(905)
+        );
+        assert_eq!(
+            retry_after_from_bucket(
+                &RateLimitBucket {
+                    remaining: 0,
+                    reset: 1_010,
+                },
+                1_000,
+            ),
+            Duration::from_secs(MIN_RATE_LIMIT_PAUSE_SECS)
+        );
+        assert_eq!(
+            retry_after_from_bucket(
+                &RateLimitBucket {
+                    remaining: 0,
+                    reset: 9_000,
+                },
+                1_000,
+            ),
+            Duration::from_secs(MAX_RATE_LIMIT_PAUSE_SECS)
+        );
+        assert_eq!(
+            retry_after_from_bucket(
+                &RateLimitBucket {
+                    remaining: 4_000,
+                    reset: 2_500,
+                },
+                1_000,
+            ),
+            SECONDARY_RATE_LIMIT_PAUSE
+        );
     }
 }
