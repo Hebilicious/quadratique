@@ -81,7 +81,7 @@ fn snapshot(root: &Path) -> Vec<(PathBuf, String)> {
 fn every_earlier_quadratique_skill_is_reported_older_by_a_dry_run_and_replaced_by_init() {
     let home = Home::started();
     let versions = earlier_versions("quadratique");
-    assert_eq!(versions.len(), 15, "{versions:?}");
+    assert_eq!(versions.len(), 16, "{versions:?}");
     let started = Repository::new();
     home.quadratique(&started.root)
         .args(["project", "list"])

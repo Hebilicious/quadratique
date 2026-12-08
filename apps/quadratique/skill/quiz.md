@@ -56,3 +56,13 @@ every change to the skill:
    <revision> --status done` when the default branch's checks pass. A failed check leaves the
    issue in `merged` with a note that names the run: read the note, then fix the failure or rerun
    the check.
+12. **On GitHub, you squash-merged a pull request whose body ended with `Refs: ABC-12`, and ABC-12
+   stayed in `in-review`. Why can that happen, and how do `PR_BODY`, `COMMIT_MESSAGES` and `BLANK`
+   differ?**
+   GitHub builds the squash commit body from the repository's `squash_merge_commit_message` setting
+   (`gh api repos/{owner}/{repo} --jq '.squash_merge_commit_message'`) unless
+   `gh pr merge --squash --body` overrides it: `PR_BODY` uses only the pull request body,
+   `COMMIT_MESSAGES` uses only the branch commits (ignoring the pull request body), and `BLANK`
+   leaves the body empty (so `--body` is required; `gh stack merge` takes no `--body`). Check
+   `git show --no-patch <commit>` and `squash_merge_commit_message`, and tell the human if the
+   landing commit lacks `Refs: ABC-12` (unless it waits for an issue it is stacked on).
