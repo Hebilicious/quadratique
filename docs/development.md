@@ -69,6 +69,11 @@ pins, the JavaScript dependencies from the lockfile and Playwright's Chromium, t
 task of the table above in one `moon run`. Nothing is left out: the runner has the commands that
 the tests call, and lets an unprivileged process create a user namespace.
 
+Optional macOS portability checks live in their own workflow,
+[`.github/workflows/ci-macos.yml`](../.github/workflows/ci-macos.yml), triggered on pushes to
+`main`, pull requests, and `workflow_dispatch`. Keeping it separate lets Linux CI and merges
+proceed even when GitHub's macOS runner pool has capacity shortages.
+
 ## See a change in the web app
 
 The installed binary serves the copy of the web app embedded in it at build time, so it never
@@ -127,15 +132,17 @@ runs on every push to `main`:
    a complete release, the job also names the commit to publish the crates from: the commit that
    the tag points at, which must be the commit that the release records as its target. A public
    release whose tag was moved fails this job, and nothing is published.
-4. One job per platform checks out that commit by its SHA, checks that the tag points at it,
-   and builds the web app and the release binary with it inside: Linux on x86-64 and arm64 on the
-   oldest hosted Ubuntu (22.04), and macOS on arm64 on `macos-latest`. It keeps each bare binary
-   as a workflow artifact for npm. On Linux it also keeps the archive and its SHA-256 file
+4. Linux binaries (`linux-binaries`) and the macOS binary (`macos-binary`) build in separate jobs
+   from that commit by its SHA, after checking that the tag points at it: Linux on x86-64 and arm64
+   on the oldest hosted Ubuntu (22.04), and macOS on arm64 on `macos-latest`. Each job builds the
+   web app and the release binary with it inside, keeps the bare binary as a workflow artifact for
+   npm, and holds no token. On Linux it also keeps the archive and its SHA-256 file
    (`install/package.nu` makes the archive) and prints the libraries and the newest glibc that the
-   binary needs. macOS gets no archive yet: `package.nu` needs GNU tar and sha256sum (QUA-36). It
-   holds no token. Then "pack the npm packages" runs `npm/pack.mjs` on the three binaries and
-   keeps the four tarballs (one per platform, and `quadratique`) with `packages.json`, which
-   records the integrity of each. It holds no token.
+   binary needs. macOS gets no archive yet: `package.nu` needs GNU tar and sha256sum (QUA-36).
+   Because `macos-binary` is separate from `linux-binaries`, GitHub release publication and
+   crates.io do not wait on `macos-latest`. Then "pack the npm packages" runs `npm/pack.mjs` once
+   both `linux-binaries` and `macos-binary` succeed and keeps the four tarballs (one per platform,
+   and `quadratique`) with `packages.json`, which records the integrity of each. It holds no token.
 5. A last job, which checks out nothing and runs no project code, checks that the four files are
    there and that each archive matches its SHA-256 file. It works on the release by its ID and
    changes files only while the release is a draft: it removes any file whose name or digest is

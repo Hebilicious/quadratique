@@ -8,7 +8,7 @@ We use Quadratique for issues: every task is an issue there. Use the `quadratiqu
 - When the work splits into layers that a reviewer can read one at a time, use `gh stack` (see `.agents/skills/gh-stack`): one issue, one branch and one pull request for each layer, in one worktree. Each layer's pull request is based on the layer below it. Open the layers' pull requests with `gh stack submit`, never `gh pr create`: a pull request that `gh pr create` opens is not in the stack on GitHub.
 - Merge a stack with `gh stack merge <top pull request> --yes --squash`, never one layer with `gh pr merge`: GitHub does not merge one pull request of a stack by itself.
 - Before you ask for the review, verify the change as [Verification](#verification) says.
-- Merge only after the human accepts it: `gh pr merge <number> --squash --auto` merges it once the required Linux and macOS checks pass. Those checks are not strict, so a branch needs no rebase just because `main` moved; rebase (with `--force-with-lease`) only to resolve a conflict.
+- Merge only after the human accepts it: `gh pr merge <number> --squash --auto` merges it once the required Linux check passes (`.github/workflows/ci-macos.yml` runs optional macOS checks). Those checks are not strict, so a branch needs no rebase just because `main` moved; rebase (with `--force-with-lease`) only to resolve a conflict.
 - A merge ends with `main` and `origin/main` at the same commit. Then remove the worktree.
 
 ## No code for earlier releases
