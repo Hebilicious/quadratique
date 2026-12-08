@@ -48,14 +48,14 @@ One issue per change that can be reviewed and merged alone, written for someone 
 
 1. Create the branch and worktree as `AGENTS.md` says, and from there `quadratique claim --issue ABC-12`. It prints the issue and its `revision`. On `Held`, take another.
 2. Notes: `quadratique issue update --issue ABC-12 --revision <revision> --notes "..."`; on `Stale`, `quadratique show --issue ABC-12` and write again. Other work you find is its own issue: search with `quadratique issue list --text "..."`, then create it with `--stackedOn ABC-12` or `--discoveredFrom ABC-12`.
-3. Commits and the pull request body end with `Refs: ABC-12`.
+3. Commits and the pull request body end with `Refs: ABC-12`. On a GitHub squash merge, the repository's `squash_merge_commit_message` setting (`gh api repos/{owner}/{repo} --jq '.squash_merge_commit_message'`) decides which body lands on the default branch unless `gh pr merge --squash --body` overrides it: `PR_BODY` uses only the pull request body, `COMMIT_MESSAGES` uses only the branch commits, and `BLANK` leaves the body empty (so `--body` is required; `gh stack merge` takes no `--body`).
 4. `quadratique finish --issue ABC-12 --evidence "..."`: for each acceptance criterion, the command and its output, and the commit.
 5. Ask for the review as `AGENTS.md` says. While you wait, you may start a next issue stacked on this one, from this branch; if ABC-12 goes back to work, merge its new commits into that branch.
 
 ## After the review
 
 - Changes requested: `quadratique issue update --issue ABC-12 --revision <revision> --status in-progress`, then change, commit, `finish` again, and ask again.
-- Accepted: merge as `AGENTS.md` says, then `git fetch` and `quadratique show --issue ABC-12` until it says `merged` (it gets a new `revision`). If it stays in review, it waits for an issue it is stacked on, or the merge commit lacks `Refs: ABC-12`: tell the human.
+- Accepted: merge as `AGENTS.md` says, then `git fetch` and `quadratique show --issue ABC-12` until it says `merged` (it gets a new `revision`). If it stays in review, it waits for an issue it is stacked on, or the landing commit lacks `Refs: ABC-12` (check `git show --no-patch <commit>` and the repository's `squash_merge_commit_message`): tell the human.
   - With a `checks` move: nothing more to do. If no workflow runs for the landing commit (branch or path filters, `[skip ci]`), move the issue to the `checks` status yourself.
   - Without one: once the default branch's checks pass, `quadratique issue update --issue ABC-12 --revision <revision> --status done`.
   - A failed check leaves the issue in `merged` with a note that names the run: rerun the check, or fix the failure in a new issue and then move this one yourself: only its landing commit counts.
