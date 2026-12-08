@@ -7,7 +7,9 @@ use super::tx::Tx;
 use super::view::View;
 use doltlite::Value;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedViewRecord {
     pub id: String,
     pub name: String,
@@ -17,7 +19,7 @@ pub struct SavedViewRecord {
 
 /// Every saved view, and the revision of that list: it grows with each commit that changes the
 /// list, so a page keeps the newest list it was given whatever order the answers come in.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedViewList {
     pub revision: i64,
     pub views: Vec<SavedViewRecord>,

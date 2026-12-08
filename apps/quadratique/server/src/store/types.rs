@@ -1,3 +1,8 @@
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::delta::ChangedDelta;
 use super::error::StoreError;
 use super::json;
 
@@ -70,6 +75,7 @@ impl Call {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
+    pub seq: i64,
     pub hash: String,
     pub at: String,
     pub author: String,
@@ -79,6 +85,7 @@ pub struct Commit {
     pub worktree: Option<String>,
     pub issues: Vec<String>,
     pub projects: Vec<String>,
+    pub delta: Option<Arc<ChangedDelta>>,
 }
 
 #[derive(Debug)]
@@ -94,20 +101,20 @@ pub enum AsOf {
     Time(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowStatus {
     pub key: String,
     pub name: String,
     pub category: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workflow {
     pub statuses: Vec<WorkflowStatus>,
     pub moves: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: i64,
     pub key: String,
@@ -134,7 +141,7 @@ pub struct ProjectChanges {
     pub extra: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     pub holder: String,
     pub branch: String,
@@ -321,6 +328,7 @@ pub struct WaitNode {
     pub category: Option<String>,
     pub project: String,
     pub claim_branch: Option<String>,
+    pub last_claim_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

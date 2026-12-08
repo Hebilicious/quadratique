@@ -14,7 +14,7 @@ use crate::domain::{
     WorkingCopy, decide, decide_on_word, uses_human_word,
 };
 use crate::git::repository::{GIT_LIMIT, Repository};
-use crate::store::{AsOf, ClaimStart, IssueFields, Tx};
+use crate::store::{ClaimStart, IssueFields, Tx};
 
 pub(super) fn apply(
     tx: &mut Tx<'_>,
@@ -403,33 +403,20 @@ async fn finish_issues(
 ) -> Result<FinishedSeveral, Refused> {
     let caller = context.caller.clone();
     let written = context
-        .write(FINISH, None, {
-            let ids = ids.clone();
-            move |tx| {
-                for id in &ids {
-                    finish_in(tx, id, &caller, &evidence)
-                        .map_err(|refused| not_finished(id, refused))?;
-                }
-                ids.iter()
-                    .map(|id| board::summary(tx, id, &caller))
-                    .collect::<Result<Vec<_>, _>>()
+        .write(FINISH, None, move |tx| {
+            for id in &ids {
+                finish_in(tx, id, &caller, &evidence)
+                    .map_err(|refused| not_finished(id, refused))?;
             }
-        })
-        .await?;
-    let Some(commit) = written.commit else {
-        return Ok(FinishedSeveral {
-            items: written.value,
-        });
-    };
-    let caller = context.caller.clone();
-    let items = context
-        .read(AsOf::Commit(commit.hash), move |view| {
+            tx.flush_revisions()?;
             ids.iter()
-                .map(|id| board::summary(view, id, &caller))
+                .map(|id| board::summary(tx, id, &caller))
                 .collect::<Result<Vec<_>, _>>()
         })
         .await?;
-    Ok(FinishedSeveral { items })
+    Ok(FinishedSeveral {
+        items: written.value,
+    })
 }
 
 fn finish_in(tx: &mut Tx<'_>, id: &str, caller: &Caller, evidence: &str) -> Result<(), Refused> {

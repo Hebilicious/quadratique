@@ -273,7 +273,7 @@ impl Tx<'_> {
     pub fn record_git_landing(&mut self, landing: &GitLanding) -> Result<bool, StoreError> {
         let issue_id = self.require_issue_id(&landing.issue)?;
         let project_id = self.require_project_id(&landing.project)?;
-        Ok(execute(
+        let inserted = execute(
             self.connection,
             "INSERT OR IGNORE INTO git_landings (issue_id, git_commit, project_id, branch, landed_in) \
              VALUES (?, ?, ?, ?, ?)",
@@ -284,7 +284,15 @@ impl Tx<'_> {
                 text_param(landing.branch.as_deref()),
                 landing.landed_in.as_str().into(),
             ],
-        )? == 1)
+        )? == 1;
+        if inserted && self.is_v7() {
+            execute(
+                self.connection,
+                "UPDATE issues SET last_landing_seq = ? WHERE id = ?",
+                &[self.next_seq().into(), issue_id.into()],
+            )?;
+        }
+        Ok(inserted)
     }
 
     pub fn hold_merge(&mut self, issue: &str) -> Result<bool, StoreError> {

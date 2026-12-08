@@ -1,10 +1,12 @@
+use super::delta::{self, ChangedDelta};
 use super::engine::{Cells, execute, query, query_one};
 use super::error::StoreError;
 use super::message::Message;
 use super::migrate::schema_version;
-use super::view::is_v6_migration;
+use super::view::is_schema_crossing;
 use doltlite::{Connection, Value};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Subjects {
@@ -234,7 +236,7 @@ pub(crate) fn record(
     message: &str,
     at: &str,
     subjects: &Subjects,
-) -> Result<(), StoreError> {
+) -> Result<i64, StoreError> {
     execute(
         connection,
         "INSERT INTO commit_index (hash, parent, at, message) VALUES (?, ?, ?, ?)",
@@ -275,7 +277,64 @@ pub(crate) fn record(
             }
         }
     }
-    Ok(())
+    Ok(seq)
+}
+
+pub(crate) struct RecordedCommit {
+    pub(crate) seq: i64,
+    pub(crate) subjects: Subjects,
+    pub(crate) delta: Option<Arc<ChangedDelta>>,
+}
+
+pub(crate) struct CommitMeta<'a> {
+    pub(crate) parent: &'a str,
+    pub(crate) hash: &'a str,
+    pub(crate) message: &'a str,
+    pub(crate) at: &'a str,
+    pub(crate) operation: &'a str,
+    pub(crate) reason: Option<&'a str>,
+}
+
+pub(crate) fn record_commit(
+    connection: &Connection,
+    first: bool,
+    meta: &CommitMeta<'_>,
+) -> Result<RecordedCommit, StoreError> {
+    let version = schema_version(connection)?;
+    let v6 = version >= 6;
+    let v7 = version >= 7;
+    let schema_crossing = is_schema_crossing(meta.operation, meta.reason);
+    let subjects = if first || schema_crossing {
+        Subjects::empty(v6)
+    } else {
+        subjects(connection, meta.parent, meta.hash)?
+    };
+    let seq = record(
+        connection,
+        meta.parent,
+        meta.hash,
+        meta.message,
+        meta.at,
+        &subjects,
+    )?;
+    let delta = if v7 && !first && !schema_crossing && meta.operation != "store.migrate" {
+        let computed = delta::compute(
+            connection,
+            meta.parent,
+            meta.hash,
+            &subjects,
+            meta.operation,
+        )?;
+        delta::record(connection, seq, &computed)?;
+        Some(Arc::new(computed))
+    } else {
+        None
+    };
+    Ok(RecordedCommit {
+        seq,
+        subjects,
+        delta,
+    })
 }
 
 pub(crate) fn head(connection: &Connection) -> Result<String, StoreError> {
@@ -294,9 +353,11 @@ pub(crate) fn last_at(connection: &Connection) -> Result<Option<String>, StoreEr
 }
 
 pub(crate) struct Recorded {
+    pub(crate) seq: i64,
     pub(crate) hash: String,
     pub(crate) message: String,
     pub(crate) subjects: Subjects,
+    pub(crate) delta: Option<Arc<ChangedDelta>>,
 }
 
 pub(crate) fn catch_up(connection: &Connection) -> Result<Vec<Recorded>, StoreError> {
@@ -319,7 +380,6 @@ pub(crate) fn catch_up(connection: &Connection) -> Result<Vec<Recorded>, StoreEr
         }
         missing.push((hash, message));
     }
-    let v6 = schema_version(connection)? >= 6;
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let outcome = (|| {
         let mut recorded = Vec::new();
@@ -333,18 +393,25 @@ pub(crate) fn catch_up(connection: &Connection) -> Result<Vec<Recorded>, StoreEr
             .map(|row| Cells(&row).text(0))
             .unwrap_or_default();
             let decoded = Message::decode(message)?;
-            let schema_crossing = is_v6_migration(&decoded.operation, decoded.reason.as_deref());
-            let subjects = if first || schema_crossing {
-                Subjects::empty(v6)
-            } else {
-                subjects(connection, &parent, hash)?
-            };
+            let outcome = record_commit(
+                connection,
+                first,
+                &CommitMeta {
+                    parent: &parent,
+                    hash,
+                    message,
+                    at: &decoded.at,
+                    operation: &decoded.operation,
+                    reason: decoded.reason.as_deref(),
+                },
+            )?;
             first = false;
-            record(connection, &parent, hash, message, &decoded.at, &subjects)?;
             recorded.push(Recorded {
+                seq: outcome.seq,
                 hash: hash.clone(),
                 message: message.clone(),
-                subjects,
+                subjects: outcome.subjects,
+                delta: outcome.delta,
             });
         }
         Ok(recorded)

@@ -33,27 +33,59 @@ pub fn board_loads_on_this_thread() -> usize {
     LOADS.with(Cell::get)
 }
 
+fn stacked_ends(stored: &store::Graph) -> BTreeSet<&str> {
+    stored
+        .links
+        .iter()
+        .filter(|link| link.kind == STACKED_ON)
+        .flat_map(|link| [link.source.as_str(), link.target.as_str()])
+        .collect()
+}
+
+fn project_workflows<'a>(
+    projects: impl IntoIterator<Item = &'a store::Project>,
+) -> Result<BTreeMap<String, (Workflow, Option<String>)>, Refused> {
+    projects
+        .into_iter()
+        .map(|project| {
+            let workflow = model::workflow(&project.workflow)?;
+            Ok((project.key.clone(), (workflow, project.repository.clone())))
+        })
+        .collect()
+}
+
 impl Board {
     pub(crate) fn load(view: &View<'_>) -> Result<Board, Refused> {
         LOADS.with(|loads| loads.set(loads.get() + 1));
         let stored = view.graph()?;
-        let ends: BTreeSet<&str> = stored
-            .links
-            .iter()
-            .filter(|link| link.kind == STACKED_ON)
-            .flat_map(|link| [link.source.as_str(), link.target.as_str()])
-            .collect();
-        let projects: BTreeMap<String, (Workflow, Option<String>)> = if ends.is_empty() {
+        let ends = stacked_ends(&stored);
+        let projects = if ends.is_empty() {
             BTreeMap::new()
         } else {
-            view.projects()?
-                .iter()
-                .map(|project| {
-                    let workflow = model::workflow(&project.workflow)?;
-                    Ok((project.key.clone(), (workflow, project.repository.clone())))
-                })
-                .collect::<Result<_, Refused>>()?
+            project_workflows(&view.projects()?)?
         };
+        Self::build(&stored, &ends, projects, Some(view))
+    }
+
+    pub(crate) fn from_graph<'a>(
+        stored: &store::Graph,
+        projects: impl IntoIterator<Item = &'a store::Project>,
+    ) -> Result<Board, Refused> {
+        let ends = stacked_ends(stored);
+        let projects = if ends.is_empty() {
+            BTreeMap::new()
+        } else {
+            project_workflows(projects)?
+        };
+        Self::build(stored, &ends, projects, None)
+    }
+
+    fn build(
+        stored: &store::Graph,
+        ends: &BTreeSet<&str>,
+        projects: BTreeMap<String, (Workflow, Option<String>)>,
+        view: Option<&View<'_>>,
+    ) -> Result<Board, Refused> {
         let mut graph = WaitGraph::default();
         let mut stacked = BTreeMap::new();
         for node in &stored.issues {
@@ -74,9 +106,15 @@ impl Board {
                 };
                 let branch = match &node.claim_branch {
                     Some(branch) => Some(branch.clone()),
-                    None if stage == Stage::InReview => {
-                        view.last_claim(&node.id)?.map(|(branch, _)| branch)
+                    None if stage == Stage::InReview && node.last_claim_branch.is_some() => {
+                        node.last_claim_branch.clone()
                     }
+                    None if stage == Stage::InReview => match view {
+                        Some(view) if !view.is_v7() => {
+                            view.last_claim(&node.id)?.map(|(branch, _)| branch)
+                        }
+                        _ => None,
+                    },
                     None => None,
                 };
                 stacked.insert(

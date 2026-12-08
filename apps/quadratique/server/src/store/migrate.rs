@@ -34,6 +34,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "stable internal ids for projects and issues, and reserved old project keys",
         sql: include_str!("stable_ids.sql"),
     },
+    Migration {
+        name: "materialize hot columns and commit deltas",
+        sql: include_str!("hot_columns.sql"),
+    },
 ];
 
 pub(crate) enum Version {
