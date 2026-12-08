@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "quadratique"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "acid-cat-core",
  "bytes",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "quadratique-server"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "acid-cat-core",
  "base64",
