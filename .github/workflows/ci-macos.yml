@@ -1,0 +1,100 @@
+name: CI (macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portability:
+    name: checks on macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
+        with:
+          auto-install: true
+
+      - id: pnpm
+        run: echo "store=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('.prototools', 'pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-${{ hashFiles('.prototools') }}-
+      - run: pnpm install --frozen-lockfile
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/quadratique
+
+      - name: Install the browser of the journeys
+        run: pnpm --filter quadratique-web exec playwright install chromium-headless-shell
+
+      - name: Build the binary
+        id: build
+        run: moon run quadratique-cli:build
+
+      - name: Upload the binary
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quadratique-macOS
+          path: |
+            apps/quadratique/target/debug/quadratique
+          if-no-files-found: error
+
+      - name: Server tests
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-server:test
+      - name: Command line tests
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-cli:test
+      - name: Lints and formatting
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-cli:lint quadratique-cli:fmt-check quadratique-server:lint quadratique-server:fmt-check
+      - name: Package test
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-server:package-test
+      - name: Release build with the web app
+        if: ${{ !cancelled() }}
+        run: |
+          moon run quadratique-web:build
+          nu apps/quadratique/install/build.nu apps/quadratique/web/dist apps/quadratique/target/release-build
+      - name: Install test
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-install:test
+      - name: npm packages test
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-npm:test
+      - name: Eval test
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-eval:test
+      - name: Catalog check
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-catalog:check
+      - name: Web checks
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-web:typecheck quadratique-web:lint quadratique-web:format-check quadratique-web:test
+      - name: Web journeys
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-web:e2e
+      - name: Another account against the server's socket
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-server:test-as-nobody

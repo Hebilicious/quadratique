@@ -349,7 +349,15 @@ try {
   }
 
   print "# the build's artifact"
-  check ($jobs.binaries.steps | where {|step| $step.uses? | default "" | str starts-with "actions/upload-artifact" } | first | get with.overwrite?) true "a re-run of a build replaces its artifact (overwrite: true)"
+  check ($jobs.linux-binaries.steps | where {|step| $step.uses? | default "" | str starts-with "actions/upload-artifact" } | first | get with.overwrite?) true "a re-run of a build replaces its artifact (overwrite: true)"
+  check ($jobs.linux-binaries.strategy.matrix.include | get target | sort) [aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu] "the Linux binaries job builds only the two Linux targets"
+  let macos_binary = $jobs.macos-binary
+  check $macos_binary.runs-on "macos-latest" "the macOS binary builds in its own job on macos-latest"
+  check ($macos_binary.steps | where {|step| $step.uses? | default "" | str starts-with "actions/upload-artifact" } | first | get with.overwrite?) true "a re-run of the macOS build replaces its artifact (overwrite: true)"
+  check (($macos_binary | to json --raw | str contains "secrets.") or (steps_text $macos_binary | str contains "create-github-app-token")) false "the macOS build reads no secret and mints no App token"
+  check ($macos_binary.steps | where {|step| $step.uses? | default "" | str starts-with "actions/checkout" } | each { $in.with.persist-credentials? }) [false] "the macOS build checkout keeps no credentials"
+  check ($jobs.publish.needs | sort) [linux-binaries pending] "the GitHub release waits only on Linux binaries, not macOS"
+  check ($jobs.npm-pack.needs | sort) [linux-binaries macos-binary pending] "npm packing waits on both Linux and macOS binaries"
 } finally {
   # Out of the case's folder, which is inside the one to remove.
   cd $tmp
