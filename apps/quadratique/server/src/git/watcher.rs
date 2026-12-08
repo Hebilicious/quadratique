@@ -6,7 +6,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
 
-use super::checks::{Check, Checks, ChecksError, Verdict};
+use super::checks::{Check, Checks, Verdict};
 use super::remote;
 use super::repository::{GitError, LandingTips, Repository, landing_tips};
 use super::watch::{Landed, Observed, continues, step};
@@ -218,7 +218,6 @@ struct Memory {
     checking: Checking,
     checked: BTreeMap<String, Instant>,
     commit_checks: BTreeMap<(String, String), CommitCheck>,
-    rate_limited_until: Option<Instant>,
     unchecked: BTreeSet<String>,
 }
 
@@ -261,7 +260,6 @@ impl Watcher {
                 checking,
                 checked: BTreeMap::new(),
                 commit_checks: BTreeMap::new(),
-                rate_limited_until: None,
                 unchecked: BTreeSet::new(),
             };
             let mut phase = Phase::Observing(Looking::of(Scope::Every, None));
@@ -426,18 +424,7 @@ fn backoff_delay(every: Duration, attempts: u32) -> Duration {
 }
 
 impl Memory {
-    fn is_rate_limited(&self, now: Instant) -> bool {
-        self.rate_limited_until.is_some_and(|until| now < until)
-    }
-
-    fn pause_checks(&mut self, retry_after: Duration, now: Instant) {
-        self.rate_limited_until = Some(now + retry_after);
-    }
-
     fn checks_due(&self, key: &str, now: Instant) -> bool {
-        if self.is_rate_limited(now) {
-            return false;
-        }
         self.checked
             .get(key)
             .is_none_or(|last| now.duration_since(*last) >= self.checking.every)
@@ -592,14 +579,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                                 );
                                 verdicts.insert(commit.clone(), verdict);
                             }
-                            Err(ChecksError::RateLimited {
-                                retry_after,
-                                message,
-                            }) => {
-                                memory.pause_checks(retry_after, Instant::now());
-                                return Err(message);
-                            }
-                            Err(ChecksError::Other(problem)) => {
+                            Err(problem) => {
                                 memory.record_commit_backoff(&project.key, &commit, Instant::now());
                                 first_problem.get_or_insert(problem);
                                 settled = false;
@@ -662,7 +642,7 @@ async fn verdict_on(
     project: &Watched,
     commit: &str,
     memory: &Memory,
-) -> Result<Verdict, ChecksError> {
+) -> Result<Verdict, String> {
     let found = memory
         .checking
         .checks
@@ -782,7 +762,6 @@ mod tests {
             },
             checked: BTreeMap::new(),
             commit_checks: BTreeMap::new(),
-            rate_limited_until: None,
             unchecked: BTreeSet::new(),
         }
     }
@@ -800,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn project_cooldown_waits_after_completion_and_rate_limit_pauses_every_project() {
+    fn project_cooldown_waits_after_completion() {
         let mut memory = memory_with(CHECKS_EVERY);
         let start = Instant::now();
         assert!(memory.checks_due("ACID", start));
@@ -808,11 +787,6 @@ mod tests {
         memory.mark_checked("ACID", finished);
         assert!(!memory.checks_due("ACID", finished + Duration::from_secs(29)));
         assert!(memory.checks_due("ACID", finished + Duration::from_secs(30)));
-
-        memory.pause_checks(Duration::from_secs(300), finished);
-        assert!(!memory.checks_due("ACID", finished + Duration::from_secs(299)));
-        assert!(!memory.checks_due("QUA", finished + Duration::from_secs(299)));
-        assert!(memory.checks_due("QUA", finished + Duration::from_secs(300)));
     }
 
     #[test]

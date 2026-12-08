@@ -1,34 +1,12 @@
-use std::process::{ExitStatus, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-const RATE_LIMIT_BUFFER_SECS: u64 = 5;
-const MIN_RATE_LIMIT_PAUSE_SECS: u64 = 60;
-const MAX_RATE_LIMIT_PAUSE_SECS: u64 = 3600;
-const SECONDARY_RATE_LIMIT_PAUSE: Duration = Duration::from_secs(300);
-
-pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, ChecksError> + Send + Sync;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChecksError {
-    RateLimited {
-        retry_after: Duration,
-        message: String,
-    },
-    Other(String),
-}
-
-impl ChecksError {
-    pub fn message(&self) -> &str {
-        match self {
-            ChecksError::RateLimited { message, .. } | ChecksError::Other(message) => message,
-        }
-    }
-}
+pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, String> + Send + Sync;
 
 #[derive(Clone)]
 pub enum Checks {
@@ -98,7 +76,7 @@ impl Checks {
         commit: &str,
         default_branch: &str,
         limit: Duration,
-    ) -> Result<Found, ChecksError> {
+    ) -> Result<Found, String> {
         match self {
             Checks::Given(given) => given(web_address, commit),
             Checks::GitHub => from_github(web_address, commit, default_branch, limit).await,
@@ -113,12 +91,10 @@ async fn from_github(
     commit: &str,
     default_branch: &str,
     limit: Duration,
-) -> Result<Found, ChecksError> {
+) -> Result<Found, String> {
     let repository = web_address
         .strip_prefix("https://github.com/")
-        .ok_or_else(|| {
-            ChecksError::Other(format!("{web_address} is not a repository of github.com"))
-        })?;
+        .ok_or_else(|| format!("{web_address} is not a repository of github.com"))?;
     let Some(suites) = gh(
         &format!("repos/{repository}/commits/{commit}/check-suites?per_page=100"),
         limit,
@@ -127,7 +103,7 @@ async fn from_github(
     else {
         return Ok(Found::Unknown);
     };
-    let suites: Vec<CheckSuites> = read("check suites", &suites).map_err(ChecksError::Other)?;
+    let suites: Vec<CheckSuites> = read("check suites", &suites)?;
     let suite_ids = branch_suite_ids(suites, default_branch);
     let runs: Vec<CheckRuns> = if suite_ids.is_empty() {
         Vec::new()
@@ -140,7 +116,7 @@ async fn from_github(
         else {
             return Ok(Found::Unknown);
         };
-        read("check runs", &runs).map_err(ChecksError::Other)?
+        read("check runs", &runs)?
     };
     let Some(statuses) = gh(
         &format!("repos/{repository}/commits/{commit}/status?per_page=100"),
@@ -150,8 +126,7 @@ async fn from_github(
     else {
         return Ok(Found::Unknown);
     };
-    let statuses: Vec<CombinedStatus> =
-        read("commit statuses", &statuses).map_err(ChecksError::Other)?;
+    let statuses: Vec<CombinedStatus> = read("commit statuses", &statuses)?;
     let checks = checks_from(&suite_ids, runs, statuses);
     Ok(Found::Checks(checks))
 }
@@ -282,25 +257,18 @@ impl From<CommitStatus> for Check {
     }
 }
 
-#[derive(Deserialize)]
-struct RateLimitResponse {
-    resources: RateLimitResources,
-}
-
-#[derive(Deserialize)]
-struct RateLimitResources {
-    core: RateLimitBucket,
-}
-
-#[derive(Deserialize)]
-struct RateLimitBucket {
-    remaining: u64,
-    reset: u64,
-}
-
-async fn run_gh(args: &[&str], limit: Duration) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, String> {
     let mut child = Command::new("gh")
-        .args(args)
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "--paginate",
+            "--slurp",
+            path,
+        ])
         .env("GH_PROMPT_DISABLED", "1")
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
@@ -324,77 +292,13 @@ async fn run_gh(args: &[&str], limit: Duration) -> Result<(ExitStatus, Vec<u8>, 
         Ok::<_, std::io::Error>((status?, out, err))
     })
     .await;
-    match finished {
-        Ok(output) => output.map_err(|error| format!("gh failed: {error}")),
+    let (status, out, err) = match finished {
+        Ok(output) => output.map_err(|error| format!("gh failed: {error}"))?,
         Err(_) => {
             let _ = child.kill().await;
-            Err(format!("gh api took more than {limit:?}"))
+            return Err(format!("gh api took more than {limit:?}"));
         }
-    }
-}
-
-fn is_rate_limited(stderr: &str) -> bool {
-    stderr.to_ascii_lowercase().contains("rate limit")
-}
-
-fn retry_after_from_bucket(bucket: &RateLimitBucket, now_unix_secs: u64) -> Duration {
-    if bucket.remaining > 0 {
-        return SECONDARY_RATE_LIMIT_PAUSE;
-    }
-    let wait_secs = bucket
-        .reset
-        .saturating_sub(now_unix_secs)
-        .saturating_add(RATE_LIMIT_BUFFER_SECS)
-        .clamp(MIN_RATE_LIMIT_PAUSE_SECS, MAX_RATE_LIMIT_PAUSE_SECS);
-    Duration::from_secs(wait_secs)
-}
-
-/// GitHub does not charge `GET /rate_limit` against the core quota, so querying it after a 403
-/// gives the exact reset time without consuming another request.
-async fn rate_limit_retry_after(limit: Duration) -> Duration {
-    let Ok((status, out, _)) = run_gh(
-        &[
-            "api",
-            "--hostname",
-            "github.com",
-            "--method",
-            "GET",
-            "rate_limit",
-        ],
-        limit,
-    )
-    .await
-    else {
-        return SECONDARY_RATE_LIMIT_PAUSE;
     };
-    if !status.success() {
-        return SECONDARY_RATE_LIMIT_PAUSE;
-    }
-    let Ok(response) = read::<RateLimitResponse>("rate limit", &out) else {
-        return SECONDARY_RATE_LIMIT_PAUSE;
-    };
-    let now_unix_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    retry_after_from_bucket(&response.resources.core, now_unix_secs)
-}
-
-async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, ChecksError> {
-    let (status, out, err) = run_gh(
-        &[
-            "api",
-            "--hostname",
-            "github.com",
-            "--method",
-            "GET",
-            "--paginate",
-            "--slurp",
-            path,
-        ],
-        limit,
-    )
-    .await
-    .map_err(ChecksError::Other)?;
     if status.success() {
         return Ok(Some(out));
     }
@@ -402,19 +306,7 @@ async fn gh(path: &str, limit: Duration) -> Result<Option<Vec<u8>>, ChecksError>
     if message.contains("No commit found for SHA") {
         return Ok(None);
     }
-    if is_rate_limited(&message) {
-        let retry_after = rate_limit_retry_after(limit).await;
-        return Err(ChecksError::RateLimited {
-            retry_after,
-            message: format!(
-                "gh api {path} hit GitHub rate limit; pausing checks for {}s",
-                retry_after.as_secs()
-            ),
-        });
-    }
-    Err(ChecksError::Other(format!(
-        "gh api {path} failed ({status})"
-    )))
+    Err(format!("gh api {path} failed ({status})"))
 }
 
 #[cfg(test)]
@@ -577,60 +469,5 @@ mod tests {
             .err()
             .unwrap();
         assert!(!refused.contains("SECRET"), "{refused}");
-    }
-
-    #[test]
-    fn rate_limit_errors_are_detected_from_gh_stderr() {
-        assert!(is_rate_limited(
-            "gh: API rate limit exceeded for user ID 123 (HTTP 403)"
-        ));
-        assert!(is_rate_limited(
-            "gh: You have exceeded a secondary rate limit (HTTP 403)"
-        ));
-        assert!(!is_rate_limited("gh: Not Found (HTTP 404)"));
-    }
-
-    #[test]
-    fn retry_after_uses_reset_when_exhausted_and_secondary_pause_otherwise() {
-        assert_eq!(
-            retry_after_from_bucket(
-                &RateLimitBucket {
-                    remaining: 0,
-                    reset: 1_900,
-                },
-                1_000,
-            ),
-            Duration::from_secs(905)
-        );
-        assert_eq!(
-            retry_after_from_bucket(
-                &RateLimitBucket {
-                    remaining: 0,
-                    reset: 1_010,
-                },
-                1_000,
-            ),
-            Duration::from_secs(MIN_RATE_LIMIT_PAUSE_SECS)
-        );
-        assert_eq!(
-            retry_after_from_bucket(
-                &RateLimitBucket {
-                    remaining: 0,
-                    reset: 9_000,
-                },
-                1_000,
-            ),
-            Duration::from_secs(MAX_RATE_LIMIT_PAUSE_SECS)
-        );
-        assert_eq!(
-            retry_after_from_bucket(
-                &RateLimitBucket {
-                    remaining: 4_000,
-                    reset: 2_500,
-                },
-                1_000,
-            ),
-            SECONDARY_RATE_LIMIT_PAUSE
-        );
     }
 }

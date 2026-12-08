@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use quadratique_server::git::checks::{Check, Checks, ChecksError, Found, State};
+use quadratique_server::git::checks::{Check, Checks, Found, State};
 use quadratique_server::git::watcher::{Checking, Watcher};
 use quadratique_server::store::{
     AsOf, Author, Call, IssueRecord, NewIssue, Project, Store, StoreError, Workflow, WorkflowStatus,
@@ -57,7 +57,7 @@ fn check(name: &str, state: State) -> Check {
 
 #[derive(Default)]
 struct GitHubState {
-    responses: BTreeMap<String, Result<Found, ChecksError>>,
+    responses: BTreeMap<String, Found>,
     calls: Vec<String>,
 }
 
@@ -70,15 +70,7 @@ impl GitHub {
             .lock()
             .expect("the table")
             .responses
-            .insert(commit.to_owned(), Ok(Found::Checks(checks)));
-    }
-
-    fn set_error(&self, commit: &str, error: ChecksError) {
-        self.0
-            .lock()
-            .expect("the table")
-            .responses
-            .insert(commit.to_owned(), Err(error));
+            .insert(commit.to_owned(), Found::Checks(checks));
     }
 
     fn calls(&self) -> Vec<String> {
@@ -95,11 +87,11 @@ impl GitHub {
             assert_eq!(web_address, WEB_ADDRESS);
             let mut guard = state.lock().expect("the table");
             guard.calls.push(commit.to_owned());
-            guard
+            Ok(guard
                 .responses
                 .get(commit)
                 .cloned()
-                .unwrap_or(Ok(Found::Unknown))
+                .unwrap_or(Found::Unknown))
         }))
     }
 }
@@ -689,29 +681,6 @@ async fn a_waiting_commit_is_not_polled_again_before_its_cooldown_elapses() {
 
     assert_eq!(board.status(&issue).await, "merged");
     assert_eq!(board.github.calls(), vec![landing]);
-    board.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rate_limit_error_aborts_the_pass_and_pauses_subsequent_looks() {
-    let board = Board::open(CODE, Some("done")).await;
-    let first_issue = board.issue_in_review().await;
-    let first = board.land(&first_issue);
-    let second_issue = board.issue_in_review().await;
-    let second = board.land(&second_issue);
-    let rate_limited = ChecksError::RateLimited {
-        retry_after: Duration::from_secs(60),
-        message: "rate limited".into(),
-    };
-    board.github.set_error(&first, rate_limited.clone());
-    board.github.set_error(&second, rate_limited);
-
-    board.look().await;
-    board.look().await;
-
-    assert_eq!(board.status(&first_issue).await, "merged");
-    assert_eq!(board.status(&second_issue).await, "merged");
-    assert_eq!(board.github.calls().len(), 1);
     board.stop().await;
 }
 
