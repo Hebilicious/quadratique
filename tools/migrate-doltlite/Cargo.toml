@@ -1,0 +1,28 @@
+[workspace]
+
+[package]
+name = "quadratique-migrate-doltlite"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/Hebilicious/quadratique"
+description = "Export a 0.x DoltLite Quadratique workspace.db into a portable JSONL bundle for 1.0.0 SQLite import"
+
+[dependencies]
+doltlite = "0.51.18"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package.doltlite]
+opt-level = 3

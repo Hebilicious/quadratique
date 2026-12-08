@@ -1,0 +1,26 @@
+id: "quadratique-migrate-doltlite"
+language: "rust"
+layer: "application"
+tags: ["quadratique"]
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+    - "rust-toolchain.toml"
+    - "/.cargo/config.toml"
+
+tasks:
+  build:
+    command: "cargo build"
+    inputs: ["$CFLAGS", "@group(sources)", "Cargo.lock"]
+  test:
+    command: "cargo test"
+    inputs: ["$CFLAGS", "@group(sources)", "Cargo.lock", "tests/**/*"]
+    tags: ["candidate"]
+  lint:
+    command: "cargo clippy --all-targets -- -D warnings"
+    inputs: ["$CFLAGS", "@group(sources)", "Cargo.lock", "tests/**/*"]
+  fmt-check:
+    command: "cargo fmt --check"
+    inputs: ["@group(sources)", "tests/**/*"]
