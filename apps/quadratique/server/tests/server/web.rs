@@ -211,23 +211,14 @@ pub async fn request(
 }
 
 fn unchunked(head: &str, body: &str) -> String {
-    let chunked = head
+    if head
         .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    if !chunked {
-        return body.to_owned();
+        .contains("transfer-encoding: chunked")
+    {
+        crate::support::decode_chunked(body)
+    } else {
+        body.to_owned()
     }
-    let mut rest = body;
-    let mut text = String::new();
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-        if size == 0 {
-            break;
-        }
-        text.push_str(&after[..size]);
-        rest = &after[size + 2..];
-    }
-    text
 }
 
 impl Site {

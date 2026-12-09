@@ -1,0 +1,13 @@
+.git
+**/target
+**/node_modules
+.moon
+.tmp
+.worktrees
+tools
+apps/quadratique/web/dist
+apps/quadratique/server/web-dist
+*.sqlite*
+*.db*
+.env
+.env.*

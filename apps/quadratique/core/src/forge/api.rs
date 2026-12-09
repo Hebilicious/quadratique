@@ -70,6 +70,15 @@ pub struct ForgeCredentials {
 }
 
 impl ForgeCredentials {
+    pub fn default_github_api_base(host: &str) -> String {
+        let lower = host.to_ascii_lowercase();
+        if lower == "github.com" {
+            "https://api.github.com".to_owned()
+        } else {
+            format!("https://{lower}/api/v3")
+        }
+    }
+
     pub fn with_host(mut self, host: impl Into<String>, config: ForgeHostConfig) -> Self {
         self.hosts.insert(host.into().to_ascii_lowercase(), config);
         self
@@ -83,11 +92,7 @@ impl ForgeCredentials {
         private_key_pem: impl Into<String>,
     ) -> Self {
         let lower = host.to_ascii_lowercase();
-        let api_base = if lower == "github.com" {
-            "https://api.github.com".to_owned()
-        } else {
-            format!("https://{lower}/api/v3")
-        };
+        let api_base = Self::default_github_api_base(&lower);
         self.with_host(
             lower,
             ForgeHostConfig {

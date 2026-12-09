@@ -25,47 +25,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::repository::{Repository, git};
 use crate::support::{
-    RawResponse, Running, Who, call, ids, private_home, raw_http, reasons, within,
+    RawResponse, Running, Who, assert_stream_closes, call, ids, private_home, raw_http, reasons,
+    sse_open_on, ws_read_text as read_ws_text_frame, ws_send_text as send_ws_text_frame,
+    ws_upgrade_on,
 };
-
-async fn send_ws_text_frame(stream: &mut TcpStream, payload: &str) {
-    let bytes = payload.as_bytes();
-    let mut frame = vec![0x81u8];
-    if bytes.len() < 126 {
-        frame.push(0x80 | (bytes.len() as u8));
-    } else {
-        frame.push(0x80 | 126);
-        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-    }
-    let mask = [0x12u8, 0x34, 0x56, 0x78];
-    frame.extend_from_slice(&mask);
-    for (i, b) in bytes.iter().enumerate() {
-        frame.push(b ^ mask[i % 4]);
-    }
-    stream.write_all(&frame).await.expect("write ws frame");
-}
-
-async fn read_ws_text_frame(stream: &mut TcpStream) -> String {
-    let mut hdr = [0u8; 2];
-    within("ws frame header", stream.read_exact(&mut hdr))
-        .await
-        .expect("ws header");
-    let len_byte = hdr[1] & 0x7f;
-    let len = if len_byte < 126 {
-        len_byte as usize
-    } else if len_byte == 126 {
-        let mut ext = [0u8; 2];
-        stream.read_exact(&mut ext).await.expect("ws len16");
-        u16::from_be_bytes(ext) as usize
-    } else {
-        panic!("unexpected jumbo ws frame in test");
-    };
-    let mut payload = vec![0u8; len];
-    within("ws frame payload", stream.read_exact(&mut payload))
-        .await
-        .expect("ws payload");
-    String::from_utf8(payload).expect("utf8 ws payload")
-}
 
 async fn open_ws(
     address: SocketAddr,
@@ -73,75 +36,14 @@ async fn open_ws(
     headers: &[(&str, &str)],
 ) -> Result<TcpStream, u16> {
     let mut stream = TcpStream::connect(address).await.expect("connect WS TCP");
-    let mut req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
-    );
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .expect("write upgrade");
-
-    let mut buf = Vec::new();
-    let mut byte = [0u8; 1];
-    while !buf.ends_with(b"\r\n\r\n") {
-        let n = within("ws upgrade head", stream.read(&mut byte))
-            .await
-            .expect("read byte");
-        if n == 0 {
-            break;
-        }
-        buf.push(byte[0]);
-    }
-    let head = String::from_utf8_lossy(&buf);
-    let status: u16 = head
-        .lines()
-        .next()
-        .expect("ws status line")
-        .split_whitespace()
-        .nth(1)
-        .expect("status code")
-        .parse()
-        .expect("u16");
-    if status != 101 {
-        return Err(status);
-    }
+    ws_upgrade_on(&mut stream, address, path, headers).await?;
     Ok(stream)
 }
 
 async fn open_sse(addr: SocketAddr, bearer: &str) -> TcpStream {
     let mut stream = TcpStream::connect(addr).await.expect("connect SSE");
-    let req = format!(
-        "POST /api/events/issue.changed HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
-    );
-    stream.write_all(req.as_bytes()).await.unwrap();
-    let mut buf = [0u8; 256];
-    let n = within("sse headers", stream.read(&mut buf))
-        .await
-        .expect("sse head");
-    let head = String::from_utf8_lossy(&buf[..n]);
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+    sse_open_on(&mut stream, addr, bearer).await;
     stream
-}
-
-async fn assert_stream_closes(mut stream: TcpStream, what: &str) {
-    let closed = tokio::time::timeout(Duration::from_secs(2), async {
-        let mut sink = [0u8; 64];
-        loop {
-            match stream.read(&mut sink).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-    })
-    .await;
-    assert!(
-        closed.is_ok(),
-        "{what} did not close immediately on revocation"
-    );
 }
 
 async fn spawn_mock_oauth_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {

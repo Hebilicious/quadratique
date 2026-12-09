@@ -9,7 +9,7 @@ use quadratique_server::server::{self, Paths, Server, Waits};
 use quadratique_server::web::WebApp;
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 pub struct RawResponse {
@@ -60,6 +60,17 @@ pub async fn raw_http_bytes(
     body: &[u8],
 ) -> RawResponse {
     let mut stream = TcpStream::connect(address).await.expect("connect TCP");
+    raw_http_on(&mut stream, address, method, path, headers, body).await
+}
+
+pub async fn raw_http_on<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> RawResponse {
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n");
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
@@ -72,13 +83,23 @@ pub async fn raw_http_bytes(
     if !body.is_empty() {
         stream.write_all(body).await.expect("write body");
     }
+    stream.flush().await.expect("flush request");
 
     let mut raw = Vec::new();
-    within("raw HTTP response", stream.read_to_end(&mut raw))
-        .await
-        .expect("read");
+    within("raw HTTP response", async {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stream.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(err) => panic!("read HTTP response failed: {err}"),
+            }
+        }
+    })
+    .await;
     let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let (head, raw_body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let mut lines = head.lines();
     let status_line = lines.next().expect("status line");
     let status: u16 = status_line
@@ -87,17 +108,159 @@ pub async fn raw_http_bytes(
         .expect("status code")
         .parse()
         .expect("u16");
-    let headers = lines
+    let resp_headers: Vec<(String, String)> = lines
         .filter_map(|line| {
             line.split_once(':')
                 .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
         })
         .collect();
+    let is_chunked = resp_headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+    });
+    let decoded = if is_chunked {
+        decode_chunked(raw_body)
+    } else {
+        raw_body.to_owned()
+    };
     RawResponse {
         status,
-        headers,
-        body: body.to_owned(),
+        headers: resp_headers,
+        body: decoded,
     }
+}
+
+pub fn decode_chunked(mut rest: &str) -> String {
+    let mut out = String::new();
+    while let Some((len_line, after)) = rest.split_once("\r\n") {
+        let size_hex = len_line.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if len == 0 || after.len() < len {
+            break;
+        }
+        out.push_str(&after[..len]);
+        rest = after[len..].strip_prefix("\r\n").unwrap_or(&after[len..]);
+    }
+    out
+}
+
+pub async fn read_http_head<S: AsyncRead + Unpin>(stream: &mut S, label: &str) -> String {
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    within(label, async {
+        while !buf.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte).await {
+                Ok(0) => break,
+                Ok(_) => buf.push(byte[0]),
+                Err(err) => panic!("{label} read error: {err}"),
+            }
+        }
+    })
+    .await;
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+pub async fn ws_upgrade_on<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    address: SocketAddr,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<(), u16> {
+    let mut req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("write upgrade");
+    let head = read_http_head(stream, "ws upgrade head").await;
+    let status: u16 = head
+        .lines()
+        .next()
+        .expect("ws status line")
+        .split_whitespace()
+        .nth(1)
+        .expect("status code")
+        .parse()
+        .expect("u16");
+    if status != 101 {
+        return Err(status);
+    }
+    Ok(())
+}
+
+pub async fn ws_send_text<S: AsyncWrite + Unpin>(stream: &mut S, payload: &str) {
+    let bytes = payload.as_bytes();
+    let mut frame = vec![0x81u8];
+    if bytes.len() < 126 {
+        frame.push(0x80 | (bytes.len() as u8));
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    }
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    frame.extend_from_slice(&mask);
+    for (i, b) in bytes.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream.write_all(&frame).await.expect("write ws frame");
+}
+
+pub async fn ws_read_text<S: AsyncRead + Unpin>(stream: &mut S) -> String {
+    let mut hdr = [0u8; 2];
+    within("ws frame header", stream.read_exact(&mut hdr))
+        .await
+        .expect("ws header");
+    let len_byte = hdr[1] & 0x7f;
+    let len = if len_byte < 126 {
+        len_byte as usize
+    } else if len_byte == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext).await.expect("ws len16");
+        u16::from_be_bytes(ext) as usize
+    } else {
+        panic!("unexpected jumbo ws frame in test");
+    };
+    let mut payload = vec![0u8; len];
+    within("ws frame payload", stream.read_exact(&mut payload))
+        .await
+        .expect("ws payload");
+    String::from_utf8(payload).expect("utf8 ws payload")
+}
+
+pub async fn sse_open_on<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    address: SocketAddr,
+    bearer: &str,
+) {
+    let req = format!(
+        "POST /api/events/issue.changed HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+    );
+    stream.write_all(req.as_bytes()).await.expect("write SSE");
+    let head = read_http_head(stream, "sse head").await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+}
+
+pub async fn assert_stream_closes<S: AsyncRead + Unpin>(mut stream: S, what: &str) {
+    let closed = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut sink = [0u8; 64];
+        loop {
+            match stream.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "{what} did not close immediately on revocation"
+    );
 }
 
 pub const HANG_GUARD: Duration = Duration::from_secs(60);

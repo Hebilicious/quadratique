@@ -507,6 +507,16 @@ pub fn serve_on(
     connections: usize,
     limit: Duration,
 ) -> std::io::Result<Served> {
+    serve_on_tls(listener, None, routes, connections, limit)
+}
+
+pub fn serve_on_tls(
+    listener: TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    routes: Routes,
+    connections: usize,
+    limit: Duration,
+) -> std::io::Result<Served> {
     let listener = Arc::new(listener);
     let address = listener.local_addr()?;
     let mut routes = routes;
@@ -539,6 +549,7 @@ pub fn serve_on(
                 continue;
             };
             let routes = routes.clone();
+            let tls = tls.clone();
             let stopped = stopped.clone();
             let open = opened.clone();
             let conn_cancel = stopped.child_token();
@@ -551,7 +562,7 @@ pub fn serve_on(
                 };
                 let limit = on_tcp.limit.clone();
                 tokio::select! {
-                    () = answer(RevocableIo::new(stream, &revoker), routes, on_tcp) => {}
+                    () = serve_connection(stream, tls, revoker, routes, on_tcp) => {}
                     () = limit.expired() => {}
                     () = stopped.cancelled() => {}
                 }
@@ -572,6 +583,23 @@ pub fn serve_on(
             task,
         },
     })
+}
+
+async fn serve_connection(
+    stream: tokio::net::TcpStream,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    revoker: ConnectionRevoker,
+    routes: Arc<Routes>,
+    on_tcp: OnConnection,
+) {
+    match tls {
+        None => answer(RevocableIo::new(stream, &revoker), routes, on_tcp).await,
+        Some(acceptor) => {
+            if let Ok(tls_stream) = acceptor.accept(stream).await {
+                answer(RevocableIo::new(tls_stream, &revoker), routes, on_tcp).await;
+            }
+        }
+    }
 }
 
 /// The server's Unix socket: file permissions decide who connects, so it admits every connection it accepts.

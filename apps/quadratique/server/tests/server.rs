@@ -33,6 +33,8 @@ mod forge;
 mod git;
 #[path = "server/history.rs"]
 mod history;
+#[path = "server/hosted.rs"]
+mod hosted;
 #[path = "server/human.rs"]
 mod human;
 #[path = "server/human_word.rs"]
