@@ -2,6 +2,8 @@ import * as Http from "@acid-cat/core-effect/Http";
 import { Context, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 
+import { wsSubscriber } from "./ws.ts";
+
 export class Server extends Context.Service<
   Server,
   {
@@ -47,7 +49,11 @@ export function serverLayer(
     if (known !== undefined) {
       return known;
     }
-    const made = Http.client(new URL(`/${target}`, origin).href, { layer });
+    const http = Http.client(new URL(`/${target}`, origin).href, { layer });
+    const made: Http.Client = {
+      ...http,
+      subscribe: wsSubscriber(http.base, access),
+    };
     clients.set(target, made);
     return made;
   };

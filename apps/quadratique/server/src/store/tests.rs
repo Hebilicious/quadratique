@@ -1943,3 +1943,290 @@ proptest! {
         });
     }
 }
+
+struct CountingSqlBackend {
+    inner: RusqliteBackend,
+    rows_read: std::sync::atomic::AtomicUsize,
+}
+
+impl SqlBackend for CountingSqlBackend {
+    fn query(
+        &self,
+        sql: &str,
+        params: &[super::backend::SqlValue],
+    ) -> Result<Vec<super::backend::SqlRow>, StoreError> {
+        let rows = self.inner.query(sql, params)?;
+        self.rows_read
+            .fetch_add(rows.len(), std::sync::atomic::Ordering::SeqCst);
+        Ok(rows)
+    }
+
+    fn query_one(
+        &self,
+        sql: &str,
+        params: &[super::backend::SqlValue],
+    ) -> Result<Option<super::backend::SqlRow>, StoreError> {
+        let row = self.inner.query_one(sql, params)?;
+        if row.is_some() {
+            self.rows_read
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(row)
+    }
+
+    fn execute(&self, sql: &str, params: &[super::backend::SqlValue]) -> Result<usize, StoreError> {
+        self.inner.execute(sql, params)
+    }
+
+    fn execute_batch(&self, sql: &str) -> Result<(), StoreError> {
+        self.inner.execute_batch(sql)
+    }
+
+    fn last_insert_rowid(&self) -> i64 {
+        self.inner.last_insert_rowid()
+    }
+
+    fn run_in_transaction(
+        &self,
+        work: &mut dyn FnMut(&dyn SqlBackend) -> Result<(), super::backend::TxFailure>,
+    ) -> Result<(), StoreError> {
+        self.inner.run_in_transaction(work)
+    }
+}
+
+#[tokio::test]
+async fn readiness_graph_live_queries_match_sql_and_bound_row_reads() {
+    use quadratique_core::store::{AssigneeFilter, ClaimFilter, SqlRow, StoreCore, View};
+    use std::sync::atomic::Ordering;
+
+    let (dir, path, store) = open_store();
+    for key in ["ALP", "BET"] {
+        create(&store, key).await.expect("create project");
+    }
+
+    type SeedSpec<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        f64,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let specs: &[SeedSpec<'_>] = &[
+        ("ALP", "backlog item", "backlog", -0.0, None, None),
+        (
+            "ALP",
+            "started item",
+            "in-progress",
+            0.0,
+            Some(r#"{"kind":"human"}"#),
+            Some("feat-a"),
+        ),
+        (
+            "ALP",
+            "human decision",
+            "todo",
+            0.0,
+            Some(r#"{"kind":"human","user":"usr_1"}"#),
+            None,
+        ),
+        (
+            "ALP",
+            "agent todo",
+            "todo",
+            1.0,
+            Some(r#"{"kind":"agent","role":"dev"}"#),
+            None,
+        ),
+        (
+            "BET",
+            "completed claimed",
+            "done",
+            0.0,
+            None,
+            Some("feat-b"),
+        ),
+        (
+            "BET",
+            "in review",
+            "in-review",
+            2.0,
+            Some(r#"{"kind":"human"}"#),
+            None,
+        ),
+    ];
+
+    for (proj, title, status, order, assignee, branch) in specs {
+        let proj = (*proj).to_owned();
+        let title = (*title).to_owned();
+        let status = (*status).to_owned();
+        let order = *order;
+        let assignee = assignee.map(str::to_owned);
+        let branch = branch.map(str::to_owned);
+        store
+            .write(Call::new(human_author(), "issue.create"), move |tx| {
+                let created = tx.create_issue(&NewIssue {
+                    project: proj,
+                    title,
+                    status,
+                    assignee,
+                    order: Some(order),
+                    created_by: HUMAN.into(),
+                    ..NewIssue::default()
+                })?;
+                if let Some(branch) = branch {
+                    tx.take_claim(created.id(), HUMAN, "sam", &branch, "/tmp", None)?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .await
+            .expect("seed issue");
+    }
+
+    let sql_reader = RusqliteBackend::open_reader(&path).expect("reader");
+    let filters = [
+        IssueFilter::default(),
+        IssueFilter {
+            project: Some("BET".into()),
+            ..IssueFilter::default()
+        },
+        IssueFilter {
+            claim: Some(ClaimFilter::Any),
+            ..IssueFilter::default()
+        },
+        IssueFilter {
+            assignee: Some(AssigneeFilter::AnyHuman),
+            columns: vec![ColumnFilter {
+                column: IssueColumn::Category,
+                none_of: true,
+                values: vec![json!("completed"), json!("canceled")],
+            }],
+            ..IssueFilter::default()
+        },
+        IssueFilter {
+            columns: vec![ColumnFilter {
+                column: IssueColumn::Category,
+                none_of: false,
+                values: vec![json!("started")],
+            }],
+            ..IssueFilter::default()
+        },
+    ];
+
+    for filter in &filters {
+        for limit in [2usize, 100] {
+            let mut cursor: Option<String> = None;
+            loop {
+                let f = filter.clone();
+                let c = cursor.clone();
+                let cached = store
+                    .read(AsOf::Now, move |v| v.issues(&f, c.as_deref(), limit))
+                    .await
+                    .expect("cached query");
+                let direct_view = View::resolve(
+                    &sql_reader,
+                    None,
+                    MIGRATIONS.len() as i64,
+                    MIGRATIONS,
+                    &AsOf::Now,
+                )
+                .expect("direct view");
+                let direct = direct_view
+                    .issues(filter, cursor.as_deref(), limit)
+                    .expect("direct query");
+                assert_eq!(cached.items, direct.items, "mismatch on {filter:?}");
+                assert_eq!(cached.next_cursor, direct.next_cursor);
+                cursor = cached.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let empty_filter = IssueFilter {
+        project: Some("NONEXISTENT".into()),
+        ..IssueFilter::default()
+    };
+    let bad_cursor_err = store
+        .read(AsOf::Now, move |v| {
+            v.issues(&empty_filter, Some("not-a-cursor"), 10)
+        })
+        .await
+        .expect_err("invalid cursor must still error when empty");
+    assert!(matches!(bad_cursor_err, StoreError::BadCursor));
+    drop(sql_reader);
+    drop(store);
+
+    let budget_path = dir.path().join("budget.sqlite");
+    let backend = CountingSqlBackend {
+        inner: RusqliteBackend::open_writer(&budget_path).expect("budget writer"),
+        rows_read: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let mut core = StoreCore::open(backend, &budget_path, MIGRATIONS).expect("core open");
+    core.write(&Call::new(human_author(), "project.create"), |tx| {
+        tx.create_project(&project("BIG"))
+    })
+    .expect("project");
+    core.write(&Call::new(human_author(), "issue.bulk"), |tx| {
+        for i in 0..1000 {
+            let is_active = i < 5;
+            tx.create_issue(&NewIssue {
+                project: "BIG".into(),
+                title: format!("Issue {i}"),
+                status: if is_active { "in-progress" } else { "backlog" }.into(),
+                assignee: is_active.then(|| r#"{"kind":"human"}"#.into()),
+                created_by: HUMAN.into(),
+                ..NewIssue::default()
+            })?;
+        }
+        Ok::<_, StoreError>(())
+    })
+    .expect("seed 1000 issues");
+
+    core.backend().rows_read.store(0, Ordering::SeqCst);
+    for filter in [
+        IssueFilter {
+            claim: Some(ClaimFilter::Any),
+            ..IssueFilter::default()
+        },
+        IssueFilter {
+            assignee: Some(AssigneeFilter::AnyHuman),
+            columns: vec![ColumnFilter {
+                column: IssueColumn::Category,
+                none_of: true,
+                values: vec![json!("completed"), json!("canceled")],
+            }],
+            ..IssueFilter::default()
+        },
+        IssueFilter {
+            columns: vec![ColumnFilter {
+                column: IssueColumn::Category,
+                none_of: false,
+                values: vec![json!("started")],
+            }],
+            ..IssueFilter::default()
+        },
+    ] {
+        let _page = core
+            .read(&AsOf::Now, |v| v.issues(&filter, None, 100))
+            .expect("/now query");
+    }
+    let now_rows_read = core.backend().rows_read.swap(0, Ordering::SeqCst);
+    assert!(
+        now_rows_read <= 20,
+        "expected bounded /now rows read on 1000-issue store, got {now_rows_read}"
+    );
+
+    let all_page = core
+        .read(&AsOf::Now, |v| v.issues(&IssueFilter::default(), None, 50))
+        .expect("/all page");
+    assert_eq!(all_page.items.len(), 50);
+    assert!(all_page.next_cursor.is_some());
+    let all_rows_read = core.backend().rows_read.load(Ordering::SeqCst);
+    assert!(
+        all_rows_read <= 55,
+        "expected paginated /all rows read <= 55, got {all_rows_read}"
+    );
+    let _unused: Option<SqlRow> = None;
+}

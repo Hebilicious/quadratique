@@ -593,7 +593,7 @@ jobs:
 
       - name: Package and build all three crates as crates.io will serve them
         working-directory: apps/quadratique
-        run: cargo package --workspace --allow-dirty --locked
+        run: cargo package -p quadratique-core -p quadratique-server -p quadratique --allow-dirty --locked
 
       - name: Record the SHA-256 of each package
         id: checksums

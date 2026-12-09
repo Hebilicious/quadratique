@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
 use quadratique_core::app::{CredentialCreateError, CredentialStore};
-use quadratique_core::auth::{format_utc_seconds, hash_secret, random_secret};
+#[cfg(test)]
+use quadratique_core::auth::{API_TOKEN_BYTES, API_TOKEN_PREFIX};
+use quadratique_core::auth::{format_utc_seconds, hash_secret, new_api_token_value};
+use quadratique_core::hosted::TokenFileHold;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::FIXED_ACTOR_NAMES;
@@ -13,8 +16,10 @@ use crate::domain::FIXED_ACTOR_NAMES;
 pub use quadratique_core::app::Token;
 
 pub const CREDENTIALS_FILE: &str = "credentials.json";
-const VALUE_PREFIX: &str = "qdt_";
-const RANDOM_BYTES: usize = 32;
+#[cfg(test)]
+const VALUE_PREFIX: &str = API_TOKEN_PREFIX;
+#[cfg(test)]
+const RANDOM_BYTES: usize = API_TOKEN_BYTES;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialsError {
@@ -270,6 +275,12 @@ impl TokenFileGuard {
     }
 }
 
+impl TokenFileHold for TokenFileGuard {
+    fn keep(self: Box<Self>) {
+        TokenFileGuard::keep(*self);
+    }
+}
+
 impl Drop for TokenFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
@@ -314,8 +325,7 @@ fn prepare(partial: &Path, tokens: &[Verifier]) -> std::io::Result<()> {
 }
 
 pub fn new_value() -> std::io::Result<String> {
-    let secret = random_secret(RANDOM_BYTES).map_err(std::io::Error::other)?;
-    Ok(format!("{VALUE_PREFIX}{secret}"))
+    new_api_token_value().map_err(std::io::Error::other)
 }
 
 pub(crate) fn naming(path: &Path, error: std::io::Error) -> std::io::Error {

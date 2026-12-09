@@ -1,0 +1,20 @@
+[package]
+name = "quadratique-worker-tx-shim"
+description = "Narrow wasm-bindgen scoped-callback shim for Cloudflare Durable Object storage.transactionSync."
+edition.workspace = true
+rust-version.workspace = true
+version = "0.0.0"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+worker-sys = "0.9.0"

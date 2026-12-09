@@ -9,7 +9,7 @@ use super::bundle::{
 use super::commit_id;
 use super::error::StoreError;
 use super::migrate::Migration;
-use super::readiness::ReadinessGraph;
+use super::readiness::{GraphPredicate, ReadinessGraph};
 use super::snapshot::{
     BoardSnapshot, HistoricalIssueDetails, has_migration_after, load_snapshot_at,
     replay_issue_descriptions, replay_issue_details,
@@ -525,24 +525,132 @@ impl<'c> View<'c> {
             return self.issues_historical(filter, cursor, limit);
         }
 
+        let resolved_project_id = match &filter.project {
+            Some(project) => Some(self.resolve_project_id(project)?.unwrap_or(-1)),
+            None => None,
+        };
+        let exact_assignee = match &filter.assignee {
+            Some(AssigneeFilter::Exact(assignee)) => {
+                Some(super::json::canonical("assignee", assignee)?)
+            }
+            Some(AssigneeFilter::AnyHuman) | None => None,
+        };
+        let cursor_tuple = cursor.map(parse_issue_cursor).transpose()?;
+
+        let mut all_in_graph = filter.milestone.is_none()
+            && filter.source.is_none()
+            && filter
+                .text
+                .as_deref()
+                .is_none_or(|text| text.split_whitespace().next().is_none());
+        let mut predicates: Vec<GraphPredicate> = Vec::new();
+        if let Some(pid) = resolved_project_id {
+            predicates.push(GraphPredicate::Project(pid));
+        }
+
+        let mut column_sql: Vec<(String, SqlValue)> = Vec::with_capacity(filter.columns.len());
+        for column_filter in &filter.columns {
+            let cond = column_condition(column_filter);
+            let sql_json = match column_filter.column {
+                IssueColumn::Id | IssueColumn::Project | IssueColumn::Parent => {
+                    let ints = self
+                        .resolve_column_entity_ids(column_filter.column, &column_filter.values)?;
+                    let json = serde_json::Value::Array(
+                        ints.iter().copied().map(serde_json::Value::from).collect(),
+                    )
+                    .to_string();
+                    predicates.push(GraphPredicate::Column {
+                        column: column_filter.column,
+                        none_of: column_filter.none_of,
+                        ints,
+                        strs: Vec::new(),
+                    });
+                    json
+                }
+                IssueColumn::Status | IssueColumn::Category => {
+                    if column_filter.values.iter().all(|v| v.is_string()) {
+                        let strs = column_filter
+                            .values
+                            .iter()
+                            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                            .collect();
+                        predicates.push(GraphPredicate::Column {
+                            column: column_filter.column,
+                            none_of: column_filter.none_of,
+                            ints: Vec::new(),
+                            strs,
+                        });
+                    } else {
+                        all_in_graph = false;
+                    }
+                    serde_json::Value::Array(column_filter.values.clone()).to_string()
+                }
+                _ => {
+                    all_in_graph = false;
+                    serde_json::Value::Array(column_filter.values.clone()).to_string()
+                }
+            };
+            column_sql.push((cond, sql_json.into()));
+        }
+
+        match &filter.assignee {
+            Some(AssigneeFilter::AnyHuman) => predicates.push(GraphPredicate::AssigneeAnyHuman),
+            Some(AssigneeFilter::Exact(_)) => all_in_graph = false,
+            None => {}
+        }
+        match &filter.claim {
+            Some(ClaimFilter::Any) => predicates.push(GraphPredicate::ClaimAny),
+            Some(ClaimFilter::Unclaimed) => predicates.push(GraphPredicate::ClaimUnclaimed),
+            Some(ClaimFilter::Mine { .. }) => all_in_graph = false,
+            None => {}
+        }
+
+        if let ViewMode::Live {
+            head_seq,
+            in_tx: false,
+            readiness: Some(lock),
+            ..
+        } = &self.mode
+            && let Ok(guard) = lock.read()
+            && let Some(graph) = guard.as_ref()
+            && graph.seq() == *head_seq
+            && (all_in_graph || !predicates.is_empty())
+        {
+            let cursor_ref = cursor_tuple
+                .as_ref()
+                .map(|(order, proj, num)| (*order, proj.as_str(), *num));
+            let ids = graph.matching_issue_ids(&predicates, cursor_ref);
+            drop(guard);
+            if ids.is_empty() {
+                return Ok(Page {
+                    items: Vec::new(),
+                    next_cursor: None,
+                });
+            }
+            if all_in_graph {
+                return self.fetch_live_issues_by_ids(&ids, limit);
+            }
+        }
+
         let mut conditions: Vec<String> = Vec::new();
         let mut params: Vec<SqlValue> = Vec::new();
-        if let Some(project) = &filter.project {
-            let project_id = self.resolve_project_id(project)?.unwrap_or(-1);
+        if let Some(pid) = resolved_project_id {
             conditions.push("i.project_id = ?".into());
-            params.push(project_id.into());
+            params.push(pid.into());
         }
-        for column_filter in &filter.columns {
-            conditions.push(column_condition(column_filter));
-            params.push(self.column_filter_values(column_filter)?.into());
+        for (cond, param) in column_sql {
+            conditions.push(cond);
+            params.push(param);
         }
         match &filter.assignee {
             Some(AssigneeFilter::AnyHuman) => {
                 conditions.push("json_extract(i.assignee, '$.kind') = 'human'".into());
             }
-            Some(AssigneeFilter::Exact(assignee)) => {
-                conditions.push("i.assignee = ?".into());
-                params.push(super::json::canonical("assignee", assignee)?.into());
+            Some(AssigneeFilter::Exact(_)) => {
+                if let Some(canonical_assignee) = exact_assignee {
+                    conditions.push("i.assignee = ?".into());
+                    params.push(canonical_assignee.into());
+                }
             }
             None => {}
         }
@@ -601,8 +709,7 @@ impl<'c> View<'c> {
             params.push(word.into());
             params.push(word.into());
         }
-        if let Some(cursor) = cursor {
-            let (order, project, number) = parse_issue_cursor(cursor)?;
+        if let Some((order, project, number)) = cursor_tuple {
             conditions.push(
                 "(i.sort_order > ? OR (i.sort_order = ? AND (p.key > ? \
                  OR (p.key = ? AND i.number > ?))))"
@@ -631,6 +738,28 @@ impl<'c> View<'c> {
             .iter()
             .map(issue_from_row)
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(finish_issue_page(items, limit))
+    }
+
+    fn fetch_live_issues_by_ids(
+        &self,
+        ids: &[i64],
+        limit: usize,
+    ) -> Result<Page<IssueRecord>, StoreError> {
+        let wanted = &ids[..limit.saturating_add(1).min(ids.len())];
+        let mut by_id: BTreeMap<i64, IssueRecord> = BTreeMap::new();
+        for chunk in wanted.chunks(MAX_SQL_PARAMS.max(1)) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT {LIVE_ISSUE_COLUMNS} FROM {LIVE_ISSUE_SOURCE} WHERE i.id IN ({placeholders})"
+            );
+            let params: Vec<SqlValue> = chunk.iter().map(|&id| SqlValue::from(id)).collect();
+            for row in self.rows(&sql, &params)? {
+                let record = issue_from_row(&row)?;
+                by_id.insert(record.row_id, record);
+            }
+        }
+        let items: Vec<IssueRecord> = wanted.iter().filter_map(|id| by_id.remove(id)).collect();
         Ok(finish_issue_page(items, limit))
     }
 
@@ -852,21 +981,6 @@ impl<'c> View<'c> {
             });
         }
         Ok(out)
-    }
-
-    fn column_filter_values(&self, filter: &ColumnFilter) -> Result<String, StoreError> {
-        if !matches!(
-            filter.column,
-            IssueColumn::Id | IssueColumn::Project | IssueColumn::Parent
-        ) {
-            return Ok(serde_json::Value::Array(filter.values.clone()).to_string());
-        }
-        let resolved: Vec<serde_json::Value> = self
-            .resolve_column_entity_ids(filter.column, &filter.values)?
-            .into_iter()
-            .map(serde_json::Value::from)
-            .collect();
-        Ok(serde_json::Value::Array(resolved).to_string())
     }
 
     pub fn relations(&self, id: &str) -> Result<Vec<RelationRecord>, StoreError> {

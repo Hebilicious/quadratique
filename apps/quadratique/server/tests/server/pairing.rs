@@ -578,3 +578,182 @@ async fn a_server_without_a_web_app_gives_no_link_and_makes_no_token() {
     assert!(reason.contains("--ui"), "{reason}");
     assert!(!prepared(home.path()).folder().join("web-token").exists());
 }
+
+enum WsFrame {
+    Text(String),
+    Close(u16),
+    Eof,
+}
+
+async fn read_ws_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> WsFrame {
+    let mut hdr = [0u8; 2];
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_exact(&mut hdr),
+    )
+    .await
+    .expect("ws frame read timed out")
+    {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return WsFrame::Eof,
+        Err(err) => panic!("ws frame read failed: {err}"),
+    }
+    let opcode = hdr[0] & 0x0f;
+    let len_byte = hdr[1] & 0x7f;
+    let len = if len_byte < 126 {
+        len_byte as usize
+    } else if len_byte == 126 {
+        let mut ext = [0u8; 2];
+        stream.read_exact(&mut ext).await.expect("ws len16");
+        u16::from_be_bytes(ext) as usize
+    } else {
+        panic!("unexpected jumbo ws frame in test");
+    };
+    let mut payload = vec![0u8; len];
+    stream.read_exact(&mut payload).await.expect("ws payload");
+    match opcode {
+        8 => {
+            let code = if payload.len() >= 2 {
+                u16::from_be_bytes([payload[0], payload[1]])
+            } else {
+                1005
+            };
+            WsFrame::Close(code)
+        }
+        1 => WsFrame::Text(String::from_utf8(payload).expect("utf8 text frame")),
+        other => panic!("unexpected ws opcode {other}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_websocket_authenticates_on_connection_init_delivers_events_and_closes_on_sign_out()
+{
+    let site = start(built).await;
+    create_project(&site).await;
+    let bearer = site.bearer();
+    let origin = site.origin();
+
+    let mut tcp = TcpStream::connect(site.address())
+        .await
+        .expect("connect to web server");
+    crate::support::ws_upgrade_on(
+        &mut tcp,
+        site.address(),
+        "/web/events",
+        &[
+            ("Origin", origin.as_str()),
+            ("Sec-WebSocket-Protocol", "acidcat.events.v1"),
+        ],
+    )
+    .await
+    .expect("upgrade without upgrade Authorization passes SameOrigin");
+
+    crate::support::ws_send_text(
+        &mut tcp,
+        &json!({
+            "type": "connection_init",
+            "headers": { "Authorization": format!("Bearer {bearer}") }
+        })
+        .to_string(),
+    )
+    .await;
+    let WsFrame::Text(ack) = read_ws_frame(&mut tcp).await else {
+        panic!("expected connection_ack");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&ack).unwrap(),
+        json!({ "type": "connection_ack" })
+    );
+
+    crate::support::ws_send_text(
+        &mut tcp,
+        &json!({
+            "type": "subscribe",
+            "id": "sub-1",
+            "event": "issue.changed",
+            "input": {}
+        })
+        .to_string(),
+    )
+    .await;
+    let WsFrame::Text(subscribed) = read_ws_frame(&mut tcp).await else {
+        panic!("expected subscribed");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&subscribed).unwrap(),
+        json!({ "type": "subscribed", "id": "sub-1" })
+    );
+
+    create_issue(&site, "Live via WebSocket").await;
+    let WsFrame::Text(next) = read_ws_frame(&mut tcp).await else {
+        panic!("expected live next frame");
+    };
+    let next_val: serde_json::Value = serde_json::from_str(&next).unwrap();
+    assert_eq!(next_val["type"], "next");
+    assert_eq!(next_val["id"], "sub-1");
+    assert!(next.contains("Live via WebSocket"), "{next}");
+
+    sign_out(&site).await;
+    create_issue(&site, "After the sign-out").await;
+    loop {
+        match read_ws_frame(&mut tcp).await {
+            WsFrame::Eof | WsFrame::Close(_) => break,
+            WsFrame::Text(other) => {
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&other).unwrap(),
+                    json!({ "type": "complete", "id": "sub-1" }),
+                    "expected completion or closure on sign-out, got {other}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_websocket_rejects_bad_or_missing_connection_init_with_4401_and_refuses_non_events_ws()
+ {
+    let site = start(built).await;
+    let origin = site.origin();
+
+    for init in [
+        json!({ "type": "connection_init" }),
+        json!({ "type": "connection_init", "headers": { "Authorization": "Bearer wrong" } }),
+    ] {
+        let mut tcp = TcpStream::connect(site.address())
+            .await
+            .expect("connect to web server");
+        crate::support::ws_upgrade_on(
+            &mut tcp,
+            site.address(),
+            "/web/events",
+            &[
+                ("Origin", origin.as_str()),
+                ("Sec-WebSocket-Protocol", "acidcat.events.v1"),
+            ],
+        )
+        .await
+        .expect("upgrade without upgrade Authorization");
+        crate::support::ws_send_text(&mut tcp, &init.to_string()).await;
+        match read_ws_frame(&mut tcp).await {
+            WsFrame::Close(code) => assert_eq!(code, 4401, "for init {init}"),
+            WsFrame::Text(t) => panic!("expected 4401 close, got text {t}"),
+            WsFrame::Eof => panic!("expected explicit 4401 close before EOF"),
+        }
+    }
+
+    let mut non_events = TcpStream::connect(site.address())
+        .await
+        .expect("connect to web server");
+    let err = crate::support::ws_upgrade_on(
+        &mut non_events,
+        site.address(),
+        "/web/capabilities",
+        &[
+            ("Origin", origin.as_str()),
+            ("Sec-WebSocket-Protocol", "acidcat.events.v1"),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, 401);
+}

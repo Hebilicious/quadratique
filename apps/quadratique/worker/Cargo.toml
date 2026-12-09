@@ -1,0 +1,39 @@
+[package]
+name = "quadratique-worker"
+description = "Cloudflare Worker and Durable Object runtime shell for Quadratique."
+edition.workspace = true
+rust-version.workspace = true
+version = "0.0.0"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+acid-cat-core.workspace = true
+bytes.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+jiff.workspace = true
+quadratique-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+quadratique-worker-tx-shim.workspace = true
+wasm-bindgen = "0.2"
+worker = "0.9.0"
+worker-sys = "0.9.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+quadratique-core = { path = "../core", features = ["test-support"] }
+rusqlite.workspace = true

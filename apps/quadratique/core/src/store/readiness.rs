@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::backend::{Cells, SqlBackend, read_head_seq};
@@ -6,7 +7,7 @@ use super::bundle::{
 };
 use super::error::StoreError;
 use super::snapshot::BoardSnapshot;
-use super::types::{Graph, Link, WaitNode};
+use super::types::{Graph, IssueColumn, Link, WaitNode};
 
 #[derive(Debug, Clone)]
 struct CachedProject {
@@ -36,8 +37,20 @@ struct CachedIssue {
     number: i64,
     parent_id: Option<i64>,
     status: String,
+    sort_order: f64,
+    has_claim: bool,
+    is_human_assignee: bool,
     claim_branch: Option<String>,
     last_claim_branch: Option<String>,
+}
+
+fn is_human_assignee(raw: Option<&str>) -> bool {
+    raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .is_some_and(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("human"))
+}
+
+fn norm_order(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 impl CachedIssue {
@@ -47,10 +60,26 @@ impl CachedIssue {
             number: issue.number,
             parent_id: issue.parent_id,
             status: issue.status.clone(),
+            sort_order: issue.sort_order,
+            has_claim: issue.claim.is_some(),
+            is_human_assignee: is_human_assignee(issue.assignee.as_deref()),
             claim_branch: issue.claim.as_ref().map(|c| c.branch.clone()),
             last_claim_branch: issue.last_claim_branch.clone(),
         }
     }
+}
+
+pub(crate) enum GraphPredicate {
+    Project(i64),
+    Column {
+        column: IssueColumn,
+        none_of: bool,
+        ints: Vec<i64>,
+        strs: Vec<String>,
+    },
+    ClaimAny,
+    ClaimUnclaimed,
+    AssigneeAnyHuman,
 }
 
 #[derive(Debug, Clone)]
@@ -87,7 +116,7 @@ impl ReadinessGraph {
         }
         let mut issues = BTreeMap::new();
         for row in backend.query(
-            "SELECT id, project_id, number, parent_id, status, claim_branch, last_claim_branch \
+            "SELECT id, project_id, number, parent_id, status, sort_order, claim_holder IS NOT NULL, assignee, claim_branch, last_claim_branch \
              FROM issues ORDER BY id",
             &[],
         )? {
@@ -99,8 +128,11 @@ impl ReadinessGraph {
                     number: cells.int(2),
                     parent_id: cells.opt_int(3),
                     status: cells.text(4),
-                    claim_branch: cells.opt_text(5),
-                    last_claim_branch: cells.opt_text(6),
+                    sort_order: cells.real(5),
+                    has_claim: cells.int(6) != 0,
+                    is_human_assignee: is_human_assignee(cells.opt_text(7).as_deref()),
+                    claim_branch: cells.opt_text(8),
+                    last_claim_branch: cells.opt_text(9),
                 },
             );
         }
@@ -192,7 +224,14 @@ impl ReadinessGraph {
                     if let Some(status) = &fields.status {
                         cached.status = status.after.clone();
                     }
+                    if let Some(sort_order) = &fields.sort_order {
+                        cached.sort_order = sort_order.after;
+                    }
+                    if let Some(assignee) = &fields.assignee {
+                        cached.is_human_assignee = is_human_assignee(assignee.after.as_deref());
+                    }
                     if let Some(claim) = &fields.claim {
+                        cached.has_claim = claim.after.is_some();
                         cached.claim_branch = claim.after.as_ref().map(|c| c.branch.clone());
                     }
                     if let Some(last_claim_branch) = &fields.last_claim_branch {
@@ -215,6 +254,43 @@ impl ReadinessGraph {
 
     pub(crate) fn has_relation_kind(&self, kind: &str) -> bool {
         self.relations.iter().any(|(_, k, _)| k == kind)
+    }
+
+    pub(crate) fn matching_issue_ids(
+        &self,
+        predicates: &[GraphPredicate],
+        cursor: Option<(f64, &str, i64)>,
+    ) -> Vec<i64> {
+        let mut matched: Vec<(f64, &str, i64, i64)> = Vec::new();
+        for (&issue_id, issue) in &self.issues {
+            let Some(project) = self.projects.get(&issue.project_id) else {
+                continue;
+            };
+            if !predicates
+                .iter()
+                .all(|pred| pred.matches(issue_id, issue, project))
+            {
+                continue;
+            }
+            let order = norm_order(issue.sort_order);
+            if let Some((c_order, c_proj, c_num)) = cursor {
+                let cmp = order
+                    .total_cmp(&norm_order(c_order))
+                    .then_with(|| project.key.as_str().cmp(c_proj))
+                    .then_with(|| issue.number.cmp(&c_num));
+                if !cmp.is_gt() {
+                    continue;
+                }
+            }
+            matched.push((order, project.key.as_str(), issue.number, issue_id));
+        }
+        matched.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| Ordering::Equal)
+        });
+        matched.into_iter().map(|(_, _, _, id)| id).collect()
     }
 
     pub fn to_graph(&self) -> Graph {
@@ -252,5 +328,38 @@ impl ReadinessGraph {
         }
         links.sort_by(|a, b| (&a.source, &a.kind, &a.target).cmp(&(&b.source, &b.kind, &b.target)));
         Graph { issues, links }
+    }
+}
+
+impl GraphPredicate {
+    fn matches(&self, issue_id: i64, issue: &CachedIssue, project: &CachedProject) -> bool {
+        match self {
+            GraphPredicate::Project(project_id) => issue.project_id == *project_id,
+            GraphPredicate::Column {
+                column,
+                none_of,
+                ints,
+                strs,
+            } => {
+                let matched = match column {
+                    IssueColumn::Id => ints.contains(&issue_id),
+                    IssueColumn::Project => ints.contains(&issue.project_id),
+                    IssueColumn::Parent => match issue.parent_id {
+                        Some(parent_id) => ints.contains(&parent_id),
+                        None => return *none_of,
+                    },
+                    IssueColumn::Status => strs.iter().any(|v| v == &issue.status),
+                    IssueColumn::Category => match project.categories.get(&issue.status) {
+                        Some(cat) => strs.iter().any(|v| v == cat),
+                        None => return *none_of,
+                    },
+                    _ => false,
+                };
+                if *none_of { !matched } else { matched }
+            }
+            GraphPredicate::ClaimAny => issue.has_claim,
+            GraphPredicate::ClaimUnclaimed => !issue.has_claim,
+            GraphPredicate::AssigneeAnyHuman => issue.is_human_assignee,
+        }
     }
 }

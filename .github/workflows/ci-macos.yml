@@ -66,12 +66,15 @@ jobs:
       - name: Server tests
         if: ${{ !cancelled() }}
         run: moon run quadratique-server:test
+      - name: Worker tests
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-worker:test
       - name: Command line tests
         if: ${{ !cancelled() }}
         run: moon run quadratique-cli:test
       - name: Lints and formatting
         if: ${{ !cancelled() }}
-        run: moon run quadratique-core:check-wasm quadratique-core:lint quadratique-core:fmt-check quadratique-cli:lint quadratique-cli:fmt-check quadratique-server:lint quadratique-server:fmt-check
+        run: moon run quadratique-core:check-wasm quadratique-core:lint quadratique-core:fmt-check quadratique-worker:check-wasm quadratique-worker:lint quadratique-worker:fmt-check quadratique-cli:lint quadratique-cli:fmt-check quadratique-server:lint quadratique-server:fmt-check
       - name: Package test
         if: ${{ !cancelled() }}
         run: moon run quadratique-server:package-test

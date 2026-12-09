@@ -184,12 +184,12 @@ where
 }
 
 /// The operations whose commits change the saved views.
-fn changes_views(operation: &str) -> bool {
+pub fn is_view_operation(operation: &str) -> bool {
     operation.starts_with("view.")
 }
 
 #[derive(Serialize)]
-pub(super) struct ChangedPayload {
+pub struct ChangedPayload {
     commit: String,
     at: String,
     author: Actor,
@@ -218,7 +218,8 @@ fn follow(
     let revoked = context.revocation().cloned();
     futures::stream::unfold((commits, revoked), |(mut commits, revoked)| async move {
         let commit = next_view_commit(&mut commits, revoked.as_ref()).await?;
-        let emitted = occurrence(commit)?.map_err(|refused| Defect::new(format!("{refused:?}")));
+        let emitted =
+            project_view_changed(&commit)?.map_err(|refused| Defect::new(format!("{refused:?}")));
         Some((emitted, (commits, revoked)))
     })
     .boxed()
@@ -230,7 +231,7 @@ async fn next_view_commit(
 ) -> Option<Commit> {
     loop {
         match next_commit_or_revoked(commits, revoked).await {
-            Some(CommitEvent::Commit(commit)) if changes_views(&commit.operation) => {
+            Some(CommitEvent::Commit(commit)) if is_view_operation(&commit.operation) => {
                 return Some(*commit);
             }
             Some(CommitEvent::Commit(_)) => {}
@@ -239,7 +240,7 @@ async fn next_view_commit(
     }
 }
 
-fn occurrence(commit: Commit) -> Option<Result<Emitted<ChangedPayload>, Refused>> {
+pub fn project_view_changed(commit: &Commit) -> Option<Result<Emitted<ChangedPayload>, Refused>> {
     let list = commit
         .delta
         .as_ref()
@@ -253,7 +254,7 @@ fn occurrence(commit: Commit) -> Option<Result<Emitted<ChangedPayload>, Refused>
         author,
         commit: commit.hash.clone(),
         at: commit.at.clone(),
-        operation: commit.operation,
+        operation: commit.operation.clone(),
         revision: views.revision,
         items: views.items,
     };

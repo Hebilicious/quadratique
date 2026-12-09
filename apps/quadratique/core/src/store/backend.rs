@@ -248,6 +248,14 @@ pub trait StoreDriver: Send + Sync {
         None
     }
 
+    fn unversioned_read_erased<'a>(
+        &'a self,
+        work: BackendWork,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        let _ = work;
+        Box::pin(async { Err(StoreError::Closed) })
+    }
+
     fn unversioned_write_erased<'a>(
         &'a self,
         work: BackendWork,
@@ -313,6 +321,21 @@ impl Store {
             Ok(())
         });
         take_outcome(&outcome, self.driver.read_erased(as_of, erased).await)
+    }
+
+    pub async fn unversioned_read<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
+    {
+        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&outcome);
+        let erased = Box::new(move |db: &dyn SqlBackend| {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(db));
+            Ok(())
+        });
+        take_outcome(&outcome, self.driver.unversioned_read_erased(erased).await)
     }
 
     pub async fn unversioned_write<T, E, F>(&self, work: F) -> Result<T, E>

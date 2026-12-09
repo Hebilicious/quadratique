@@ -43,10 +43,15 @@ pub use caller::{
     WORKTREE_HEADER, caller_of, decode_header, encode_header,
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
+pub use changed::{
+    ChangedFilter, Payload as IssueChangedPayload, PreparedDelta, emit_changed, is_too_old,
+    load_initial_deltas, prepare_changed_delta, project_changed_payload,
+};
 pub use ports::{
     AdvanceGitError, AuthSessionInfo, CredentialCreateError, CredentialStore,
     DeployedCommitHistory, GitRuntime, GitWorkLinks, NoGit, SessionStore, Token,
 };
+pub use views::{ChangedPayload as ViewChangedPayload, is_view_operation, project_view_changed};
 
 type IssueReader<R> = fn(&View<'_>, &str, &Caller) -> Result<R, Refused>;
 

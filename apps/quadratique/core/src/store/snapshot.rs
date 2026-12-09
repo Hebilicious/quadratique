@@ -48,7 +48,7 @@ impl BoardSnapshot {
         }
     }
 
-    pub(crate) fn to_board_snapshot_state(&self) -> BoardSnapshotState {
+    pub fn to_board_snapshot_state(&self) -> BoardSnapshotState {
         BoardSnapshotState {
             seq: self.seq,
             projects: self

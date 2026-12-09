@@ -4,8 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use acid_cat_core::Application;
+use acid_cat_core::http::ws::is_ws_upgrade;
 use acid_cat_core::http::{HttpOptions, HttpSurface};
-use acid_cat_core::remote::{Handler, RequestBody, ResponseBody, Routes};
+use acid_cat_core::remote::{Handler, Refusal, RequestBody, ResponseBody, Routes};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
@@ -14,21 +15,20 @@ use http_body_util::{BodyExt, Full};
 use crate::app::Context;
 use crate::assets::media_type;
 use crate::domain::{Actor, Binding, Caller, WorkingCopy};
-use crate::pairing::{BearerGuard, Pairing};
+use crate::pairing::{BearerAdmitted, BearerGuard, NOT_PAIRED, Pairing, admit_bearer_header};
+use crate::serve::ConnectionRevoker;
 use crate::server::ProxyOrigin;
 use crate::store::Store;
 
-pub const WEB_TARGET: &str = "web";
-pub const WEB_BASE: &str = "/web";
-pub const WEBMCP_TARGET: &str = "webmcp";
-pub const WEBMCP_BASE: &str = "/webmcp";
+pub use quadratique_core::hosted::web::{
+    CONTENT_SECURITY_POLICY, WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET, is_deep_link,
+};
+
 pub const APP_BASE: &str = "/";
 pub const APP_VARIABLE: &str = "QUADRATIQUE_WEB";
 #[cfg(not(embedded_web))]
 const BUILT_APP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/dist");
 const INDEX: &str = "index.html";
-const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 #[cfg(embedded_web)]
 mod embedded {
@@ -132,6 +132,14 @@ pub fn caller(binding: Binding) -> Caller {
     }
 }
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// The web app's routes on TCP: the two data targets behind the bearer, and the app's files. Nothing else answers on
 /// TCP: the command line and the control requests use the socket.
 pub fn routes(
@@ -141,13 +149,48 @@ pub fn routes(
     pairing: &Arc<Pairing>,
 ) -> Routes {
     let target = |target: &str, base: &str, binding: Binding| {
-        let context = Arc::new(crate::app::context(store.clone(), caller(binding)));
         let options = HttpOptions {
             target: target.into(),
             base: base.into(),
             ..HttpOptions::default()
         };
-        let surface = Arc::new(HttpSurface::new(app.clone(), context, options));
+        let store = store.clone();
+        let pairing_for_ctx = Arc::clone(pairing);
+        let surface = Arc::new(HttpSurface::with_request_context(
+            app.clone(),
+            move |parts: &http::request::Parts| {
+                let outcome = (|| -> Result<Context, Refusal> {
+                    let replaced = parts
+                        .extensions
+                        .get::<BearerAdmitted>()
+                        .map(|admitted| admitted.0.clone())
+                        .or_else(|| admit_bearer_header(&pairing_for_ctx, &parts.headers))
+                        .ok_or_else(|| Refusal::new(401, NOT_PAIRED))?;
+
+                    let is_ws = is_ws_upgrade(&Request::from_parts(parts.clone(), ()));
+                    if is_ws
+                        && let Some(revoker) = parts.extensions.get::<ConnectionRevoker>().cloned()
+                    {
+                        if replaced.is_cancelled() {
+                            revoker.token().cancel();
+                        } else {
+                            let cancel = revoker.token();
+                            let replaced_watch = replaced.clone();
+                            let handle = tokio::spawn(async move {
+                                replaced_watch.cancelled().await;
+                                cancel.cancel();
+                            });
+                            revoker.hold(AbortOnDrop(handle.abort_handle()));
+                        }
+                    }
+
+                    Ok(crate::app::context(store.clone(), caller(binding))
+                        .with_revocation(replaced))
+                })();
+                std::future::ready(outcome)
+            },
+            options,
+        ));
         Arc::new(BearerGuard {
             pairing: Arc::clone(pairing),
             inner: surface,
@@ -322,27 +365,6 @@ impl Files {
             ),
             WebApp::Directory(_) | WebApp::Embedded(_) => not_found(),
         }
-    }
-}
-
-/// The paths of the app's pages (web/src/route.ts), which answer the app's shell. `/session` and the data targets are
-/// never one of them, so no other route's path falls back to the shell.
-fn is_deep_link(path: &str) -> bool {
-    if path.contains("//") {
-        return false;
-    }
-    let path = path
-        .strip_suffix('/')
-        .filter(|rest| !rest.is_empty())
-        .unwrap_or(path);
-    let parts: Vec<&str> = path.split('/').skip(1).collect();
-    let page = |part: &str| matches!(part, "board" | "history");
-    match parts.as_slice() {
-        [""] | ["now"] | ["all"] => true,
-        ["all", part] => page(part),
-        ["projects", key] | ["issues", key] => !key.is_empty(),
-        ["projects", key, part] => !key.is_empty() && page(part),
-        _ => false,
     }
 }
 
