@@ -953,18 +953,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
         .await
         .unwrap_err();
     assert!(matches!(over_cap, AuthError::TooManyRequests));
-    let count: i64 = board
-        .store
-        .auth_read(|db| {
-            Ok::<_, AuthError>(
-                db.query_one("SELECT count(*) FROM device_codes", &[])?
-                    .map(|r| quadratique_core::store::Cells(&r).int(0))
-                    .unwrap(),
-            )
-        })
-        .await
-        .unwrap();
-    assert_eq!(count, 1024);
+    assert_eq!(count_rows(&board.store, "device_codes").await, 1024);
     assert_eq!(
         board
             .store
@@ -982,4 +971,87 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
             .unwrap(),
         DevicePollOutcome::AuthorizationPending
     );
+}
+
+#[tokio::test]
+async fn webhook_deliveries_deduplicate_per_forge_prune_after_7_days_and_stay_excluded_from_export()
+{
+    use quadratique_server::forge::webhook::record_webhook_delivery;
+
+    let board = open();
+    board.project("DEM").await;
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    let first = board
+        .store
+        .auth_write(move |db| record_webhook_delivery(db, "github", "del-1", t0))
+        .await
+        .unwrap();
+    assert!(first);
+
+    let dup = board
+        .store
+        .auth_write(move |db| record_webhook_delivery(db, "github", "del-1", plus_seconds(t0, 30)))
+        .await
+        .unwrap();
+    assert!(!dup);
+
+    let other_forge = board
+        .store
+        .auth_write(move |db| record_webhook_delivery(db, "gitea", "del-1", plus_seconds(t0, 30)))
+        .await
+        .unwrap();
+    assert!(other_forge);
+
+    let mut bundle = Vec::new();
+    export_store(board.store.path(), &mut bundle).unwrap();
+    let bundle_text = String::from_utf8(bundle.clone()).unwrap();
+    assert!(!bundle_text.contains("webhook_deliveries"));
+
+    let imported_dir = tempfile::tempdir().unwrap();
+    let imported_db = imported_dir.path().join("workspace.sqlite");
+    import_store(
+        std::io::BufReader::new(bundle.as_slice()),
+        &imported_db,
+        false,
+    )
+    .unwrap();
+    let verify = verify_store(&imported_db).unwrap();
+    assert!(verify.full_replay_verified);
+
+    let imported = quadratique_server::store::Store::open(&imported_db).unwrap();
+    assert_eq!(count_rows(&imported, "webhook_deliveries").await, 0);
+
+    let after_retention = plus_seconds(t0, 7 * 24 * 60 * 60 + 60);
+    let pruned_new = board
+        .store
+        .auth_write(move |db| record_webhook_delivery(db, "github", "del-2", after_retention))
+        .await
+        .unwrap();
+    assert!(pruned_new);
+
+    assert_eq!(count_rows(&board.store, "webhook_deliveries").await, 1);
+
+    let redelivered_after_expiry = board
+        .store
+        .auth_write(move |db| {
+            record_webhook_delivery(db, "github", "del-1", plus_seconds(after_retention, 1))
+        })
+        .await
+        .unwrap();
+    assert!(redelivered_after_expiry);
+}
+
+async fn count_rows(store: &quadratique_server::store::Store, table: &str) -> i64 {
+    let sql = format!("SELECT count(*) FROM {table}");
+    store
+        .auth_read(move |db| {
+            Ok::<_, quadratique_server::store::StoreError>(
+                db.query_one(&sql, &[])?
+                    .map(|r| quadratique_core::store::Cells(&r).int(0))
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap()
 }

@@ -225,6 +225,8 @@ pub type WriteWork =
 
 pub type ReadWork = Box<dyn for<'c> FnOnce(&View<'c>) -> Result<(), StoreError> + Send + 'static>;
 
+pub type BackendWork = Box<dyn FnOnce(&dyn SqlBackend) -> Result<(), StoreError> + Send + 'static>;
+
 pub trait StoreDriver: Send + Sync {
     fn write_erased<'a>(
         &'a self,
@@ -244,6 +246,14 @@ pub trait StoreDriver: Send + Sync {
 
     fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
         None
+    }
+
+    fn unversioned_write_erased<'a>(
+        &'a self,
+        work: BackendWork,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        let _ = work;
+        Box::pin(async { Err(StoreError::Closed) })
     }
 }
 
@@ -299,22 +309,25 @@ impl Store {
         let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&outcome);
         let erased = Box::new(move |view: &View<'_>| {
-            let value = work(view);
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(view));
             Ok(())
         });
-        self.driver
-            .read_erased(as_of, erased)
-            .await
-            .map_err(E::from)?;
-        match outcome
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            Some(result) => result,
-            None => Err(E::from(StoreError::Closed)),
-        }
+        take_outcome(&outcome, self.driver.read_erased(as_of, erased).await)
+    }
+
+    pub async fn unversioned_write<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
+    {
+        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&outcome);
+        let erased = Box::new(move |db: &dyn SqlBackend| {
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(db));
+            Ok(())
+        });
+        take_outcome(&outcome, self.driver.unversioned_write_erased(erased).await)
     }
 
     pub fn subscribe(&self) -> CommitReceiver {
@@ -327,5 +340,20 @@ impl Store {
 
     pub fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
         self.driver.history_store()
+    }
+}
+
+fn take_outcome<T, E: From<StoreError>>(
+    outcome: &Mutex<Option<Result<T, E>>>,
+    driver_result: Result<(), StoreError>,
+) -> Result<T, E> {
+    driver_result.map_err(E::from)?;
+    match outcome
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        Some(result) => result,
+        None => Err(E::from(StoreError::Closed)),
     }
 }

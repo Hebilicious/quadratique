@@ -584,18 +584,33 @@ pub(crate) fn no_store(response: &mut Response<ResponseBody>) {
     );
 }
 
-/// The body, or nothing when it fails or is longer than `limit`.
-pub async fn read_bounded(mut body: RequestBody, limit: usize) -> Option<Vec<u8>> {
+pub enum BodyError {
+    TooLarge,
+    Invalid,
+}
+
+pub async fn read_bounded_checked(
+    mut body: RequestBody,
+    limit: usize,
+) -> Result<Vec<u8>, BodyError> {
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
-        if let Ok(data) = frame.ok()?.into_data() {
+        let Ok(frame) = frame else {
+            return Err(BodyError::Invalid);
+        };
+        if let Ok(data) = frame.into_data() {
             if data.len() > limit - bytes.len() {
-                return None;
+                return Err(BodyError::TooLarge);
             }
             bytes.extend_from_slice(&data);
         }
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+/// The body, or nothing when it fails or is longer than `limit`.
+pub async fn read_bounded(body: RequestBody, limit: usize) -> Option<Vec<u8>> {
+    read_bounded_checked(body, limit).await.ok()
 }
 
 #[cfg(test)]

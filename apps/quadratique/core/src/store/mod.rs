@@ -20,9 +20,9 @@ pub mod view;
 pub const SCHEMA: &str = include_str!("schema.sql");
 
 pub use backend::{
-    Cells, CommitEvent, CommitReceiver, HistoryStore, MAX_SQL_PARAMS, ReadWork, SqlBackend, SqlRow,
-    SqlValue, Store, StoreDriver, StoredEvent, TxControl, TxFailure, WriteWork, in_transaction,
-    read_head_seq,
+    BackendWork, Cells, CommitEvent, CommitReceiver, HistoryStore, MAX_SQL_PARAMS, ReadWork,
+    SqlBackend, SqlRow, SqlValue, Store, StoreDriver, StoredEvent, TxControl, TxFailure, WriteWork,
+    in_transaction, read_head_seq,
 };
 pub use core::StoreCore;
 pub use delta::{

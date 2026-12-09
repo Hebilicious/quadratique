@@ -24,83 +24,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::repository::{Repository, git};
-use crate::support::{Running, Who, call, ids, private_home, reasons, within};
-
-struct RawResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
-impl RawResponse {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn set_cookie(&self, name: &str) -> Option<String> {
-        let prefix = format!("{name}=");
-        for (k, v) in &self.headers {
-            if k.eq_ignore_ascii_case("set-cookie")
-                && let Some(rest) = v.strip_prefix(&prefix)
-            {
-                let value = rest.split(';').next().unwrap_or("");
-                if !value.is_empty() {
-                    return Some(value.to_owned());
-                }
-            }
-        }
-        None
-    }
-}
-
-async fn raw_http(
-    address: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &str,
-) -> RawResponse {
-    let mut stream = TcpStream::connect(address).await.expect("connect TCP");
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n");
-    for (k, v) in headers {
-        req.push_str(&format!("{k}: {v}\r\n"));
-    }
-    if !body.is_empty() || method == "POST" {
-        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    }
-    req.push_str("\r\n");
-    req.push_str(body);
-    stream.write_all(req.as_bytes()).await.expect("write");
-
-    let mut raw = Vec::new();
-    within("raw HTTP response", stream.read_to_end(&mut raw))
-        .await
-        .expect("read");
-    let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let mut lines = head.lines();
-    let status_line = lines.next().expect("status line");
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .expect("status code")
-        .parse()
-        .expect("u16");
-    let headers = lines
-        .filter_map(|line| {
-            line.split_once(':')
-                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-        })
-        .collect();
-    RawResponse {
-        status,
-        headers,
-        body: body.to_owned(),
-    }
-}
+use crate::support::{
+    RawResponse, Running, Who, call, ids, private_home, raw_http, reasons, within,
+};
 
 async fn send_ws_text_frame(stream: &mut TcpStream, payload: &str) {
     let bytes = payload.as_bytes();
@@ -319,6 +245,7 @@ impl HostedHarness {
             oauth,
             data_folder: Some(home.path().to_path_buf()),
             device_poll_interval_secs: None,
+            forge: None,
         };
         let auth = HostedAuth::new(store.clone(), app, git, config);
         let served = serve::serve(

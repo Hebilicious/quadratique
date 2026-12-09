@@ -277,12 +277,20 @@ CREATE TABLE IF NOT EXISTS device_codes (
   expires_at       TEXT NOT NULL
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  forge       TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (forge, delivery_id)
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS oauth_sessions_expires ON oauth_sessions (expires_at);
 CREATE INDEX IF NOT EXISTS ws_tickets_expires ON ws_tickets (expires_at);
 CREATE INDEX IF NOT EXISTS ws_tickets_by_token ON ws_tickets (token_id);
 CREATE INDEX IF NOT EXISTS oauth_states_expires ON oauth_states (expires_at);
 CREATE INDEX IF NOT EXISTS device_codes_expires ON device_codes (expires_at);
 CREATE INDEX IF NOT EXISTS device_codes_by_user ON device_codes (user_id);
+CREATE INDEX IF NOT EXISTS webhook_deliveries_received ON webhook_deliveries (received_at);
 
 CREATE UNIQUE INDEX IF NOT EXISTS auth_tokens_active_label
   ON auth_tokens (coalesce(user_id, ''), label)

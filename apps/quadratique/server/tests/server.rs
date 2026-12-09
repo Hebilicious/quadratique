@@ -27,6 +27,8 @@ mod failures;
 mod filters;
 #[path = "server/finish_several.rs"]
 mod finish_several;
+#[path = "server/forge.rs"]
+mod forge;
 #[path = "server/git.rs"]
 mod git;
 #[path = "server/history.rs"]

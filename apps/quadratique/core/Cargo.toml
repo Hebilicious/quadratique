@@ -30,6 +30,7 @@ jiff.workspace = true
 jsonschema.workspace = true
 p256.workspace = true
 rsa.workspace = true
+saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

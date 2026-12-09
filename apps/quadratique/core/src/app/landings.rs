@@ -20,6 +20,7 @@ pub struct Watched {
     pub default_branch: String,
     pub known: Option<GitWatch>,
     pub claims: Vec<ClaimedWork>,
+    pub is_remote: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -41,11 +42,26 @@ enum Signal {
 }
 
 pub async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
+    watched_by(store, false).await
+}
+
+pub async fn watched_remote(store: &Store) -> Result<Vec<Watched>, Refused> {
+    watched_by(store, true).await
+}
+
+async fn watched_by(store: &Store, is_remote: bool) -> Result<Vec<Watched>, Refused> {
     server(store, None)
-        .read(AsOf::Now, |view| {
+        .read(AsOf::Now, move |view| {
             view.projects()?
                 .into_iter()
-                .filter_map(|project| Some((project.repository.clone()?, project)))
+                .filter_map(|project| {
+                    let binding = if is_remote {
+                        project.remote.clone()?
+                    } else {
+                        project.repository.clone()?
+                    };
+                    Some((binding, project))
+                })
                 .map(|(repository, project)| {
                     Ok(Watched {
                         id: project.id,
@@ -55,6 +71,7 @@ pub async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
                         old_keys: project.old_keys,
                         repository,
                         default_branch: project.default_branch,
+                        is_remote,
                     })
                 })
                 .collect()
@@ -77,10 +94,13 @@ pub async fn save(store: &Store, project: &Watched, watch: GitWatch) -> Result<(
 
 pub(super) fn still_bound(view: &View<'_>, project: &Watched) -> Result<bool, Refused> {
     let current = board::project(view, &project.key)?;
-    Ok(
-        current.repository.as_deref() == Some(project.repository.as_str())
-            && current.default_branch == project.default_branch,
-    )
+    let bound = if project.is_remote {
+        current.remote.as_deref()
+    } else {
+        current.repository.as_deref()
+    };
+    Ok(bound == Some(project.repository.as_str())
+        && current.default_branch == project.default_branch)
 }
 
 pub async fn settle(store: &Store, project: &Watched, landed: Vec<Landed>) -> Result<(), Refused> {
