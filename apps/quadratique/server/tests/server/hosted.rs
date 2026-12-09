@@ -266,6 +266,21 @@ async fn hosted_https_serves_health_web_ui_rejects_plaintext_and_enforces_startu
     .await
     .expect("TLS healthcheck passes");
 
+    let (other_cert_pem, _, _) = test_cert();
+    let other_cert_file = tempfile::NamedTempFile::new().expect("other cert file");
+    std::fs::write(other_cert_file.path(), &other_cert_pem).expect("write other cert");
+    let mismatch = hosted::healthcheck(
+        server.address(),
+        Some(server.public_origin()),
+        Some(other_cert_file.path()),
+    )
+    .await
+    .expect_err("mismatched leaf cert rejected");
+    assert!(
+        mismatch.contains("TLS healthcheck handshake failed"),
+        "{mismatch}"
+    );
+
     let health = https_request(server.address(), &cert_der, "GET", "/health", &[], "").await;
     assert_eq!(health.status, 200);
     let parsed: Value = serde_json::from_str(&health.body).expect("json health");
@@ -320,12 +335,26 @@ async fn hosted_https_serves_health_web_ui_rejects_plaintext_and_enforces_startu
     let sym_link = sym_parent.path().join("link");
     std::fs::create_dir(&sym_target).expect("mkdir");
     std::os::unix::fs::symlink(&sym_target, &sym_link).expect("symlink");
-    let mut sym_opts = base_options(&sym_link, cert_pem, key_pem, web.path());
+    let mut sym_opts = base_options(&sym_link, cert_pem.clone(), key_pem.clone(), web.path());
     sym_opts.allow_token_only = true;
     assert!(matches!(
         HostedServer::start(sym_opts).await,
         Err(HostedError::Config(_))
     ));
+
+    let loose_dir = tempfile::tempdir().expect("loose dir");
+    std::fs::set_permissions(loose_dir.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("chmod 0755");
+    let mut loose_opts = base_options(loose_dir.path(), cert_pem, key_pem, web.path());
+    loose_opts.allow_token_only = true;
+    let loose_err = HostedServer::start(loose_opts)
+        .await
+        .err()
+        .expect("0755 data directory rejected");
+    assert!(
+        loose_err.to_string().contains("unsafe permissions"),
+        "{loose_err}"
+    );
 
     server.shutdown_draining(Duration::from_secs(2)).await;
 }
@@ -358,7 +387,6 @@ async fn hosted_https_authenticates_cf_access_with_live_jwks_rotation_and_servic
         audience: audience.into(),
         jwks_url: Some(format!("http://{jwks_addr}/cdn-cgi/access/certs")),
         jwks_override: None,
-        jwks_min_refresh: Some(Duration::ZERO),
     });
     let server = HostedServer::start(opts)
         .await
@@ -965,4 +993,135 @@ async fn hosted_server_binary_starts_over_tls_passes_healthcheck_and_drains_on_s
         status.success(),
         "child exited non-zero on SIGTERM: {status}"
     );
+}
+
+#[tokio::test]
+async fn hosted_healthcheck_pins_ca_signed_leaf_and_shutdown_bounds_stuck_reconcile() {
+    let ca_key = rcgen::KeyPair::generate().expect("ca key");
+    let mut ca_params =
+        rcgen::CertificateParams::new(["Quadratique Test CA".to_owned()]).expect("ca params");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_issuer = rcgen::CertifiedIssuer::self_signed(ca_params, ca_key).expect("ca issuer");
+
+    let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+    let leaf_params =
+        rcgen::CertificateParams::new(["localhost".to_owned(), "127.0.0.1".to_owned()])
+            .expect("leaf params");
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_key, &ca_issuer)
+        .expect("sign leaf");
+    let leaf_pem = leaf_cert.pem();
+    let leaf_key_pem = leaf_key.serialize_pem();
+    let ca_der = CertificateDer::from(ca_issuer.der().as_ref().to_vec());
+
+    let home = private_home();
+    let web = temp_web_dir();
+    let leaf_file = tempfile::NamedTempFile::new().expect("leaf file");
+    std::fs::write(leaf_file.path(), &leaf_pem).expect("write leaf only pem");
+
+    let forge_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind slow forge");
+    let forge_addr = forge_listener.local_addr().expect("addr");
+    let hit_reconcile = Arc::new(tokio::sync::Notify::new());
+    let hit_reconcile_srv = Arc::clone(&hit_reconcile);
+    let forge_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = forge_listener.accept().await else {
+                return;
+            };
+            let hit = Arc::clone(&hit_reconcile_srv);
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 1024];
+                let n = stream.read(&mut req_buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&req_buf[..n]);
+                if head.contains("/git/trees/") {
+                    let body = json!({ "truncated": false, "tree": [] }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                hit.notify_one();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+        }
+    });
+
+    let mut opts = base_options(home.path(), leaf_pem, leaf_key_pem, web.path());
+    opts.allow_token_only = true;
+    opts.forge = Some(HostedForgeOptions {
+        credentials: ForgeCredentials::default().with_token(
+            "github.com",
+            ForgeKind::GitHub,
+            format!("http://{forge_addr}"),
+            "gh-token",
+        ),
+        webhook_secrets: ForgeWebhookSecrets::default(),
+        reconcile_interval: Some(Duration::from_millis(20)),
+    });
+    let server = HostedServer::start(opts)
+        .await
+        .expect("start server with CA-signed leaf cert");
+
+    hosted::healthcheck(
+        server.address(),
+        Some(server.public_origin()),
+        Some(leaf_file.path()),
+    )
+    .await
+    .expect("CA-signed leaf-only cert passes pinned healthcheck");
+
+    let raw_tok = "qdt_slow_reconcile_test";
+    let now = Timestamp::now();
+    server
+        .store()
+        .auth_write(move |db| {
+            let u = quadratique_server::auth::store::AuthStore::ensure_cf_access_user(
+                db, "usr-slow", "alice", None, None, now,
+            )?;
+            quadratique_server::auth::store::AuthStore::create_token(
+                db,
+                "tok-slow",
+                Some(&u.id),
+                "cli",
+                raw_tok,
+                now,
+                None,
+            )
+        })
+        .await
+        .expect("seed user token");
+
+    let create_proj = https_request(
+        server.address(),
+        &ca_der,
+        "POST",
+        "/api/capabilities/project.create",
+        &[
+            ("Authorization", &format!("Bearer {raw_tok}")),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"key":"SLOW","name":"Slow","remote":"https://github.com/acme/slow","defaultBranch":"main"}"#,
+    )
+    .await;
+    let _ = cap_value(&create_proj);
+
+    within(
+        "reconcile hits hung forge endpoint",
+        hit_reconcile.notified(),
+    )
+    .await;
+
+    let start = std::time::Instant::now();
+    server.shutdown_draining(Duration::from_millis(150)).await;
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown_draining blocked on slow reconcile: {elapsed:?}"
+    );
+    forge_task.abort();
 }

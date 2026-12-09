@@ -186,12 +186,18 @@ impl JwksProvider for StaticJwks {
     }
 }
 
+#[derive(Default)]
+struct JwksCache {
+    entry: Option<(Instant, String)>,
+    last_refresh: Option<Instant>,
+}
+
 pub struct HttpJwksProvider {
     url: String,
     http: Arc<dyn OAuthHttpClient>,
     ttl: Duration,
     min_refresh_interval: Duration,
-    cache: tokio::sync::Mutex<Option<(Instant, String)>>,
+    cache: tokio::sync::Mutex<JwksCache>,
 }
 
 impl HttpJwksProvider {
@@ -201,7 +207,7 @@ impl HttpJwksProvider {
             http,
             ttl: DEFAULT_JWKS_TTL,
             min_refresh_interval: DEFAULT_JWKS_MIN_REFRESH,
-            cache: tokio::sync::Mutex::new(None),
+            cache: tokio::sync::Mutex::new(JwksCache::default()),
         }
     }
 
@@ -216,39 +222,39 @@ impl HttpJwksProvider {
         );
         Self::new(url, http)
     }
-
-    pub fn with_min_refresh_interval(mut self, interval: Duration) -> Self {
-        self.min_refresh_interval = interval;
-        self
-    }
-
-    async fn fetch_and_cache(
-        &self,
-        guard: &mut Option<(Instant, String)>,
-    ) -> Result<String, String> {
-        let body = self.http.get_json(&self.url, None).await?;
-        *guard = Some((Instant::now(), body.clone()));
-        Ok(body)
-    }
-
-    async fn cached_or_fetch(&self, max_age: Duration) -> Result<String, String> {
-        let mut guard = self.cache.lock().await;
-        if let Some((fetched_at, body)) = guard.as_ref()
-            && fetched_at.elapsed() < max_age
-        {
-            return Ok(body.clone());
-        }
-        self.fetch_and_cache(&mut guard).await
-    }
 }
 
 impl JwksProvider for HttpJwksProvider {
     fn jwks(&self) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(self.cached_or_fetch(self.ttl))
+        Box::pin(async move {
+            let mut guard = self.cache.lock().await;
+            if let Some((fetched_at, body)) = guard.entry.as_ref()
+                && fetched_at.elapsed() < self.ttl
+            {
+                return Ok(body.clone());
+            }
+            let body = self.http.get_json(&self.url, None).await?;
+            guard.entry = Some((Instant::now(), body.clone()));
+            Ok(body)
+        })
     }
 
     fn refresh_jwks(&self) -> BoxFuture<'_, Result<String, String>> {
-        Box::pin(self.cached_or_fetch(self.min_refresh_interval))
+        Box::pin(async move {
+            let mut guard = self.cache.lock().await;
+            if guard
+                .last_refresh
+                .is_some_and(|at| at.elapsed() < self.min_refresh_interval)
+                && let Some((_, body)) = guard.entry.as_ref()
+            {
+                return Ok(body.clone());
+            }
+            let body = self.http.get_json(&self.url, None).await?;
+            let now = Instant::now();
+            guard.entry = Some((now, body.clone()));
+            guard.last_refresh = Some(now);
+            Ok(body)
+        })
     }
 }
 
@@ -276,7 +282,7 @@ impl Default for NativeHttpClient {
     }
 }
 
-pub(crate) fn build_client_tls_config(
+fn build_client_tls_config(
     extra: Vec<rustls::pki_types::CertificateDer<'static>>,
 ) -> Result<rustls::ClientConfig, String> {
     let mut roots = rustls::RootCertStore {

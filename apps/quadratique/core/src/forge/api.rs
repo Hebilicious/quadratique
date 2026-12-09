@@ -47,7 +47,7 @@ pub trait ForgeHttpClient: Send + Sync {
     ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum ForgeAuth {
     GitHubApp {
         app_id: String,
@@ -55,6 +55,24 @@ pub enum ForgeAuth {
         private_key_pem: String,
     },
     Bearer(String),
+}
+
+impl std::fmt::Debug for ForgeAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ForgeAuth::GitHubApp {
+                app_id,
+                installation_id,
+                ..
+            } => f
+                .debug_struct("GitHubApp")
+                .field("app_id", app_id)
+                .field("installation_id", installation_id)
+                .field("private_key_pem", &"[REDACTED]")
+                .finish(),
+            ForgeAuth::Bearer(_) => f.debug_tuple("Bearer").field(&"[REDACTED]").finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

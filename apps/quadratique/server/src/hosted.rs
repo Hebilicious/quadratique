@@ -31,8 +31,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::hosted_auth::{
     CfAccessConfig, DEFAULT_SESSION_TTL_SECS, HostedAuth, HostedAuthConfig, HttpJwksProvider,
-    JwksProvider, NativeHttpClient, OAuthConfig, OAuthHttpClient, build_client_tls_config,
-    json_response, send_http1,
+    JwksProvider, NativeHttpClient, OAuthConfig, OAuthHttpClient, json_response, send_http1,
 };
 use crate::pairing::answer as text_response;
 use crate::serve::{self, Served};
@@ -42,7 +41,9 @@ use crate::web::{self, WebApp};
 
 pub const HEALTH_PATH: &str = "/health";
 pub const HOSTED_CONNECTIONS: usize = 512;
+pub const MAX_HOSTED_CONNECTIONS: usize = 65_536;
 pub const HOSTED_REQUEST_LIMIT: Duration = Duration::from_secs(30);
+pub const MAX_REQUEST_TIMEOUT_SECS: u64 = 86_400;
 pub const DEFAULT_RECONCILE_INTERVAL: Duration = Duration::from_secs(300);
 const DEFAULT_TLS_LISTEN: &str = "0.0.0.0:8443";
 const DEFAULT_PROXY_LISTEN: &str = "127.0.0.1:8080";
@@ -107,7 +108,6 @@ pub struct HostedCfAccessOptions {
     pub audience: String,
     pub jwks_url: Option<String>,
     pub jwks_override: Option<Arc<dyn JwksProvider>>,
-    pub jwks_min_refresh: Option<Duration>,
 }
 
 impl fmt::Debug for HostedCfAccessOptions {
@@ -117,7 +117,6 @@ impl fmt::Debug for HostedCfAccessOptions {
             .field("audience", &self.audience)
             .field("jwks_url", &self.jwks_url)
             .field("has_jwks_override", &self.jwks_override.is_some())
-            .field("jwks_min_refresh", &self.jwks_min_refresh)
             .finish()
     }
 }
@@ -293,7 +292,12 @@ impl HostedConfig {
         let max_connections = match cli.max_connections {
             Some(n) => n,
             None => match env_str("QUADRATIQUE_MAX_CONNECTIONS")? {
-                Some(raw) => parse_positive("QUADRATIQUE_MAX_CONNECTIONS", &raw)?,
+                Some(raw) => parse_bounded(
+                    "QUADRATIQUE_MAX_CONNECTIONS",
+                    &raw,
+                    1,
+                    MAX_HOSTED_CONNECTIONS,
+                )?,
                 None => HOSTED_CONNECTIONS,
             },
         };
@@ -301,7 +305,12 @@ impl HostedConfig {
         let request_timeout_secs = match cli.request_timeout_secs {
             Some(n) => n,
             None => match env_str("QUADRATIQUE_REQUEST_TIMEOUT_SECS")? {
-                Some(raw) => parse_positive("QUADRATIQUE_REQUEST_TIMEOUT_SECS", &raw)?,
+                Some(raw) => parse_bounded(
+                    "QUADRATIQUE_REQUEST_TIMEOUT_SECS",
+                    &raw,
+                    1,
+                    MAX_REQUEST_TIMEOUT_SECS,
+                )?,
                 None => HOSTED_REQUEST_LIMIT.as_secs(),
             },
         };
@@ -407,11 +416,13 @@ impl CliOverrides {
                 "--web-dir" => out.web_dir = Some(PathBuf::from(next_val(&mut i, inline)?)),
                 "--max-connections" => {
                     let raw = next_val(&mut i, inline)?;
-                    out.max_connections = Some(parse_positive(flag, &raw)?);
+                    out.max_connections =
+                        Some(parse_bounded(flag, &raw, 1, MAX_HOSTED_CONNECTIONS)?);
                 }
                 "--request-timeout-secs" => {
                     let raw = next_val(&mut i, inline)?;
-                    out.request_timeout_secs = Some(parse_positive(flag, &raw)?);
+                    out.request_timeout_secs =
+                        Some(parse_bounded(flag, &raw, 1, MAX_REQUEST_TIMEOUT_SECS)?);
                 }
                 "--reconcile-interval-secs" => {
                     let raw = next_val(&mut i, inline)?;
@@ -452,15 +463,17 @@ impl HostedServer {
             options.oauth.is_some(),
             options.allow_token_only,
         )?;
-        if options.max_connections == 0 {
-            return Err(HostedError::Config(
-                "max_connections must be greater than zero".into(),
-            ));
+        if options.max_connections == 0 || options.max_connections > MAX_HOSTED_CONNECTIONS {
+            return Err(HostedError::Config(format!(
+                "max_connections must be between 1 and {MAX_HOSTED_CONNECTIONS}"
+            )));
         }
-        if options.request_limit.is_zero() {
-            return Err(HostedError::Config(
-                "request_limit must be greater than zero".into(),
-            ));
+        if options.request_limit.is_zero()
+            || options.request_limit > Duration::from_secs(MAX_REQUEST_TIMEOUT_SECS)
+        {
+            return Err(HostedError::Config(format!(
+                "request_limit must be between 1s and {MAX_REQUEST_TIMEOUT_SECS}s"
+            )));
         }
 
         let tls_acceptor = options.tls.as_ref().map(load_tls_acceptor).transpose()?;
@@ -495,16 +508,11 @@ impl HostedServer {
         let public_origin_cell = Arc::new(std::sync::OnceLock::new());
         let cf_access = options.cf_access.map(|cf| {
             let jwks = cf.jwks_override.unwrap_or_else(|| {
-                let provider = HttpJwksProvider::for_cf_access(
+                Arc::new(HttpJwksProvider::for_cf_access(
                     &cf.issuer,
                     cf.jwks_url.as_deref(),
                     http_client.clone(),
-                );
-                let provider = match cf.jwks_min_refresh {
-                    Some(min_refresh) => provider.with_min_refresh_interval(min_refresh),
-                    None => provider,
-                };
-                Arc::new(provider)
+                ))
             });
             CfAccessConfig {
                 issuer: cf.issuer,
@@ -609,13 +617,18 @@ impl HostedServer {
     }
 
     pub async fn shutdown_draining(mut self, within: Duration) {
+        let deadline = tokio::time::Instant::now() + within;
         self.reconcile_stop.cancel();
-        if let Some(handle) = self.reconcile_task.take() {
-            let _ = handle.await;
-        }
         if let Some(mut served) = self.served.take() {
             served.drain(within).await;
             served.close().await;
+        }
+        if let Some(mut handle) = self.reconcile_task.take()
+            && tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+        {
+            handle.abort();
         }
     }
 }
@@ -623,6 +636,9 @@ impl HostedServer {
 impl Drop for HostedServer {
     fn drop(&mut self) {
         self.reconcile_stop.cancel();
+        if let Some(handle) = self.reconcile_task.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -650,6 +666,15 @@ fn healthcheck_target_from_args_and_env(
     let tls_cert = cli
         .tls_cert
         .or(env_str("QUADRATIQUE_TLS_CERT")?.map(PathBuf::from));
+    let tls_key = cli
+        .tls_key
+        .or(env_str("QUADRATIQUE_TLS_KEY")?.map(PathBuf::from));
+    if tls_cert.is_none() && tls_key.is_some() {
+        return Err(HostedError::Config(
+            "--tls-key/QUADRATIQUE_TLS_KEY cannot be set without --tls-cert/QUADRATIQUE_TLS_CERT"
+                .into(),
+        ));
+    }
     let behind_proxy = resolve_behind_proxy(cli.behind_proxy, &env_str)?;
     if tls_cert.is_some() && behind_proxy {
         validate_transport_mode(true, true)?;
@@ -718,8 +743,19 @@ pub async fn healthcheck(
             .await
             .map_err(|e| format!("connecting to {connect_addr} failed: {e}"))?;
         let response = if let Some(cert_path) = tls_cert_path {
-            let certs = read_cert_pem(cert_path)?;
-            let tls_config = build_client_tls_config(certs)?;
+            let mut certs = read_cert_pem(cert_path)?;
+            let expected_leaf = certs.swap_remove(0);
+            let provider = rustls::crypto::ring::default_provider();
+            let verifier = Arc::new(PinnedLeafVerifier {
+                expected_leaf,
+                algs: provider.signature_verification_algorithms,
+            });
+            let tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| format!("TLS config failed: {e}"))?
+                .dangerous()
+                .with_custom_certificate_verifier(verifier)
+                .with_no_client_auth();
             let name = ServerName::try_from(sni_host.clone())
                 .map_err(|e| format!("invalid TLS server name {sni_host:?}: {e}"))?;
             let tls_stream = tokio_rustls::TlsConnector::from(Arc::new(tls_config))
@@ -748,6 +784,54 @@ pub async fn healthcheck(
     })
     .await
     .map_err(|_| "healthcheck timed out".to_owned())?
+}
+
+#[derive(Debug)]
+struct PinnedLeafVerifier {
+    expected_leaf: CertificateDer<'static>,
+    algs: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedLeafVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use subtle::ConstantTimeEq as _;
+        if bool::from(end_entity.as_ref().ct_eq(self.expected_leaf.as_ref())) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algs.supported_schemes()
+    }
 }
 
 struct HealthHandler;
@@ -895,6 +979,28 @@ fn prepare_data_dir(
         Err(error) => return Err(HostedError::Io(error)),
     }
     let canonical = std::fs::canonicalize(data_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let meta = std::fs::metadata(&canonical)?;
+        let euid = rustix::process::geteuid().as_raw();
+        if meta.uid() != euid {
+            return Err(HostedError::Config(format!(
+                "data directory {} is owned by uid {}, expected {}",
+                canonical.display(),
+                meta.uid(),
+                euid
+            )));
+        }
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(HostedError::Config(format!(
+                "data directory {} has unsafe permissions {:04o}; expected owner-only mode 0700",
+                canonical.display(),
+                mode & 0o7777
+            )));
+        }
+    }
     refuse_git_work_tree(&canonical)?;
     web::refuse_overlap(web_app, &canonical).map_err(HostedError::WebApp)?;
 
@@ -912,7 +1018,9 @@ fn prepare_data_dir(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        lock_options.mode(0o600);
+        lock_options
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
     let lock = lock_options.open(&lock_path)?;
     match lock.try_lock() {
@@ -1086,13 +1194,15 @@ fn parse_int<T: std::str::FromStr>(name: &str, raw: &str) -> Result<T, HostedErr
         .map_err(|_| HostedError::Config(format!("{name} must be a valid integer, got {raw:?}")))
 }
 
-fn parse_positive<T>(name: &str, raw: &str) -> Result<T, HostedError>
+fn parse_bounded<T>(name: &str, raw: &str, min: T, max: T) -> Result<T, HostedError>
 where
-    T: std::str::FromStr + PartialOrd + From<u8>,
+    T: std::str::FromStr + PartialOrd + fmt::Display,
 {
     let val: T = parse_int(name, raw)?;
-    if val <= T::from(0) {
-        return Err(HostedError::Config(format!("{name} must be positive")));
+    if val < min || val > max {
+        return Err(HostedError::Config(format!(
+            "{name} must be between {min} and {max}, got {val}"
+        )));
     }
     Ok(val)
 }
@@ -1143,7 +1253,6 @@ fn parse_cf_access(
                 audience,
                 jwks_url,
                 jwks_override: None,
-                jwks_min_refresh: None,
             }))
         }
         _ => Err(HostedError::Config(
@@ -1248,7 +1357,7 @@ fn parse_oauth(
     };
 
     let session_ttl_secs = match env_str("QUADRATIQUE_SESSION_TTL_SECS")? {
-        Some(raw) => parse_positive("QUADRATIQUE_SESSION_TTL_SECS", &raw)?,
+        Some(raw) => parse_bounded("QUADRATIQUE_SESSION_TTL_SECS", &raw, 1, i64::MAX)?,
         None => DEFAULT_SESSION_TTL_SECS,
     };
 
@@ -1665,6 +1774,95 @@ mod tests {
         )
         .expect_err("contradictory flags rejected");
         assert!(err.to_string().contains("cannot both be enabled"), "{err}");
+
+        let tls_key_only = super::healthcheck_target_from_args_and_env(
+            &["--tls-key".into(), "/etc/tls/key.pem".into()],
+            env_from(&[]),
+        )
+        .expect_err("tls-key without tls-cert rejected");
+        assert!(
+            tls_key_only.to_string().contains("without"),
+            "{tls_key_only}"
+        );
+
+        let with_both = super::healthcheck_target_from_args_and_env(
+            &[
+                "--tls-cert".into(),
+                "/etc/tls/cert.pem".into(),
+                "--tls-key".into(),
+                "/etc/tls/key.pem".into(),
+            ],
+            env_from(&[]),
+        )
+        .expect("tls-cert with tls-key allowed");
+        assert_eq!(
+            with_both.tls_cert.as_deref(),
+            Some(std::path::Path::new("/etc/tls/cert.pem"))
+        );
+    }
+
+    #[test]
+    fn rejects_excessive_connection_or_timeout_bounds_and_redacts_core_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().to_str().unwrap();
+
+        let err_conn = HostedConfig::from_args_and_env(
+            &[],
+            env_from(&[
+                ("QUADRATIQUE_HOME", home),
+                ("QUADRATIQUE_PUBLIC_ORIGIN", "https://board.example.com"),
+                ("QUADRATIQUE_BEHIND_PROXY", "true"),
+                ("QUADRATIQUE_ALLOW_TOKEN_ONLY", "true"),
+                ("QUADRATIQUE_MAX_CONNECTIONS", "18446744073709551615"),
+            ]),
+        )
+        .expect_err("huge max connections rejected");
+        assert!(
+            err_conn.to_string().contains("must be between"),
+            "{err_conn}"
+        );
+
+        let err_timeout = HostedConfig::from_args_and_env(
+            &[],
+            env_from(&[
+                ("QUADRATIQUE_HOME", home),
+                ("QUADRATIQUE_PUBLIC_ORIGIN", "https://board.example.com"),
+                ("QUADRATIQUE_BEHIND_PROXY", "true"),
+                ("QUADRATIQUE_ALLOW_TOKEN_ONLY", "true"),
+                ("QUADRATIQUE_REQUEST_TIMEOUT_SECS", "18446744073709551615"),
+            ]),
+        )
+        .expect_err("huge request timeout rejected");
+        assert!(
+            err_timeout.to_string().contains("must be between"),
+            "{err_timeout}"
+        );
+
+        let bearer_dbg = format!(
+            "{:?}",
+            quadratique_core::forge::ForgeCredentials::default().with_token(
+                "github.com",
+                quadratique_core::git::remote::ForgeKind::GitHub,
+                "https://api.github.com",
+                "ghp_secret",
+            )
+        );
+        assert!(!bearer_dbg.contains("ghp_secret"), "{bearer_dbg}");
+        let app_dbg = format!(
+            "{:?}",
+            quadratique_core::forge::ForgeCredentials::default().with_github_app(
+                "github.com",
+                "1",
+                "2",
+                "PRIVATE KEY MATERIAL",
+            )
+        );
+        assert!(!app_dbg.contains("PRIVATE KEY MATERIAL"), "{app_dbg}");
+        let oauth_dbg = format!(
+            "{:?}",
+            quadratique_core::auth::oauth::OAuthProviderConfig::github("cid", "oauth-secret-val")
+        );
+        assert!(!oauth_dbg.contains("oauth-secret-val"), "{oauth_dbg}");
     }
 
     #[test]
@@ -1726,23 +1924,11 @@ mod tests {
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
 
         *http.body.lock().unwrap() = r#"{"keys":["k2"]}"#;
-        assert_eq!(provider.refresh_jwks().await.unwrap(), r#"{"keys":["k1"]}"#);
-        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
-
-        let unthrottled = HttpJwksProvider::for_cf_access(
-            "https://team.example.com",
-            None,
-            Arc::clone(&http) as Arc<dyn OAuthHttpClient>,
-        )
-        .with_min_refresh_interval(Duration::ZERO);
-        *http.body.lock().unwrap() = r#"{"keys":["k1"]}"#;
-        assert_eq!(unthrottled.jwks().await.unwrap(), r#"{"keys":["k1"]}"#);
+        assert_eq!(provider.refresh_jwks().await.unwrap(), r#"{"keys":["k2"]}"#);
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
-        *http.body.lock().unwrap() = r#"{"keys":["k2"]}"#;
-        assert_eq!(
-            unthrottled.refresh_jwks().await.unwrap(),
-            r#"{"keys":["k2"]}"#
-        );
-        assert_eq!(http.calls.load(Ordering::SeqCst), 3);
+
+        *http.body.lock().unwrap() = r#"{"keys":["k3"]}"#;
+        assert_eq!(provider.refresh_jwks().await.unwrap(), r#"{"keys":["k2"]}"#);
+        assert_eq!(http.calls.load(Ordering::SeqCst), 2);
     }
 }
