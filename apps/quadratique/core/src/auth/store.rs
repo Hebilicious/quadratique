@@ -82,10 +82,18 @@ pub struct VerifiedToken {
     pub user: Option<UserRecord>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenScope<'a> {
+    User(&'a str),
+    Workspace,
+    All,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedWsTicket {
     pub principal: Principal,
     pub session_id: Option<String>,
+    pub token_id: Option<String>,
     pub actor_name: String,
     pub role: Option<Role>,
 }
@@ -115,6 +123,7 @@ pub struct NewWsTicket<'a> {
     pub raw_ticket: &'a str,
     pub principal: &'a Principal,
     pub session_id: Option<&'a str>,
+    pub token_id: Option<&'a str>,
     pub actor_name: &'a str,
     pub now: Timestamp,
     pub expires_at: Timestamp,
@@ -175,6 +184,7 @@ impl From<StoreError> for AuthError {
 }
 
 const SESSION_LAST_SEEN_STEP_SECS: i64 = 60;
+const MAX_PENDING_OAUTH_STATES: i64 = 1024;
 
 pub struct AuthStore;
 
@@ -227,7 +237,11 @@ impl AuthStore {
                         .query_one("SELECT count(*) FROM users", &[])?
                         .map(|r| Cells(&r).int(0))
                         .unwrap_or(0);
-                    if users_count == 0 {
+                    let allowlist_admins = tx
+                        .query_one("SELECT count(*) FROM allowlist WHERE role = 'admin'", &[])?
+                        .map(|r| Cells(&r).int(0))
+                        .unwrap_or(0);
+                    if users_count == 0 && allowlist_admins == 0 {
                         Role::Admin
                     } else {
                         Role::Member
@@ -251,15 +265,6 @@ impl AuthStore {
         })
     }
 
-    pub fn upsert_service_token_user(
-        backend: &dyn SqlBackend,
-        id: &str,
-        common_name: &str,
-        now: Timestamp,
-    ) -> Result<UserRecord, AuthError> {
-        Self::ensure_cf_access_user(backend, id, common_name, None, Some(common_name), now)
-    }
-
     pub fn store_oauth_state(
         backend: &dyn SqlBackend,
         state: &str,
@@ -276,6 +281,20 @@ impl AuthStore {
                 "DELETE FROM oauth_states WHERE expires_at <= ?1",
                 &[SqlValue::from(now_str.as_str())],
             )?;
+            let pending = tx
+                .query_one("SELECT count(*) FROM oauth_states", &[])?
+                .map(|r| Cells(&r).int(0))
+                .unwrap_or(0);
+            let overflow = pending - MAX_PENDING_OAUTH_STATES + 1;
+            if overflow > 0 {
+                tx.execute(
+                    "DELETE FROM oauth_states
+                     WHERE state_hash IN (
+                         SELECT state_hash FROM oauth_states ORDER BY expires_at ASC LIMIT ?1
+                     )",
+                    &[SqlValue::from(overflow)],
+                )?;
+            }
             tx.execute(
                 "INSERT INTO oauth_states (state_hash, redirect_to, code_verifier, expires_at)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -613,14 +632,18 @@ impl AuthStore {
 
     pub fn list_tokens(
         backend: &dyn SqlBackend,
-        user_id: Option<&str>,
+        scope: TokenScope<'_>,
         active_only: bool,
     ) -> Result<Vec<AuthTokenRecord>, AuthError> {
         let mut conditions = Vec::new();
         let mut params = Vec::new();
-        if let Some(uid) = user_id {
-            params.push(SqlValue::from(uid));
-            conditions.push("user_id = ?1");
+        match scope {
+            TokenScope::User(uid) => {
+                params.push(SqlValue::from(uid));
+                conditions.push("user_id = ?1");
+            }
+            TokenScope::Workspace => conditions.push("user_id IS NULL"),
+            TokenScope::All => {}
         }
         if active_only {
             conditions.push("revoked_at IS NULL");
@@ -643,20 +666,27 @@ impl AuthStore {
     pub fn revoke_token(
         backend: &dyn SqlBackend,
         token_id_or_label: &str,
-        owner_user_id: Option<&str>,
+        scope: TokenScope<'_>,
         now: Timestamp,
     ) -> Result<(RevocationEffect, bool), AuthError> {
         let now_str = format_utc_seconds(now);
         in_transaction(backend, |tx| {
-            let row = match owner_user_id {
-                Some(uid) => tx.query_one(
+            let row = match scope {
+                TokenScope::User(uid) => tx.query_one(
                     "SELECT id, revoked_at FROM auth_tokens
                      WHERE user_id = ?1 AND (id = ?2 OR label = ?2)
                      ORDER BY (revoked_at IS NOT NULL) ASC, created_at DESC, id DESC
                      LIMIT 1",
                     &[SqlValue::from(uid), SqlValue::from(token_id_or_label)],
                 )?,
-                None => tx.query_one(
+                TokenScope::Workspace => tx.query_one(
+                    "SELECT id, revoked_at FROM auth_tokens
+                     WHERE user_id IS NULL AND (id = ?1 OR label = ?1)
+                     ORDER BY (revoked_at IS NOT NULL) ASC, created_at DESC, id DESC
+                     LIMIT 1",
+                    &[SqlValue::from(token_id_or_label)],
+                )?,
+                TokenScope::All => tx.query_one(
                     "SELECT id, revoked_at FROM auth_tokens
                      WHERE id = ?1 OR (user_id IS NULL AND label = ?1)
                      ORDER BY (revoked_at IS NOT NULL) ASC, created_at DESC, id DESC
@@ -676,6 +706,13 @@ impl AuthStore {
             }
             tx.execute(
                 "UPDATE auth_tokens SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
+                &[
+                    SqlValue::from(id.as_str()),
+                    SqlValue::from(now_str.as_str()),
+                ],
+            )?;
+            tx.execute(
+                "UPDATE ws_tickets SET used_at = ?2 WHERE token_id = ?1 AND used_at IS NULL",
                 &[SqlValue::from(id.as_str()), SqlValue::from(now_str)],
             )?;
             Ok((
@@ -703,14 +740,15 @@ impl AuthStore {
                 &[SqlValue::from(now_str.as_str())],
             )?;
             tx.execute(
-                "INSERT INTO ws_tickets (id, token_hash, principal_kind, principal_id, session_id, actor_name, expires_at, used_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                "INSERT INTO ws_tickets (id, token_hash, principal_kind, principal_id, session_id, token_id, actor_name, expires_at, used_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
                 &[
                     SqlValue::from(ticket.id),
                     SqlValue::from(token_hash),
                     SqlValue::from(kind),
                     SqlValue::from(principal_id),
                     text_param(ticket.session_id),
+                    text_param(ticket.token_id),
                     SqlValue::from(ticket.actor_name),
                     SqlValue::from(exp_str),
                 ],
@@ -728,7 +766,7 @@ impl AuthStore {
         let now_str = format_utc_seconds(now);
         in_transaction(backend, |tx| {
             let Some(row) = tx.query_one(
-                "SELECT id, principal_kind, principal_id, session_id, actor_name
+                "SELECT id, principal_kind, principal_id, session_id, token_id, actor_name
                  FROM ws_tickets
                  WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
                 &[SqlValue::from(token_hash), SqlValue::from(now_str.as_str())],
@@ -741,13 +779,25 @@ impl AuthStore {
             let kind = cells.text(1);
             let principal_id = cells.text(2);
             let session_id = cells.opt_text(3);
-            let actor_name = cells.text(4);
+            let token_id = cells.opt_text(4);
+            let actor_name = cells.text(5);
 
             if let Some(sid) = session_id.as_deref() {
                 let active = tx.query_one(
                     "SELECT 1 FROM oauth_sessions
                      WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
                     &[SqlValue::from(sid), SqlValue::from(now_str.as_str())],
+                )?;
+                if active.is_none() {
+                    return Ok(None);
+                }
+            }
+
+            if let Some(tid) = token_id.as_deref() {
+                let active = tx.query_one(
+                    "SELECT 1 FROM auth_tokens
+                     WHERE id = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
+                    &[SqlValue::from(tid), SqlValue::from(now_str.as_str())],
                 )?;
                 if active.is_none() {
                     return Ok(None);
@@ -777,6 +827,7 @@ impl AuthStore {
             Ok(Some(VerifiedWsTicket {
                 principal,
                 session_id,
+                token_id,
                 actor_name,
                 role,
             }))
@@ -869,6 +920,10 @@ impl AuthStore {
             let token_ids: Vec<String> = token_rows.iter().map(|r| Cells(r).text(0)).collect();
 
             tx.execute(
+                "UPDATE users SET role = 'member' WHERE id = ?1",
+                &[SqlValue::from(user.id.as_str())],
+            )?;
+            tx.execute(
                 "UPDATE oauth_sessions SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
                 &[SqlValue::from(user.id.as_str()), SqlValue::from(now_str.as_str())],
             )?;
@@ -881,7 +936,9 @@ impl AuthStore {
             )?;
             tx.execute(
                 "UPDATE ws_tickets SET used_at = ?2
-                 WHERE principal_kind = 'user' AND principal_id = ?1 AND used_at IS NULL",
+                 WHERE used_at IS NULL
+                   AND ((principal_kind = 'user' AND principal_id = ?1)
+                        OR token_id IN (SELECT id FROM auth_tokens WHERE user_id = ?1))",
                 &[SqlValue::from(user.id.as_str()), SqlValue::from(now_str)],
             )?;
             Ok(RevocationEffect {

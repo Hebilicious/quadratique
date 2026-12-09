@@ -486,17 +486,20 @@ impl Handler for BearerGuard {
     }
 }
 
+pub(crate) fn is_event_stream(response: &Response<ResponseBody>) -> bool {
+    response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"))
+}
+
 /// An event stream ends when `replaced` is cancelled; an answer whose body is already whole is left as it is.
 pub(crate) fn ends_when_replaced(
     response: Response<ResponseBody>,
     replaced: CancellationToken,
 ) -> Response<ResponseBody> {
-    let streamed = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
-    if !streamed {
+    if !is_event_stream(&response) {
         return response;
     }
     response.map(|inner| {

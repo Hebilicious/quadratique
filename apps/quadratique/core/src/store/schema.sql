@@ -252,6 +252,7 @@ CREATE TABLE IF NOT EXISTS ws_tickets (
   principal_kind TEXT NOT NULL,
   principal_id   TEXT NOT NULL,
   session_id     TEXT,
+  token_id       TEXT,
   actor_name     TEXT NOT NULL,
   expires_at     TEXT NOT NULL,
   used_at        TEXT
@@ -263,6 +264,11 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   code_verifier TEXT NOT NULL,
   expires_at    TEXT NOT NULL
 ) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS oauth_sessions_expires ON oauth_sessions (expires_at);
+CREATE INDEX IF NOT EXISTS ws_tickets_expires ON ws_tickets (expires_at);
+CREATE INDEX IF NOT EXISTS ws_tickets_by_token ON ws_tickets (token_id);
+CREATE INDEX IF NOT EXISTS oauth_states_expires ON oauth_states (expires_at);
 
 CREATE UNIQUE INDEX IF NOT EXISTS auth_tokens_active_label
   ON auth_tokens (coalesce(user_id, ''), label)

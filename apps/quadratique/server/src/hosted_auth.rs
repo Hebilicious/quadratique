@@ -27,6 +27,7 @@ use quadratique_core::auth::oauth::{
 };
 use quadratique_core::auth::store::{
     AllowlistEntry, AuthError, AuthStore, NewWsTicket, OAuthLogin, RevocationEffect, Role,
+    TokenScope,
 };
 use quadratique_core::auth::{format_utc_seconds, plus_seconds};
 use quadratique_core::domain::{Actor, Binding, Caller, FIXED_ACTOR_NAMES, Principal, WorkingCopy};
@@ -38,10 +39,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{create_token_file, validate_token_file};
 use crate::pairing::{
-    answer as text_response, ends_when_replaced, no_store_response, read_bounded,
+    answer as text_response, ends_when_replaced, is_event_stream, no_store_response, read_bounded,
     unauthorized_message as unauthorized_response,
 };
-use crate::serve::ConnectionRevoker;
+use crate::serve::{ConnectionRevoker, on_end};
 use crate::store::Store;
 use crate::web::{WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET};
 
@@ -56,8 +57,41 @@ const HTTP_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_CLIENT_MAX_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
+struct RegistryState {
+    next_id: u64,
+    by_tag: HashMap<String, HashMap<u64, CancellationToken>>,
+}
+
+#[derive(Default)]
 pub struct CancellationRegistry {
-    tokens: Mutex<HashMap<String, Vec<CancellationToken>>>,
+    state: Mutex<RegistryState>,
+}
+
+pub struct CancellationGuard {
+    registry: Arc<CancellationRegistry>,
+    id: u64,
+    tags: Vec<String>,
+}
+
+impl Drop for CancellationGuard {
+    fn drop(&mut self) {
+        if self.tags.is_empty() {
+            return;
+        }
+        let mut state = self
+            .registry
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for tag in &self.tags {
+            if let Some(entries) = state.by_tag.get_mut(tag) {
+                entries.remove(&self.id);
+                if entries.is_empty() {
+                    state.by_tag.remove(tag);
+                }
+            }
+        }
+    }
 }
 
 impl CancellationRegistry {
@@ -65,15 +99,32 @@ impl CancellationRegistry {
         Self::default()
     }
 
-    pub fn register(&self, tags: &[String], token: CancellationToken) {
+    pub fn register(
+        self: &Arc<Self>,
+        tags: &[String],
+        token: CancellationToken,
+    ) -> CancellationGuard {
         if tags.is_empty() || token.is_cancelled() {
-            return;
+            return CancellationGuard {
+                registry: Arc::clone(self),
+                id: 0,
+                tags: Vec::new(),
+            };
         }
-        let mut map = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.next_id = state.next_id.wrapping_add(1);
+        let id = state.next_id;
         for tag in tags {
-            let entry = map.entry(tag.clone()).or_default();
-            entry.retain(|existing| !existing.is_cancelled());
-            entry.push(token.clone());
+            state
+                .by_tag
+                .entry(tag.clone())
+                .or_default()
+                .insert(id, token.clone());
+        }
+        CancellationGuard {
+            registry: Arc::clone(self),
+            id,
+            tags: tags.to_vec(),
         }
     }
 
@@ -84,16 +135,26 @@ impl CancellationRegistry {
         }
         let mut cancelled = Vec::new();
         {
-            let mut map = self.tokens.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             for tag in tags {
-                if let Some(list) = map.remove(&tag) {
-                    cancelled.extend(list);
+                if let Some(entries) = state.by_tag.remove(&tag) {
+                    cancelled.extend(entries.into_values());
                 }
             }
         }
         for token in cancelled {
             token.cancel();
         }
+    }
+
+    pub fn active_registrations(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .by_tag
+            .values()
+            .map(HashMap::len)
+            .sum()
     }
 }
 
@@ -311,6 +372,7 @@ struct AuthenticatedRequest {
     login: Option<String>,
     role: Option<Role>,
     session_id: Option<String>,
+    token_id: Option<String>,
     cancel_token: CancellationToken,
 }
 
@@ -411,19 +473,17 @@ impl HostedAuth {
                             identity.login.as_deref(),
                             identity.principal,
                         )?;
+                        let role = identity.role.unwrap_or(Role::Member);
                         let mut ctx = Context::new(store.clone(), caller)
                             .with_git(Arc::clone(&git))
-                            .with_revocation(identity.cancel_token);
-                        if let Some(user_id) = identity.user_id.as_ref() {
-                            let role = identity.role.unwrap_or(Role::Member);
-                            ctx = ctx.with_sessions(Arc::new(HostedSessionStore {
+                            .with_revocation(identity.cancel_token)
+                            .with_sessions(Arc::new(HostedSessionStore {
                                 store: store.clone(),
-                                user_id: user_id.clone(),
+                                user_id: identity.user_id.clone(),
                                 role,
                                 current_session_id: identity.session_id.clone(),
                                 revocations: Arc::clone(&revocations),
                             }));
-                        }
                         if expose_credentials {
                             ctx = ctx.with_credentials(Arc::new(HostedCredentials {
                                 store: store.clone(),
@@ -491,6 +551,7 @@ impl HostedAuth {
                             login: Some(common_name.clone()),
                             role: Some(Role::Member),
                             session_id: None,
+                            token_id: None,
                             cancel_token: CancellationToken::new(),
                         },
                         tags,
@@ -535,6 +596,7 @@ impl HostedAuth {
                             login: Some(user.login),
                             role: Some(user.role),
                             session_id: None,
+                            token_id: None,
                             cancel_token: CancellationToken::new(),
                         },
                         tags,
@@ -559,7 +621,8 @@ impl HostedAuth {
                 Ok(None) => return Ok(AuthOutcome::Unauthenticated("invalid token".into())),
                 Err(error) => return Ok(AuthOutcome::Unauthenticated(error.to_string())),
             };
-            let mut tags = vec![format!("token:{}", verified.token.id)];
+            let token_id = verified.token.id.clone();
+            let mut tags = vec![format!("token:{token_id}")];
             if let Some(uid) = &verified.token.user_id {
                 tags.push(format!("user:{uid}"));
             }
@@ -570,6 +633,7 @@ impl HostedAuth {
                     login: verified.user.as_ref().map(|u| u.login.clone()),
                     role: verified.user.map(|u| u.role),
                     session_id: None,
+                    token_id: Some(token_id),
                     cancel_token: CancellationToken::new(),
                 },
                 tags,
@@ -588,6 +652,12 @@ impl HostedAuth {
             };
             let mut tags = vec![verified.principal.tag()];
             let user_id = verified.principal.user_id().map(str::to_owned);
+            if let Some(tid) = &verified.token_id {
+                let tag = format!("token:{tid}");
+                if !tags.contains(&tag) {
+                    tags.push(tag);
+                }
+            }
             if let Some(sid) = &verified.session_id {
                 tags.push(format!("session:{sid}"));
             }
@@ -598,6 +668,7 @@ impl HostedAuth {
                     login: Some(verified.actor_name),
                     role: verified.role,
                     session_id: verified.session_id,
+                    token_id: verified.token_id,
                     cancel_token: CancellationToken::new(),
                 },
                 tags,
@@ -639,6 +710,7 @@ impl HostedAuth {
                     login: Some(session.user.login),
                     role: Some(session.user.role),
                     session_id: Some(sid),
+                    token_id: None,
                     cancel_token: CancellationToken::new(),
                 },
                 tags,
@@ -711,10 +783,12 @@ impl Handler for HostedGuard {
                 Err(response) => return *response,
             };
 
-            if is_ws && let Some(conn_revoker) = parts.extensions.get::<ConnectionRevoker>() {
-                identity.cancel_token = conn_revoker.0.clone();
+            let conn_revoker = parts.extensions.get::<ConnectionRevoker>().cloned();
+            if is_ws && let Some(revoker) = &conn_revoker {
+                identity.cancel_token = revoker.token();
             }
-            auth.revocations
+            let guard = auth
+                .revocations
                 .register(&tags, identity.cancel_token.clone());
             let cancel_token = identity.cancel_token.clone();
 
@@ -726,9 +800,18 @@ impl Handler for HostedGuard {
             let sanitized = Request::from_parts(parts, body);
             let response = surface.handle(sanitized).await;
             if is_ws {
+                if response.status() == StatusCode::SWITCHING_PROTOCOLS
+                    && let Some(revoker) = conn_revoker
+                {
+                    revoker.hold(guard);
+                }
                 response
-            } else {
+            } else if is_event_stream(&response) {
                 ends_when_replaced(response, cancel_token)
+                    .map(|body| on_end(body, move || drop(guard)))
+            } else {
+                drop(guard);
+                response
             }
         })
     }
@@ -999,6 +1082,7 @@ async fn handle_ws_ticket(
         .unwrap_or_else(|| identity.principal.id().to_owned());
     let principal = identity.principal;
     let session_id = identity.session_id;
+    let token_id = identity.token_id;
     if let Err(error) = auth
         .store
         .auth_write({
@@ -1011,6 +1095,7 @@ async fn handle_ws_ticket(
                         raw_ticket: &raw_ticket,
                         principal: &principal,
                         session_id: session_id.as_deref(),
+                        token_id: token_id.as_deref(),
                         actor_name: &actor_name,
                         now,
                         expires_at: exp,
@@ -1154,7 +1239,7 @@ async fn handle_allowlist_remove(
 
 struct HostedSessionStore {
     store: Store,
-    user_id: String,
+    user_id: Option<String>,
     role: Role,
     current_session_id: Option<String>,
     revocations: Arc<CancellationRegistry>,
@@ -1162,8 +1247,10 @@ struct HostedSessionStore {
 
 impl SessionStore for HostedSessionStore {
     fn list(&self) -> BoxFuture<'_, Result<Vec<AuthSessionInfo>, String>> {
+        let Some(user_id) = self.user_id.clone() else {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        };
         let store = self.store.clone();
-        let user_id = self.user_id.clone();
         let current = self.current_session_id.clone();
         Box::pin(async move {
             let now = Timestamp::now();
@@ -1186,8 +1273,13 @@ impl SessionStore for HostedSessionStore {
     }
 
     fn revoke<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+        if self.user_id.is_none() && self.role != Role::Admin {
+            return Box::pin(std::future::ready(Err("not_found".into())));
+        }
         let store = self.store.clone();
-        let owner = (self.role != Role::Admin).then(|| self.user_id.clone());
+        let owner = (self.role != Role::Admin)
+            .then(|| self.user_id.clone())
+            .flatten();
         let session_id = session_id.to_owned();
         let revocations = Arc::clone(&self.revocations);
         Box::pin(async move {
@@ -1274,7 +1366,12 @@ impl CredentialStore for HostedCredentials {
         let user_id = self.user_id.clone();
         Box::pin(async move {
             let rows = store
-                .auth_read(move |db| AuthStore::list_tokens(db, user_id.as_deref(), true))
+                .auth_read(move |db| {
+                    let scope = user_id
+                        .as_deref()
+                        .map_or(TokenScope::Workspace, TokenScope::User);
+                    AuthStore::list_tokens(db, scope, true)
+                })
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(rows
@@ -1295,7 +1392,12 @@ impl CredentialStore for HostedCredentials {
         Box::pin(async move {
             let now = Timestamp::now();
             match store
-                .auth_write(move |db| AuthStore::revoke_token(db, &label, user_id.as_deref(), now))
+                .auth_write(move |db| {
+                    let scope = user_id
+                        .as_deref()
+                        .map_or(TokenScope::Workspace, TokenScope::User);
+                    AuthStore::revoke_token(db, &label, scope, now)
+                })
                 .await
             {
                 Ok((effect, revoked)) => {

@@ -303,6 +303,7 @@ struct HostedHarness {
     origin: String,
     store: Store,
     home: tempfile::TempDir,
+    auth: HostedAuth,
 }
 
 impl HostedHarness {
@@ -333,6 +334,7 @@ impl HostedHarness {
             origin,
             store,
             home,
+            auth,
         }
     }
 
@@ -1592,4 +1594,237 @@ async fn oauth_allowlist_cascade_csrf_403_ws_ticket_sessions_and_token_create_fi
         true
     );
     assert_stream_closes(alice_sse, "alice SSE").await;
+}
+
+#[tokio::test]
+async fn token_ws_revocation_scoping_subdirectory_guard_and_zero_registry_leaks() {
+    let harness = HostedHarness::start(None, None).await;
+    let now = jiff::Timestamp::now();
+    harness
+        .store
+        .auth_write(move |db| {
+            AuthStore::add_allowlist(
+                db,
+                "alice",
+                quadratique_server::auth::store::Role::Admin,
+                None,
+                now,
+            )?;
+            AuthStore::complete_oauth_login(
+                db,
+                quadratique_server::auth::store::OAuthLogin {
+                    session_id: "sess-a",
+                    raw_session_token: "raw-sess-a",
+                    new_user_id: "usr-a",
+                    login: "alice",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now,
+                    expires_at: quadratique_server::auth::plus_seconds(now, 3600),
+                },
+            )?;
+            AuthStore::create_token(
+                db,
+                "tok-alice",
+                Some("usr-a"),
+                "alice-cli",
+                "qdt_alice_tok",
+                now,
+                None,
+            )?;
+            AuthStore::create_token(db, "tok-ws", None, "ws-ci", "qdt_ws_tok", now, None)?;
+            Ok::<_, quadratique_server::auth::store::AuthError>(())
+        })
+        .await
+        .expect("seed");
+
+    let mint_ticket = |bearer: &str| {
+        let addr = harness.served.address;
+        let bearer = bearer.to_owned();
+        async move {
+            let resp = raw_http(
+                addr,
+                "POST",
+                "/auth/ws-ticket",
+                &[("Authorization", &format!("Bearer {bearer}"))],
+                "",
+            )
+            .await;
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            serde_json::from_str::<Value>(&resp.body).unwrap()["ticket"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+
+    let personal_ticket_live = mint_ticket("qdt_alice_tok").await;
+    let personal_ticket_unused = mint_ticket("qdt_alice_tok").await;
+    let mut personal_ws = open_ws(
+        harness.served.address,
+        &format!("/web/events?ticket={personal_ticket_live}"),
+        &[("Origin", &harness.origin)],
+    )
+    .await
+    .expect("personal token WS");
+    send_ws_text_frame(&mut personal_ws, r#"{"type":"connection_init"}"#).await;
+    assert!(
+        read_ws_text_frame(&mut personal_ws)
+            .await
+            .contains("connection_ack")
+    );
+
+    let alice_api = harness
+        .client("/api")
+        .header("Authorization", "Bearer qdt_alice_tok")
+        .unwrap();
+    assert_eq!(
+        call(&alice_api, "token.revoke", json!({ "label": "alice-cli" }))
+            .await
+            .unwrap()["revoked"],
+        true
+    );
+    assert_stream_closes(personal_ws, "personal token WS").await;
+    assert_eq!(
+        open_ws(
+            harness.served.address,
+            &format!("/web/events?ticket={personal_ticket_unused}"),
+            &[("Origin", &harness.origin)],
+        )
+        .await
+        .unwrap_err(),
+        401
+    );
+
+    let ws_api = harness
+        .client("/api")
+        .header("Authorization", "Bearer qdt_ws_tok")
+        .unwrap();
+    let ws_web = harness
+        .client("/web")
+        .header("Authorization", "Bearer qdt_ws_tok")
+        .unwrap();
+
+    harness
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_token(
+                db,
+                "tok-alice-2",
+                Some("usr-a"),
+                "alice-secret-label",
+                "qdt_alice_tok2",
+                now,
+                None,
+            )?;
+            Ok::<_, quadratique_server::auth::store::AuthError>(())
+        })
+        .await
+        .expect("second alice token");
+
+    let listed = call(&ws_api, "token.list", json!({})).await.unwrap();
+    let labels: Vec<&str> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, vec!["ws-ci"]);
+
+    let sessions = call(&ws_web, "session.list", json!({})).await.unwrap();
+    assert_eq!(sessions["items"], json!([]));
+    assert_eq!(
+        call(&ws_web, "session.revoke", json!({ "session": "sess-a" }))
+            .await
+            .unwrap_err()["_tag"],
+        "NotFound"
+    );
+
+    let sub_path = harness
+        .home
+        .path()
+        .join("nested")
+        .join("sub")
+        .join("bad.tok");
+    let alice_api2 = harness
+        .client("/api")
+        .header("Authorization", "Bearer qdt_alice_tok2")
+        .unwrap();
+    assert_eq!(
+        call(
+            &alice_api2,
+            "token.create",
+            json!({ "label": "sub", "file": sub_path.display().to_string() }),
+        )
+        .await
+        .unwrap_err()["_tag"],
+        "InDataFolder"
+    );
+
+    let ws_ticket_live = mint_ticket("qdt_ws_tok").await;
+    let ws_ticket_unused = mint_ticket("qdt_ws_tok").await;
+    let mut ws_ws = open_ws(
+        harness.served.address,
+        &format!("/web/events?ticket={ws_ticket_live}"),
+        &[("Origin", &harness.origin)],
+    )
+    .await
+    .expect("workspace token WS");
+    send_ws_text_frame(&mut ws_ws, r#"{"type":"connection_init"}"#).await;
+    assert!(
+        read_ws_text_frame(&mut ws_ws)
+            .await
+            .contains("connection_ack")
+    );
+    assert_eq!(
+        call(&ws_api, "token.revoke", json!({ "label": "ws-ci" }))
+            .await
+            .unwrap()["revoked"],
+        true
+    );
+    assert_stream_closes(ws_ws, "workspace token WS").await;
+    assert_eq!(
+        open_ws(
+            harness.served.address,
+            &format!("/web/events?ticket={ws_ticket_unused}"),
+            &[("Origin", &harness.origin)],
+        )
+        .await
+        .unwrap_err(),
+        401
+    );
+
+    assert_eq!(harness.auth.revocations().active_registrations(), 0);
+    call(&alice_api2, "project.list", json!({})).await.unwrap();
+    assert_eq!(harness.auth.revocations().active_registrations(), 0);
+
+    let sse = open_sse(harness.served.address, "qdt_alice_tok2").await;
+    assert!(harness.auth.revocations().active_registrations() > 0);
+    drop(sse);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while harness.auth.revocations().active_registrations() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("SSE registration cleaned on close");
+
+    let t3 = mint_ticket("qdt_alice_tok2").await;
+    let ws_idle = open_ws(
+        harness.served.address,
+        &format!("/web/events?ticket={t3}"),
+        &[("Origin", &harness.origin)],
+    )
+    .await
+    .expect("ws idle");
+    assert!(harness.auth.revocations().active_registrations() > 0);
+    drop(ws_idle);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while harness.auth.revocations().active_registrations() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("WS registration cleaned on close");
 }

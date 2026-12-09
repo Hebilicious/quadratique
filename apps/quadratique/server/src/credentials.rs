@@ -234,9 +234,17 @@ impl Credentials {
 }
 
 pub(crate) fn is_in_folder(folder: &Path, file: &Path) -> bool {
-    let real = |path: Option<&Path>| path.and_then(|path| path.canonicalize().ok());
-    let data_folder = real(Some(folder));
-    data_folder.is_some() && real(file.parent()) == data_folder
+    let Ok(data_folder) = folder.canonicalize() else {
+        return false;
+    };
+    let mut current = file.parent();
+    while let Some(dir) = current {
+        if let Ok(real_dir) = dir.canonicalize() {
+            return real_dir.starts_with(&data_folder);
+        }
+        current = dir.parent();
+    }
+    false
 }
 
 pub(crate) fn validate_token_file(
