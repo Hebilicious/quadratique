@@ -71,7 +71,7 @@ async fn from_the_server(_home: &Home) -> Result<Option<Vec<PathBuf>>, String> {
 
 async fn list_projects(endpoint: &background::Endpoint) -> Result<Vec<PathBuf>, String> {
     let caller = caller::detect(Binding::Cli).map_err(|error| error.to_string())?;
-    let client = caller::client(&caller, endpoint)?;
+    let client = caller::client(&caller, &caller::Target::Local(endpoint.clone()))?;
     let projects = match client.invoke("project.list", &json!({})).await {
         Outcome::Value(value) => value,
         Outcome::Failure(failure) => return Err(failure.to_string()),

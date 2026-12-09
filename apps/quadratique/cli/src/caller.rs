@@ -5,14 +5,16 @@ use std::process::{Command, Stdio};
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{CallFailure, Kind, Outcome};
 use quadratique_server::app::{
-    ACTOR_HEADER, BRANCH_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER,
-    encode_header,
+    ACTOR_HEADER, BRANCH_HEADER, HEAD_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER,
+    WORKTREE_HEADER, encode_header,
 };
 use quadratique_server::domain::{Actor, ActorError, Binding, Caller, WorkingCopy};
-use quadratique_server::git::environment;
+use quadratique_server::git::remote::normalize_remote;
+use quadratique_server::git::{default_branch, environment};
 use serde_json::Value;
 
 use crate::background::Endpoint;
+use crate::config::{self, RemoteWorkspace};
 
 pub fn detect(binding: Binding) -> Result<Caller, ActorError> {
     match std::env::current_dir() {
@@ -57,33 +59,72 @@ pub fn claim_from(binding: Binding, named: &str) -> Result<(Caller, String), Act
     Ok((caller, worktree))
 }
 
-/// The client of every command, `quadratique mcp`, `init` and `upgrade --skills`: it carries the caller in its
-/// headers and reaches the server only through the home's socket.
-pub struct Client {
-    http: HttpClient,
-    socket: PathBuf,
+#[derive(Clone, Debug)]
+pub enum Target {
+    Local(Endpoint),
+    Remote(RemoteWorkspace),
 }
 
-/// The server was found on its socket, and then did not answer the call: it stopped in between.
+#[derive(Clone, Debug)]
+enum TargetLocation {
+    Local(PathBuf),
+    Remote(String),
+}
+
+pub fn with_machine_id(mut caller: Caller) -> Caller {
+    if caller.working_copy.machine.is_none() {
+        caller.working_copy.machine = config::ensure_machine_id();
+    }
+    caller
+}
+
+pub struct Client {
+    http: HttpClient,
+    target: TargetLocation,
+}
+
 #[derive(Debug)]
 pub struct Lost {
-    socket: PathBuf,
+    target: TargetLocation,
 }
 
 impl Lost {
-    fn said(&self, again: &str) -> String {
-        format!(
-            "The Quadratique server stopped after it was found on {}, before it answered. {again}",
-            self.socket.display()
-        )
+    fn said(&self, local_again: &str, remote_again: &str) -> String {
+        match &self.target {
+            TargetLocation::Local(socket) => format!(
+                "The Quadratique server stopped after it was found on {}, before it answered. {local_again}",
+                socket.display()
+            ),
+            TargetLocation::Remote(url) => {
+                format!("The Quadratique workspace at {url} did not answer. {remote_again}")
+            }
+        }
     }
 
     pub fn for_a_command(&self) -> String {
-        self.said("Run `quadratique server start`, then run the command again.")
+        let remote = match &self.target {
+            TargetLocation::Remote(url) => {
+                format!("Check your network connection or run `quadratique login --url {url}`.")
+            }
+            TargetLocation::Local(_) => String::new(),
+        };
+        self.said(
+            "Run `quadratique server start`, then run the command again.",
+            &remote,
+        )
     }
 
     pub fn for_a_tool(&self) -> String {
-        self.said("Call the Quadratique MCP tool `server.start`, then call this tool again.")
+        let remote = match &self.target {
+            TargetLocation::Remote(url) => format!(
+                "Ask the human to check their network or run `quadratique login --url {url}`."
+            ),
+            TargetLocation::Local(_) => String::new(),
+        };
+        self.said(
+            "Call the Quadratique MCP tool `server.start`, then call this tool again.",
+            &remote,
+        )
     }
 }
 
@@ -93,12 +134,11 @@ impl Client {
         self.http.clone()
     }
 
-    /// A call, or [`Lost`] when it failed to reach the server that was found on the socket.
     pub async fn invoke_or_lost(&self, id: &str, input: &Value) -> Result<Outcome, Lost> {
         let outcome = self.http.invoke(id, input).await;
         match &outcome {
             Outcome::CallFailure(failure) if self.unreachable(failure) => Err(Lost {
-                socket: self.socket.clone(),
+                target: self.target.clone(),
             }),
             _ => Ok(outcome),
         }
@@ -119,7 +159,7 @@ impl Client {
     }
 }
 
-pub fn client(caller: &Caller, endpoint: &Endpoint) -> Result<Client, String> {
+pub fn client(caller: &Caller, target: &Target) -> Result<Client, String> {
     let actor = serde_json::to_string(&caller.actor).map_err(|error| error.to_string())?;
     let copy = &caller.working_copy;
     let headers = [
@@ -128,9 +168,20 @@ pub fn client(caller: &Caller, endpoint: &Endpoint) -> Result<Client, String> {
         (REMOTE_HEADER, copy.remote.clone()),
         (WORKTREE_HEADER, copy.worktree.clone()),
         (BRANCH_HEADER, copy.branch.clone()),
+        (HEAD_HEADER, copy.head.clone()),
         (MACHINE_HEADER, copy.machine.clone()),
     ];
-    let client = HttpClient::new(&endpoint.base)?.unix_socket(&endpoint.socket);
+    let (client, location) = match target {
+        Target::Local(endpoint) => (
+            HttpClient::new(&endpoint.base)?.unix_socket(&endpoint.socket),
+            TargetLocation::Local(endpoint.socket.clone()),
+        ),
+        Target::Remote(workspace) => (
+            HttpClient::new(&format!("{}/api", workspace.url))?
+                .header("Authorization", &format!("Bearer {}", workspace.token))?,
+            TargetLocation::Remote(workspace.url.clone()),
+        ),
+    };
     let http = headers
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?)))
@@ -139,23 +190,56 @@ pub fn client(caller: &Caller, endpoint: &Endpoint) -> Result<Client, String> {
         })?;
     Ok(Client {
         http,
-        socket: endpoint.socket.clone(),
+        target: location,
     })
 }
 
 fn working_copy(directory: &Path) -> WorkingCopy {
+    let repository = git_in(
+        directory,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
+    let worktree = git_in(
+        directory,
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+    );
+    let branch = branch_in(directory);
+    let head = branch
+        .as_deref()
+        .and_then(|branch| branch_tip_in(directory, branch));
+    let remote = remote_in(directory, repository.as_deref());
     WorkingCopy {
-        repository: git_in(
-            directory,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        ),
-        worktree: git_in(
-            directory,
-            &["rev-parse", "--path-format=absolute", "--show-toplevel"],
-        ),
-        branch: branch_in(directory),
-        ..WorkingCopy::default()
+        repository,
+        remote,
+        worktree,
+        branch,
+        head,
+        machine: config::read_machine_id(),
+        contains: None,
     }
+}
+
+fn remote_in(directory: &Path, repository: Option<&str>) -> Option<String> {
+    let default = repository
+        .and_then(|repo| default_branch::named_by(Path::new(repo)))
+        .map(|(branch, _)| branch);
+    let tracked = default.as_deref().and_then(|branch| {
+        git_in(
+            directory,
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        )
+    });
+    let remote_name = tracked.as_deref().unwrap_or("origin");
+    let url = git_in(
+        directory,
+        &["remote", "get-url", "--end-of-options", remote_name],
+    )?;
+    normalize_remote(&url)
+}
+
+pub fn branch_tip_in(directory: &Path, branch: &str) -> Option<String> {
+    let reference = format!("refs/heads/{branch}^{{commit}}");
+    git_in(directory, &["rev-parse", "--verify", "--quiet", &reference])
 }
 
 /// The branch checked out in `directory` now; `None` on a detached `HEAD` or outside git.
@@ -200,7 +284,7 @@ mod tests {
             actor: Actor::human(Some("tester")),
             working_copy: WorkingCopy::default(),
         };
-        let client = client(&caller, &endpoint).expect("a client");
+        let client = client(&caller, &Target::Local(endpoint)).expect("a client");
 
         let lost = client
             .invoke_or_lost("issue.ready", &serde_json::json!({}))

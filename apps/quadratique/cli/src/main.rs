@@ -2,8 +2,10 @@ mod agents_line;
 mod background;
 mod caller;
 mod commands;
+mod config;
 mod forward;
 mod init;
+mod login;
 mod mcp;
 mod process;
 mod route;
@@ -49,6 +51,7 @@ pub(crate) enum RemoteError {
     Caller(String),
     /// The home was refused.
     Home(background::LifeError),
+    Config(String),
     /// No server runs, or it could not be reached.
     Server(background::LifeError),
     /// The client of the server could not be made.
@@ -65,6 +68,7 @@ impl RemoteError {
                 commands::home_refusal_kind(error),
                 error.for_a_command(mcp_tool),
             ),
+            RemoteError::Config(message) => CallFailure::new(Kind::InvalidInput, message.clone()),
             RemoteError::Server(error) => {
                 CallFailure::new(Kind::Unavailable, error.for_a_command(mcp_tool))
             }
@@ -73,10 +77,30 @@ impl RemoteError {
     }
 }
 
-pub(crate) async fn remote() -> Result<caller::Client, RemoteError> {
+pub(crate) async fn remote_with_target() -> Result<
+    (
+        caller::Client,
+        caller::Target,
+        quadratique_server::domain::Caller,
+    ),
+    RemoteError,
+> {
     let caller =
         caller::detect(Binding::Cli).map_err(|error| RemoteError::Caller(error.to_string()))?;
-    let home = commands::home().map_err(RemoteError::Home)?;
-    let endpoint = background::find(&home).await.map_err(RemoteError::Server)?;
-    caller::client(&caller, &endpoint).map_err(RemoteError::Client)
+    let target = if let Some(workspace) =
+        config::resolve_workspace(caller.working_copy.remote.as_deref())
+            .map_err(|error| RemoteError::Config(error.to_string()))?
+    {
+        caller::Target::Remote(workspace)
+    } else {
+        let home = commands::home().map_err(RemoteError::Home)?;
+        caller::Target::Local(background::find(&home).await.map_err(RemoteError::Server)?)
+    };
+    let caller = caller::with_machine_id(caller);
+    let client = caller::client(&caller, &target).map_err(RemoteError::Client)?;
+    Ok((client, target, caller))
+}
+
+pub(crate) async fn remote() -> Result<caller::Client, RemoteError> {
+    remote_with_target().await.map(|(client, _, _)| client)
 }

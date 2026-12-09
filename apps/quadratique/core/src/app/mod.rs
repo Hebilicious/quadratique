@@ -39,8 +39,8 @@ use model::IssueSummary;
 
 pub use board::board_loads_on_this_thread;
 pub use caller::{
-    ACTOR_HEADER, BRANCH_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER,
-    caller_of, decode_header, encode_header,
+    ACTOR_HEADER, BRANCH_HEADER, HEAD_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER,
+    WORKTREE_HEADER, caller_of, decode_header, encode_header,
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
 pub use ports::{

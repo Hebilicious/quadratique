@@ -389,6 +389,16 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFai
             .map(Ok)
             .map_err(|error| error.for_a_command(&crate::route::McpTool::Absent));
     }
+    let caller = caller::detect(Binding::Cli)
+        .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?;
+    if let Some(workspace) =
+        match crate::config::resolve_workspace(caller.working_copy.remote.as_deref()) {
+            Ok(found) => found,
+            Err(error) => return Ok(Err(error.to_string())),
+        }
+    {
+        return Ok(caller::client(&caller, &caller::Target::Remote(workspace)));
+    }
     let home = match commands::existing_home() {
         Ok(Some(home)) => home,
         Ok(None) => {
@@ -402,9 +412,7 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFai
         Ok(endpoint) => endpoint,
         Err(why) => return Ok(Err(why)),
     };
-    let caller = caller::detect(Binding::Cli)
-        .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?;
-    Ok(caller::client(&caller, &endpoint))
+    Ok(caller::client(&caller, &caller::Target::Local(endpoint)))
 }
 
 /// The server of this home that answers on its socket with this build's interface, or why a dry run asks none.
@@ -514,11 +522,17 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, Refusal<InitFailure>
         }
     };
     let projects = invoke_value(&client, "project.list", &json!({})).await?;
+    let remote = caller.working_copy.remote.clone();
     let bound = projects["items"]
         .as_array()
         .into_iter()
         .flatten()
-        .find(|project| project["repository"] == json!(repository))
+        .find(|project| {
+            project["repository"] == json!(repository)
+                || remote
+                    .as_deref()
+                    .is_some_and(|r| project["remote"] == json!(r))
+        })
         .cloned();
     let project = match bound {
         Some(project) => ProjectStep::Bound(project),

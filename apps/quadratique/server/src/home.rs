@@ -237,6 +237,12 @@ pub fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if written.is_err() && made {
         let _ = std::fs::remove_file(&partial);
     }
+    if written.is_ok()
+        && let Some(folder) = path.parent()
+        && let Ok(dir) = std::fs::File::open(folder)
+    {
+        let _ = dir.sync_all();
+    }
     written
 }
 

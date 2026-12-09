@@ -4,10 +4,11 @@ use std::time::Duration;
 use acid_cat_core::{App, CallFailure, Kind, RunResult, fail_call};
 use quadratique_server::catalog::{
     FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings as StartFailure,
-    FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, FailureNoUi, ServerStartInput,
-    WorkspaceInitTextInputFile, mcp_serve, program_upgrade, server_pair, server_sign_out,
-    server_start, server_status, server_stop, workspace_export, workspace_import, workspace_init,
-    workspace_init_text, workspace_verify,
+    FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound as RebindFailure,
+    FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, FailureNoUi, ProjectRebindInput,
+    ServerStartInput, WorkspaceInitTextInputFile, auth_login, mcp_serve, program_upgrade,
+    project_rebind, server_pair, server_sign_out, server_start, server_status, server_stop,
+    workspace_export, workspace_import, workspace_init, workspace_init_text, workspace_verify,
 };
 use quadratique_server::domain::Binding;
 use quadratique_server::server::{self, Paths, ProxyOrigin, ServerError, Ui};
@@ -16,7 +17,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home, Stopped};
-use crate::{caller, mcp};
+use crate::{caller, config, login, mcp};
 
 /// The command line's own capabilities, which it runs in its process: the catalog declares each one.
 pub fn capabilities(app: App<()>) -> App<()> {
@@ -58,6 +59,12 @@ pub fn capabilities(app: App<()>) -> App<()> {
     .capability(
         program_upgrade()
             .run(|input, _| async move { answered(crate::upgrade::upgrade(input).await) }),
+    )
+    .capability(auth_login().run(|input, _| async move { answered(login::login(input).await) }))
+    .capability(
+        project_rebind().run(|input, _| async move {
+            answered_or_failed::<_, RebindFailure>(rebind(input).await)
+        }),
     )
     .capability(mcp_serve().run(|(), _| async { mcp_command().await.or_else(fail_call) }))
 }
@@ -464,7 +471,7 @@ async fn link(home: &Home) -> Result<Map<String, Value>, CallFailure> {
 }
 
 /// Whether a browser can open here: a graphical session on Linux, and always on macOS.
-fn has_desktop() -> bool {
+pub(crate) fn has_desktop() -> bool {
     if cfg!(target_os = "macos") {
         return true;
     }
@@ -672,13 +679,13 @@ const OPENER: &str = if cfg!(target_os = "macos") {
 };
 const OPENER_LIMIT: Duration = Duration::from_secs(5);
 
-enum Launch {
+pub(crate) enum Launch {
     Opened,
     Failed(ExitStatus),
     Requested,
 }
 
-async fn open_in_browser(url: &str) -> std::io::Result<Launch> {
+pub(crate) async fn open_in_browser(url: &str) -> std::io::Result<Launch> {
     let mut opener = tokio::process::Command::new(OPENER)
         .arg(url)
         .stdin(Stdio::null())
@@ -698,16 +705,64 @@ async fn open_in_browser(url: &str) -> std::io::Result<Launch> {
     }
 }
 
+async fn rebind(input: ProjectRebindInput) -> Result<Value, Refusal<RebindFailure>> {
+    let (client, target, caller) = crate::remote_with_target()
+        .await
+        .map_err(|error| Refusal::Call(error.for_a_command(&crate::route::McpTool::Absent)))?;
+    let remote = input.remote.or_else(|| caller.working_copy.remote.clone());
+    let bind_repository = match (&target, &caller.working_copy.repository) {
+        (caller::Target::Local(_), Some(_)) => true,
+        (caller::Target::Local(_), None) | (caller::Target::Remote(_), _) => remote.is_none(),
+    };
+    let mut payload = Map::new();
+    payload.insert("project".into(), json!(input.project));
+    payload.insert("bindRepository".into(), json!(bind_repository));
+    payload.insert("preserveBoundSince".into(), json!(true));
+    if let Some(remote) = remote {
+        payload.insert("remote".into(), json!(remote));
+    }
+    if let Some(reason) = input.reason {
+        payload.insert("reason".into(), json!(reason));
+    }
+    match client
+        .invoke("project.update", &Value::Object(payload))
+        .await
+    {
+        acid_cat_core::Outcome::Value(value) => {
+            if let caller::Target::Remote(ws) = target
+                && let Ok(remotes) = login::fetch_canonical_remotes(&caller, &ws).await
+            {
+                let _ = config::update_workspace_remotes(&ws.url, remotes);
+            }
+            Ok(value)
+        }
+        acid_cat_core::Outcome::Failure(failure) => {
+            let typed = serde_json::from_value::<RebindFailure>(failure)
+                .map_err(|error| refused(Kind::Internal, error.to_string()))?;
+            Err(Refusal::Failure(typed))
+        }
+        acid_cat_core::Outcome::CallFailure(failure) => Err(Refusal::Call(failure)),
+    }
+}
+
 /// `quadratique mcp` starts with no server: its tools say how to start one. What the agent cannot fix by calling again
 /// stops the MCP server at its start, with the reason, which the harness shows.
 async fn mcp_command() -> Result<(), CallFailure> {
     let caller = caller::detect(Binding::Mcp)
         .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?;
+    if config::resolve_workspace(caller.working_copy.remote.as_deref())
+        .map_err(|error| refused(Kind::InvalidInput, error.to_string()))?
+        .is_some()
+    {
+        return mcp::serve(mcp::Upstream::new(None, caller))
+            .await
+            .map_err(|problems| refused(Kind::Internal, problems.join("; ")));
+    }
     let home = home().map_err(|error| refused(home_refusal_kind(&error), error.to_string()))?;
     if let Err(error @ background::LifeError::Unreachable { .. }) = background::find(&home).await {
         return Err(refused(Kind::Unavailable, error.to_string()));
     }
-    mcp::serve(mcp::Upstream::new(home, caller))
+    mcp::serve(mcp::Upstream::new(Some(home), caller))
         .await
         .map_err(|problems| refused(Kind::Internal, problems.join("; ")))
 }

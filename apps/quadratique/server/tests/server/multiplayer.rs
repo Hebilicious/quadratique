@@ -318,6 +318,7 @@ impl HostedHarness {
             cf_access,
             oauth,
             data_folder: Some(home.path().to_path_buf()),
+            device_poll_interval_secs: None,
         };
         let auth = HostedAuth::new(store.clone(), app, git, config);
         let served = serve::serve(
@@ -1827,4 +1828,194 @@ async fn token_ws_revocation_scoping_subdirectory_guard_and_zero_registry_leaks(
     })
     .await
     .expect("WS registration cleaned on close");
+}
+
+#[tokio::test]
+async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
+    let oauth = Some(OAuthConfig {
+        provider: OAuthProviderConfig::github("id", "sec"),
+        admin_login: Some("alice".into()),
+        http: Arc::new(NativeHttpClient::default()),
+        session_ttl_secs: 3600,
+    });
+    let harness = HostedHarness::start(None, oauth).await;
+    let now = jiff::Timestamp::now();
+    let exp = quadratique_server::auth::plus_seconds(now, 3600);
+    harness
+        .store
+        .auth_write(move |db| {
+            AuthStore::complete_oauth_login(
+                db,
+                quadratique_server::auth::store::OAuthLogin {
+                    session_id: "sess-dev",
+                    raw_session_token: "raw-sess-dev",
+                    new_user_id: "usr-dev",
+                    login: "alice",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now,
+                    expires_at: exp,
+                },
+            )?;
+            Ok::<_, quadratique_server::auth::store::AuthError>(())
+        })
+        .await
+        .expect("seed alice");
+
+    let redir = raw_http(
+        harness.served.address,
+        "GET",
+        "/auth/device?user_code=ab23cd45",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(redir.status, 302);
+    let loc = redir.header("location").expect("location");
+    assert!(
+        loc.contains("/auth/login?redirect=%2Fauth%2Fdevice%3Fuser_code%3DAB23-CD45"),
+        "{loc}"
+    );
+
+    let page = raw_http(
+        harness.served.address,
+        "GET",
+        "/auth/device?user_code=ab23cd45",
+        &[("Cookie", "quadratique_session=raw-sess-dev")],
+        "",
+    )
+    .await;
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("AB23-CD45"));
+    assert!(
+        page.header("content-security-policy")
+            .is_some_and(|csp| csp.contains("form-action 'self'"))
+    );
+
+    let started = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device",
+        &[("Content-Type", "application/json")],
+        r#"{"label":"desk-1"}"#,
+    )
+    .await;
+    assert_eq!(started.status, 200, "{}", started.body);
+    let start_json: Value = serde_json::from_str(&started.body).unwrap();
+    let device_code = start_json["deviceCode"].as_str().unwrap().to_owned();
+    let user_code = start_json["userCode"].as_str().unwrap().to_owned();
+
+    let pending = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/token",
+        &[("Content-Type", "application/json")],
+        &json!({ "deviceCode": device_code }).to_string(),
+    )
+    .await;
+    assert_eq!(pending.status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&pending.body).unwrap()["error"],
+        "authorization_pending"
+    );
+
+    let slow = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/token",
+        &[("Content-Type", "application/json")],
+        &json!({ "deviceCode": device_code }).to_string(),
+    )
+    .await;
+    assert_eq!(slow.status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&slow.body).unwrap()["error"],
+        "slow_down"
+    );
+
+    let approved = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/approve",
+        &[
+            ("Cookie", "quadratique_session=raw-sess-dev"),
+            ("Origin", &harness.origin),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &format!("user_code={user_code}&decision=approve"),
+    )
+    .await;
+    assert_eq!(approved.status, 200, "{}", approved.body);
+    assert!(approved.body.contains("Device approved"));
+
+    let exchanged = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/token",
+        &[("Content-Type", "application/json")],
+        &json!({ "deviceCode": device_code }).to_string(),
+    )
+    .await;
+    assert_eq!(exchanged.status, 200, "{}", exchanged.body);
+    let token_json: Value = serde_json::from_str(&exchanged.body).unwrap();
+    let bearer = token_json["token"].as_str().unwrap().to_owned();
+    assert_eq!(token_json["tokenLabel"], "desk-1");
+
+    let api = harness
+        .client("/api")
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .unwrap();
+    call(&api, "project.list", json!({})).await.unwrap();
+
+    let started2 = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device",
+        &[("Content-Type", "application/json")],
+        "{}",
+    )
+    .await;
+    let s2: Value = serde_json::from_str(&started2.body).unwrap();
+    let dc2 = s2["deviceCode"].as_str().unwrap().to_owned();
+    let uc2 = s2["userCode"].as_str().unwrap().to_owned();
+    let ap2 = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/approve",
+        &[
+            ("Cookie", "quadratique_session=raw-sess-dev"),
+            ("Origin", &harness.origin),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &json!({ "userCode": uc2, "approve": true }).to_string(),
+    )
+    .await;
+    assert_eq!(ap2.status, 200);
+    let removed = raw_http(
+        harness.served.address,
+        "DELETE",
+        "/auth/allowlist/alice",
+        &[
+            ("Cookie", "quadratique_session=raw-sess-dev"),
+            ("Origin", &harness.origin),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(removed.status, 200);
+    let expired = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/token",
+        &[("Content-Type", "application/json")],
+        &json!({ "deviceCode": dc2 }).to_string(),
+    )
+    .await;
+    assert_eq!(expired.status, 400);
+    assert_eq!(
+        serde_json::from_str::<Value>(&expired.body).unwrap()["error"],
+        "expired_token"
+    );
 }

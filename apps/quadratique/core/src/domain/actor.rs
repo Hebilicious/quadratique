@@ -373,6 +373,13 @@ fn is_truthy(value: &str) -> bool {
     !FALSE_VALUES.contains(&value.as_str())
 }
 
+pub fn is_valid_token_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= ROLE_MAX
+        && !FIXED_ACTOR_NAMES.contains(&label)
+        && is_slug(label)
+}
+
 fn is_slug(value: &str) -> bool {
     let mut parts = value.split('-');
     let starts_with_letter = value.chars().next().is_some_and(|c| c.is_ascii_lowercase());

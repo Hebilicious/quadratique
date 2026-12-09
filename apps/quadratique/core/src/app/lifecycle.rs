@@ -207,6 +207,9 @@ async fn move_issue<R: Send + 'static>(
                                 issue: id.clone(),
                                 claim_key: claim.holder_key().as_str().to_owned(),
                                 since: tx.now().to_owned(),
+                                branch: claim.branch.clone(),
+                                project_repository: project.repository.clone(),
+                                project_remote: project.remote.clone(),
                             });
                         }
                     }
@@ -217,7 +220,7 @@ async fn move_issue<R: Send + 'static>(
         )
         .await?;
     if let Some(started) = started {
-        record_start(context, started).await;
+        record_start(context, &context.caller.working_copy, started).await;
     }
     Ok(IssueAnswer {
         issue: answered,
@@ -250,21 +253,44 @@ struct Started {
     issue: String,
     claim_key: String,
     since: String,
+    branch: String,
+    project_repository: Option<String>,
+    project_remote: Option<String>,
 }
 
-async fn record_start(context: &Context, started: Started) {
-    let working_copy = &context.caller.working_copy;
-    let (Some(repository), Some(branch)) = (&working_copy.repository, &working_copy.branch) else {
-        return;
+async fn record_start(context: &Context, working_copy: &WorkingCopy, started: Started) {
+    let local = match (&working_copy.repository, &started.project_repository) {
+        (Some(repo), Some(project_repo)) if repo == project_repo => context
+            .git()
+            .branch_tip(repo, &started.branch)
+            .await
+            .ok()
+            .flatten()
+            .map(|tip| (repo.clone(), tip)),
+        _ => None,
     };
-    let Ok(Some(tip)) = context.git().branch_tip(repository, branch).await else {
-        return;
+    let (repository, tip) = match local {
+        Some(pair) => pair,
+        None => {
+            let Some(tip) = working_copy.head.clone() else {
+                return;
+            };
+            let Some(repository) = started
+                .project_remote
+                .or(started.project_repository)
+                .or_else(|| working_copy.remote.clone())
+                .or_else(|| working_copy.repository.clone())
+            else {
+                return;
+            };
+            (repository, tip)
+        }
     };
     let start = ClaimStart {
         issue: started.issue,
         claim_key: started.claim_key,
         since: started.since,
-        repository: repository.clone(),
+        repository,
         tip,
     };
     let _ = context

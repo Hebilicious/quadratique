@@ -25,6 +25,8 @@ mod list;
 mod mcp;
 #[path = "cli/pair.rs"]
 mod pair;
+#[path = "cli/remote_targeting.rs"]
+mod remote_targeting;
 #[path = "cli/server_life.rs"]
 mod server_life;
 #[path = "cli/socket_only.rs"]

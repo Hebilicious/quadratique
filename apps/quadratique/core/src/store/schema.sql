@@ -265,10 +265,24 @@ CREATE TABLE IF NOT EXISTS oauth_states (
   expires_at    TEXT NOT NULL
 ) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS device_codes (
+  device_code_hash TEXT PRIMARY KEY,
+  user_code        TEXT NOT NULL UNIQUE,
+  status           TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied')),
+  user_id          TEXT,
+  token_label      TEXT,
+  interval_secs    INTEGER NOT NULL,
+  last_polled_at   TEXT,
+  created_at       TEXT NOT NULL,
+  expires_at       TEXT NOT NULL
+) WITHOUT ROWID;
+
 CREATE INDEX IF NOT EXISTS oauth_sessions_expires ON oauth_sessions (expires_at);
 CREATE INDEX IF NOT EXISTS ws_tickets_expires ON ws_tickets (expires_at);
 CREATE INDEX IF NOT EXISTS ws_tickets_by_token ON ws_tickets (token_id);
 CREATE INDEX IF NOT EXISTS oauth_states_expires ON oauth_states (expires_at);
+CREATE INDEX IF NOT EXISTS device_codes_expires ON device_codes (expires_at);
+CREATE INDEX IF NOT EXISTS device_codes_by_user ON device_codes (user_id);
 
 CREATE UNIQUE INDEX IF NOT EXISTS auth_tokens_active_label
   ON auth_tokens (coalesce(user_id, ''), label)

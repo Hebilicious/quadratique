@@ -15,12 +15,13 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home};
-use crate::{caller, commands};
+use crate::caller::Target;
+use crate::{caller, commands, config};
 
 const TARGET: &str = "mcp";
 
 pub struct Upstream {
-    home: Home,
+    home: Option<Home>,
     session: Session,
     reported: Mutex<HashSet<String>>,
 }
@@ -53,15 +54,17 @@ impl Session {
             .clone()
     }
 
-    /// The caller of a call. For the calls where the branch decides whether an issue can be
-    /// started, its branch is the one its worktree has now: the worktree may have switched
-    /// branch since the session started.
     fn caller_for(&self, id: &str) -> Caller {
         let mut caller = self.caller();
         if matches!(id, "issue.ready" | "issue.claim")
             && let Some(worktree) = &caller.working_copy.worktree
         {
-            caller.working_copy.branch = caller::branch_in(std::path::Path::new(worktree));
+            let dir = std::path::Path::new(worktree);
+            let branch = caller::branch_in(dir);
+            caller.working_copy.head = branch
+                .as_deref()
+                .and_then(|branch| caller::branch_tip_in(dir, branch));
+            caller.working_copy.branch = branch;
         }
         caller
     }
@@ -99,7 +102,7 @@ impl Session {
 }
 
 impl Upstream {
-    pub fn new(home: Home, caller: Caller) -> Upstream {
+    pub fn new(home: Option<Home>, caller: Caller) -> Upstream {
         Upstream {
             home,
             session: Session::new(caller),
@@ -145,15 +148,29 @@ impl Upstream {
         }
     }
 
-    /// The client of the server that runs. With none, the agent is told to call `server.start`.
     async fn client(&self, caller: &Caller) -> Result<caller::Client, Unreached> {
-        let endpoint = background::find(&self.home)
-            .await
-            .map_err(|error| match error {
-                background::LifeError::NoServer => Unreached::NoServer,
-                error => Unreached::Defect(Defect::new(error.to_string())),
-            })?;
-        caller::client(caller, &endpoint).map_err(|error| Unreached::Defect(Defect::new(error)))
+        let target = match config::resolve_workspace(caller.working_copy.remote.as_deref()) {
+            Ok(Some(workspace)) => Target::Remote(workspace),
+            Ok(None) => {
+                let owned;
+                let home = match &self.home {
+                    Some(home) => home,
+                    None => {
+                        owned = commands::home()
+                            .map_err(|error| Unreached::Defect(Defect::new(error.to_string())))?;
+                        &owned
+                    }
+                };
+                let endpoint = background::find(home).await.map_err(|error| match error {
+                    background::LifeError::NoServer => Unreached::NoServer,
+                    error => Unreached::Defect(Defect::new(error.to_string())),
+                })?;
+                Target::Local(endpoint)
+            }
+            Err(error) => return Err(Unreached::Defect(Defect::new(error.to_string()))),
+        };
+        let caller = caller::with_machine_id(caller.clone());
+        caller::client(&caller, &target).map_err(|error| Unreached::Defect(Defect::new(error)))
     }
 
     fn unreached(&self, unreached: Unreached) -> CallFailure {
@@ -341,11 +358,17 @@ mod tests {
         let session = Session::new(caller_in(&worktree.display().to_string()));
 
         git(worktree, &["switch", "--quiet", "--create", "docs"]);
-        let branch = |id: &str| session.caller_for(id).working_copy.branch;
-        assert_eq!(branch("issue.ready").as_deref(), Some("docs"));
-        assert_eq!(branch("issue.claim").as_deref(), Some("docs"));
+        let caller = session.caller_for("issue.ready");
+        assert_eq!(caller.working_copy.branch.as_deref(), Some("docs"));
+        assert!(caller.working_copy.head.is_some());
+        let claim_caller = session.caller_for("issue.claim");
+        assert_eq!(claim_caller.working_copy.branch.as_deref(), Some("docs"));
+        assert_eq!(claim_caller.working_copy.head, caller.working_copy.head);
         git(worktree, &["switch", "--quiet", "--detach"]);
-        assert_eq!(branch("issue.ready"), None);
+        let detached = session.caller_for("issue.ready");
+        assert_eq!(detached.working_copy.branch, None);
+        assert_eq!(detached.working_copy.head, None);
+        let branch = |id: &str| session.caller_for(id).working_copy.branch;
         assert_eq!(
             branch("issue.list").as_deref(),
             Some(worktree.display().to_string().as_str()),
