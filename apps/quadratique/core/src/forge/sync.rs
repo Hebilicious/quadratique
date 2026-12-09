@@ -272,13 +272,7 @@ impl ForgeService {
         };
         match known_watch(&project) {
             None => {
-                let watch = GitWatch {
-                    repository: project.repository.clone(),
-                    default_branch: project.default_branch.clone(),
-                    tip: head_sha,
-                    upstream: None,
-                    work: Vec::new(),
-                };
+                let watch = fresh_watch(&project, head_sha, Vec::new());
                 landings::save(&self.store, &project, watch)
                     .await
                     .map_err(|e| format!("{e:?}"))?;
@@ -436,13 +430,7 @@ impl ForgeService {
                 .await
                 .map_err(|e| format!("{e:?}"))?;
         }
-        let next_watch = GitWatch {
-            repository: project.repository.clone(),
-            default_branch: project.default_branch.clone(),
-            tip: after.to_owned(),
-            upstream: None,
-            work: remaining_work,
-        };
+        let next_watch = fresh_watch(project, after.to_owned(), remaining_work);
         landings::save(&self.store, project, next_watch)
             .await
             .map_err(|e| format!("{e:?}"))?;
@@ -537,13 +525,7 @@ impl ForgeService {
         else {
             return Ok(None);
         };
-        Ok(Some(GitWatch {
-            repository: project.repository.clone(),
-            default_branch: project.default_branch.clone(),
-            tip: head_sha,
-            upstream: None,
-            work: Vec::new(),
-        }))
+        Ok(Some(fresh_watch(project, head_sha, Vec::new())))
     }
 
     async fn update_branch_work(
@@ -653,22 +635,19 @@ impl ForgeService {
     }
 
     fn cached_base_tip(&self, project_key: &str, branch: &str) -> Option<String> {
-        self.base_tips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(project_key.to_owned(), branch.to_owned()))
-            .cloned()
+        super::cache_get(
+            &self.base_tips,
+            &(project_key.to_owned(), branch.to_owned()),
+        )
     }
 
     fn cache_base_tip(&self, project_key: &str, branch: &str, tip: &str) {
-        let mut guard = self
-            .base_tips
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.len() >= MAX_ANCESTRY_CACHE {
-            guard.clear();
-        }
-        guard.insert((project_key.to_owned(), branch.to_owned()), tip.to_owned());
+        super::cache_insert(
+            &self.base_tips,
+            MAX_ANCESTRY_CACHE,
+            (project_key.to_owned(), branch.to_owned()),
+            tip.to_owned(),
+        );
     }
 
     fn remove_base_tip(&self, project_key: &str, branch: &str) {
@@ -679,26 +658,20 @@ impl ForgeService {
     }
 
     fn cached_ancestry(&self, project_key: &str, base_tip: &str, head_sha: &str) -> Option<bool> {
-        self.ancestry_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(
+        super::cache_get(
+            &self.ancestry_cache,
+            &(
                 project_key.to_owned(),
                 base_tip.to_owned(),
                 head_sha.to_owned(),
-            ))
-            .copied()
+            ),
+        )
     }
 
     fn cache_ancestry(&self, project_key: &str, base_tip: &str, head_sha: &str, value: bool) {
-        let mut guard = self
-            .ancestry_cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.len() >= MAX_ANCESTRY_CACHE {
-            guard.clear();
-        }
-        guard.insert(
+        super::cache_insert(
+            &self.ancestry_cache,
+            MAX_ANCESTRY_CACHE,
             (
                 project_key.to_owned(),
                 base_tip.to_owned(),
@@ -706,6 +679,16 @@ impl ForgeService {
             ),
             value,
         );
+    }
+}
+
+fn fresh_watch(project: &Watched, tip: String, work: Vec<GitWork>) -> GitWatch {
+    GitWatch {
+        repository: project.repository.clone(),
+        default_branch: project.default_branch.clone(),
+        tip,
+        upstream: None,
+        work,
     }
 }
 

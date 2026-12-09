@@ -334,13 +334,10 @@ fn parse_bitbucket_event(remote: String, event_name: &str, payload: &Value) -> V
                     continue;
                 };
                 let before = opt_sha(&change["old"]["target"]["hash"]);
-                let after = if deleted {
-                    opt_sha(&change["new"]["target"]["hash"]).unwrap_or_else(|| "0".repeat(40))
-                } else {
-                    let Some(sha) = opt_sha(&change["new"]["target"]["hash"]) else {
-                        continue;
-                    };
-                    sha
+                let Some(after) =
+                    resolve_after_sha(deleted, opt_sha(&change["new"]["target"]["hash"]))
+                else {
+                    continue;
                 };
                 let commits = parse_commits(&change["commits"], "hash");
                 let truncated = change["truncated"].as_bool().unwrap_or(false);
@@ -398,11 +395,7 @@ fn parse_git_push(remote: String, payload: &Value, is_gitlab: bool) -> Option<Fo
         .or_else(|| payload["checkout_sha"].as_str())
         .unwrap_or_default();
     let deleted = payload["deleted"].as_bool().unwrap_or(false) || is_zero_sha(after_raw);
-    let after = if deleted {
-        opt_sha_str(after_raw).unwrap_or_else(|| "0".repeat(40))
-    } else {
-        opt_sha_str(after_raw)?
-    };
+    let after = resolve_after_sha(deleted, opt_sha_str(after_raw))?;
     let before = opt_sha(&payload["before"]);
     let commits = parse_commits(&payload["commits"], "id");
     let truncated = if is_gitlab {
@@ -465,6 +458,14 @@ fn extract_repo_remote(payload: &Value) -> Option<String> {
 
 fn opt_sha(value: &Value) -> Option<String> {
     opt_sha_str(value.as_str()?)
+}
+
+fn resolve_after_sha(deleted: bool, sha: Option<String>) -> Option<String> {
+    if deleted {
+        Some(sha.unwrap_or_else(|| "0".repeat(40)))
+    } else {
+        sha
+    }
 }
 
 fn opt_sha_str(raw: &str) -> Option<String> {

@@ -949,10 +949,7 @@ fn cache_get(
     remote_url: &str,
     sha: &str,
 ) -> Option<bool> {
-    cache
-        .lock()
-        .ok()
-        .and_then(|g| g.get(&(remote_url.to_owned(), sha.to_owned())).copied())
+    super::cache_get(cache, &(remote_url.to_owned(), sha.to_owned()))
 }
 
 fn cache_insert(
@@ -961,12 +958,12 @@ fn cache_insert(
     sha: &str,
     value: bool,
 ) {
-    if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= MAX_TREE_CACHE {
-            guard.clear();
-        }
-        guard.insert((remote_url.to_owned(), sha.to_owned()), value);
-    }
+    super::cache_insert(
+        cache,
+        MAX_TREE_CACHE,
+        (remote_url.to_owned(), sha.to_owned()),
+        value,
+    );
 }
 
 fn parse_github_commits_array(val: &Value) -> Vec<ForgeCommit> {

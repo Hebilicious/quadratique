@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::{Mutex, PoisonError};
+
 pub mod api;
 pub mod crypto;
 pub mod sync;
@@ -32,4 +36,28 @@ pub enum ForgeError {
     InvalidResponse(String),
     #[error("invalid forge private key: {0}")]
     InvalidKey(String),
+}
+
+pub(super) fn cache_get<K: Eq + Hash, V: Clone>(
+    cache: &Mutex<HashMap<K, V>>,
+    key: &K,
+) -> Option<V> {
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+        .cloned()
+}
+
+pub(super) fn cache_insert<K: Eq + Hash, V>(
+    cache: &Mutex<HashMap<K, V>>,
+    cap: usize,
+    key: K,
+    value: V,
+) {
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.len() >= cap {
+        guard.clear();
+    }
+    guard.insert(key, value);
 }

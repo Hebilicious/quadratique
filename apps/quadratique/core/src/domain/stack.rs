@@ -54,13 +54,12 @@ pub struct Base {
 
 impl Base {
     fn same_repo(&self, copy: &WorkingCopy) -> bool {
-        (self.repository.is_some() && self.repository == copy.repository)
-            || (self.remote.is_some() && self.remote == copy.remote)
+        copy.matches_binding(self.repository.as_deref(), self.remote.as_deref())
     }
 
-    /// The caller works from the base's branch: the caller is in the repository that the
-    /// base's project is bound to, and git verified there that the caller's branch is the base's
-    /// branch or contains its tip. A base with no claim or no repository, or a caller whose
+    /// The caller works from the base's branch: the caller is in the repository or remote that
+    /// the base's project is bound to, and git verified there that the caller's branch is the
+    /// base's branch or contains its tip. A base with no claim or no repository, or a caller whose
     /// branch was not verified, never counts as such.
     pub fn starts(&self, caller: &Caller) -> bool {
         let copy = &caller.working_copy;

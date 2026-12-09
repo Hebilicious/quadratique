@@ -68,16 +68,12 @@ pub trait GitRuntime: Send + Sync {
     fn work_links<'a>(
         &'a self,
         _repository: &'a str,
-        remote: Option<&'a str>,
-        default_branch: &'a str,
-        pull_request_branch: Option<&'a str>,
-        commits: &'a [String],
+        _remote: Option<&'a str>,
+        _default_branch: &'a str,
+        _pull_request_branch: Option<&'a str>,
+        _commits: &'a [String],
     ) -> BoxFuture<'a, GitWorkLinks> {
-        let links = remote
-            .and_then(crate::git::remote::parse_remote)
-            .map(|canonical| canonical.work_links(default_branch, pull_request_branch, commits))
-            .unwrap_or_default();
-        Box::pin(std::future::ready(links))
+        Box::pin(std::future::ready(GitWorkLinks::default()))
     }
 
     fn is_remote(&self) -> bool {

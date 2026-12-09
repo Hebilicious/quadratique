@@ -91,6 +91,13 @@ pub struct WorkingCopy {
     pub contains: Option<BTreeSet<String>>,
 }
 
+impl WorkingCopy {
+    pub fn matches_binding(&self, repository: Option<&str>, remote: Option<&str>) -> bool {
+        (remote.is_some() && remote == self.remote.as_deref())
+            || (repository.is_some() && repository == self.repository.as_deref())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub actor: Actor,
@@ -156,7 +163,6 @@ pub struct Project {
 
 impl Project {
     pub fn matches_working_copy(&self, working_copy: &WorkingCopy) -> bool {
-        (self.remote.is_some() && self.remote == working_copy.remote)
-            || (self.repository.is_some() && self.repository == working_copy.repository)
+        working_copy.matches_binding(self.repository.as_deref(), self.remote.as_deref())
     }
 }
