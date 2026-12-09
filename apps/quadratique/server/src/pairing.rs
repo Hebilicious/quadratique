@@ -561,16 +561,9 @@ fn unauthorized() -> Response<ResponseBody> {
 }
 
 pub(crate) fn unauthorized_message(message: &str) -> Response<ResponseBody> {
-    let hosted = quadratique_core::hosted::HostedResponse::unauthorized(message);
-    let headers = hosted.standard_headers();
-    let mut response = Response::new(Full::new(Bytes::from(hosted.body)).boxed_unsync());
-    *response.status_mut() = hosted.status;
-    for (name, value) in headers {
-        if let Ok(hv) = HeaderValue::from_str(&value) {
-            response.headers_mut().append(name, hv);
-        }
-    }
-    response
+    crate::hosted_auth::into_http_response(quadratique_core::hosted::HostedResponse::unauthorized(
+        message,
+    ))
 }
 
 pub(crate) fn answer(status: StatusCode, message: &str) -> Response<ResponseBody> {

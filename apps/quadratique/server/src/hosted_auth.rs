@@ -627,7 +627,7 @@ impl Handler for WebhookRoutes {
     }
 }
 
-fn into_http_response(hosted: HostedResponse) -> Response<ResponseBody> {
+pub(crate) fn into_http_response(hosted: HostedResponse) -> Response<ResponseBody> {
     let std_headers = hosted.standard_headers();
     let mut response = Response::new(Full::new(Bytes::from(hosted.body)).boxed_unsync());
     *response.status_mut() = hosted.status;

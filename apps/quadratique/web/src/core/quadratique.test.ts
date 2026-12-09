@@ -363,8 +363,8 @@ test("multiplexes subscriptions over one WebSocket, answers ping, sends complete
 
   const abortChanges = new AbortController();
   const abortViews = new AbortController();
-  const changesStream = await quadratique.changes(undefined, abortChanges.signal);
-  const viewsStream = await quadratique.views.changes(abortViews.signal);
+  await quadratique.changes(undefined, abortChanges.signal);
+  await quadratique.views.changes(abortViews.signal);
   await twoSubsPromise;
 
   expect(upgrades).toBe(1);
@@ -386,6 +386,4 @@ test("multiplexes subscriptions over one WebSocket, answers ping, sends complete
   activeClient!.closeWith(4401, "revoked");
   await expect(nextPromise).rejects.toThrow();
   expect(unauthorizedCalls).toBe(1);
-  void changesStream;
-  void viewsStream;
 });

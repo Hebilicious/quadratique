@@ -1996,7 +1996,7 @@ impl SqlBackend for CountingSqlBackend {
 
 #[tokio::test]
 async fn readiness_graph_live_queries_match_sql_and_bound_row_reads() {
-    use quadratique_core::store::{AssigneeFilter, ClaimFilter, SqlRow, StoreCore, View};
+    use quadratique_core::store::{AssigneeFilter, ClaimFilter, StoreCore, View};
     use std::sync::atomic::Ordering;
 
     let (dir, path, store) = open_store();
@@ -2228,5 +2228,4 @@ async fn readiness_graph_live_queries_match_sql_and_bound_row_reads() {
         all_rows_read <= 55,
         "expected paginated /all rows read <= 55, got {all_rows_read}"
     );
-    let _unused: Option<SqlRow> = None;
 }

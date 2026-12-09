@@ -18,7 +18,7 @@ use quadratique_core::forge::{
 };
 use quadratique_core::git::remote::ForgeKind;
 use quadratique_core::hosted::{CfAccessConfig, OAuthConfig, OAuthHttpClient, StaticJwks};
-use quadratique_core::store::backend::{Cells, SqlBackend, SqlRow, SqlValue, TxFailure};
+use quadratique_core::store::backend::{SqlBackend, SqlRow, SqlValue, TxFailure};
 use quadratique_core::store::{GitWatch, NewIssue, Project, StoreError, Workflow, WorkflowStatus};
 use rusqlite::{Connection, Row, params_from_iter};
 use serde_json::{Value, json};
@@ -826,7 +826,7 @@ fn zero_sql_reads_on_live_broadcasts_and_cold_hibernation_recovery() {
         engine
             .driver()
             .with_backend(CountingRusqliteBackend::reset_counts);
-        let commit_res = engine
+        let _ = engine
             .core()
             .store()
             .write(
@@ -850,7 +850,6 @@ fn zero_sql_reads_on_live_broadcasts_and_cold_hibernation_recovery() {
             )
             .await
             .expect("claim write");
-        let _ = commit_res;
         engine
             .driver()
             .with_backend(CountingRusqliteBackend::reset_counts);
@@ -1297,6 +1296,5 @@ fn now_and_all_sql_row_budget_on_1000_issue_store() {
             all_reads <= 60,
             "expected <= 60 rows read for HTTP issue.list /all page, got {all_reads}"
         );
-        let _unused: Option<Cells<'_>> = None;
     });
 }
