@@ -25,7 +25,7 @@ const A2_INV: u32 = mod_inv28(A2);
 const _: () = assert!((A1.wrapping_mul(A1_INV)) & MASK28 == 1);
 const _: () = assert!((A2.wrapping_mul(A2_INV)) & MASK28 == 1);
 
-pub(crate) const fn permute28(seq: u32) -> u32 {
+pub const fn permute28(seq: u32) -> u32 {
     let x = (seq & MASK28).wrapping_add(K1).wrapping_mul(A1) & MASK28;
     let x = (x ^ (x >> 14)) ^ K2;
     let x = ((x & 0x3FFF) << 14) | (x >> 14);
@@ -33,7 +33,7 @@ pub(crate) const fn permute28(seq: u32) -> u32 {
     (x ^ (x >> 14)) & MASK28
 }
 
-pub(crate) const fn unpermute28(tag: u32) -> u32 {
+pub const fn unpermute28(tag: u32) -> u32 {
     let x = tag & MASK28;
     let x = x ^ (x >> 14);
     let x = x.wrapping_mul(A2_INV) & MASK28;

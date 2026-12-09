@@ -192,17 +192,7 @@ fn stands_for_an_unmapped_owner(owner: u32, overflow: u32, uid_map: &str) -> boo
     !covered
 }
 
-/// A path as a person types it in a POSIX shell.
-pub fn shell_word(path: &str) -> String {
-    if path
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
-    {
-        path.to_owned()
-    } else {
-        format!("'{}'", path.replace('\'', "'\\''"))
-    }
-}
+pub use quadratique_core::shell_word;
 
 /// A new file that only this account can read, made with `create_new`, so that nothing already at the path (a link
 /// included) is ever written through.

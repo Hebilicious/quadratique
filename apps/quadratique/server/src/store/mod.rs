@@ -1,52 +1,38 @@
-mod backend;
-mod bundle;
-mod clock;
-mod commit_id;
-mod delta;
 mod engine;
-mod error;
-mod git;
-mod history;
-mod json;
-mod migrate;
-mod readiness;
 mod recorded;
-mod saved_views;
-mod snapshot;
 mod transfer;
-mod tx;
-mod types;
-mod view;
 mod writer;
 
-pub use backend::{HistoryStore, StoredEvent};
-pub use delta::{
-    BoardSnapshotState, ChangedDelta, DeltaEntry, IssueDelta, IssueSnapshot, ProjectDelta,
-};
+pub(crate) use quadratique_core::store::{backend, error, migrate, readiness, snapshot};
+#[cfg(test)]
+pub(crate) use quadratique_core::store::{bundle, commit_id, json};
+
 pub use engine::{canonical_folder, refuse_git_work_tree};
-pub use error::{Kind, StoreError};
-pub use git::{ClaimStart, ClaimedWork, GitLanding, GitWatch, GitWork};
-pub use recorded::{Recorded, SCHEMA_VERSION, read_recorded};
-pub use saved_views::{SavedViewList, SavedViewRecord};
+pub use quadratique_core::store::{
+    AsOf, Author, BoardSnapshotState, Call, Change, ChangedDelta, Claim, ClaimFilter, ClaimStart,
+    ClaimedWork, ColumnFilter, Commit, DeltaEntry, Direction, FieldChange, GitLanding, GitWatch,
+    GitWork, Graph, HistoryStore, HolderSession, ImportedLink, IssueColumn, IssueCreated,
+    IssueDelta, IssueFields, IssueFilter, IssueRecord, IssueSnapshot, KeyOwner, KeyedIssue, Kind,
+    Link, NewIssue, NoteRecord, Page, Project, ProjectChanges, ProjectDelta, RelationRecord,
+    SCHEMA_VERSION, SavedViewList, SavedViewRecord, SourceRecord, StoreError, StoredEvent, Subject,
+    Tx, View, WaitNode, Workflow, WorkflowStatus, Written,
+};
+pub use recorded::{Recorded, read_recorded};
 pub use transfer::{
     ExportReport, ImportReport, VerifyReport, export_store, import_store, verify_store,
 };
-pub use tx::Tx;
-pub use types::{
-    AsOf, Author, Call, Change, Claim, ClaimFilter, ColumnFilter, Commit, Direction, FieldChange,
-    Graph, HolderSession, ImportedLink, IssueColumn, IssueCreated, IssueFields, IssueFilter,
-    IssueRecord, KeyOwner, KeyedIssue, Link, NewIssue, NoteRecord, Page, Project, ProjectChanges,
-    RelationRecord, SourceRecord, Subject, WaitNode, Workflow, WorkflowStatus, Written,
-};
-pub use view::View;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
+
+use futures::StreamExt;
+use quadratique_core::store::{CommitEvent, CommitReceiver, ReadWork, StoreDriver, WriteWork};
 use tokio::sync::{broadcast, oneshot};
 use writer::{CommitStream, Job};
 
-use backend::{Cells, SqlBackend};
+use backend::SqlBackend;
 use readiness::ReadinessGraph;
 
 const COMMIT_STREAM_CAPACITY: usize = 1024;
@@ -74,15 +60,9 @@ impl Store {
     ) -> Result<Store, StoreError> {
         let path = engine::database_path(path)?;
         let writer_backend = engine::RusqliteBackend::open_writer(&path)?;
-        let readiness = Arc::new(RwLock::new(None));
         let commits = Arc::new(CommitStream::new(COMMIT_STREAM_CAPACITY));
-        let jobs = writer::Writer::start(
-            writer_backend,
-            Arc::clone(&readiness),
-            Arc::clone(&commits),
-            &path,
-            migrations,
-        )?;
+        let (jobs, readiness) =
+            writer::Writer::start(writer_backend, Arc::clone(&commits), &path, migrations)?;
         Ok(Store {
             inner: Arc::new(Inner {
                 readers: Arc::new(Readers {
@@ -100,6 +80,10 @@ impl Store {
         })
     }
 
+    pub fn core(&self) -> quadratique_core::store::Store {
+        quadratique_core::store::Store::from_driver(Arc::new(self.clone()))
+    }
+
     pub fn hold_until_closed(&self, held: impl Send + Sync + 'static) {
         let held: writer::Held = Arc::new(held);
         if let Ok(mut kept) = self.inner.readers.held.lock() {
@@ -113,18 +97,26 @@ impl Store {
         &self.inner.path
     }
 
+    async fn dispatch<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut writer::Writer) -> R + Send + 'static,
+    ) -> Result<R, StoreError> {
+        let (reply, outcome) = oneshot::channel();
+        let job: Job = Box::new(move |writer| {
+            let _ = reply.send(work(writer));
+        });
+        self.inner.jobs.send(job).map_err(|_| StoreError::Closed)?;
+        outcome.await.map_err(|_| StoreError::Closed)
+    }
+
     pub async fn write<T, E, F>(&self, call: Call, work: F) -> Result<Written<T>, E>
     where
         T: Send + 'static,
         E: From<StoreError> + Send + 'static,
         F: for<'c> FnOnce(&mut Tx<'c>) -> Result<T, E> + Send + 'static,
     {
-        let (reply, outcome) = oneshot::channel();
-        let job: Job = Box::new(move |writer| {
-            let _ = reply.send(writer.write(&call, work));
-        });
-        self.inner.jobs.send(job).map_err(|_| StoreError::Closed)?;
-        outcome.await.map_err(|_| StoreError::Closed)?
+        self.dispatch(move |writer| writer.write(&call, work))
+            .await?
     }
 
     pub async fn read<T, E, F>(&self, as_of: AsOf, work: F) -> Result<T, E>
@@ -155,12 +147,8 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) async fn clear_delta_at(&self, seq: i64) -> Result<(), StoreError> {
-        let (reply, outcome) = oneshot::channel();
-        let job: Job = Box::new(move |writer| {
-            let _ = reply.send(writer.clear_delta_at(seq));
-        });
-        self.inner.jobs.send(job).map_err(|_| StoreError::Closed)?;
-        outcome.await.map_err(|_| StoreError::Closed)?
+        self.dispatch(move |writer| writer.clear_delta_at(seq))
+            .await?
     }
 
     #[cfg(test)]
@@ -188,6 +176,66 @@ impl Store {
     pub(crate) fn date_next_commit(&self, at: jiff::Timestamp) {
         let job: Job = Box::new(move |writer| writer.date_next_commit(at));
         let _ = self.inner.jobs.send(job);
+    }
+}
+
+impl From<Store> for quadratique_core::store::Store {
+    fn from(store: Store) -> Self {
+        store.core()
+    }
+}
+
+impl From<&Store> for quadratique_core::store::Store {
+    fn from(store: &Store) -> Self {
+        store.core()
+    }
+}
+
+fn commit_receiver(rx: broadcast::Receiver<Commit>) -> CommitReceiver {
+    futures::stream::unfold(Some(rx), |slot| async move {
+        let mut rx = slot?;
+        match rx.recv().await {
+            Ok(commit) => Some((CommitEvent::Commit(Box::new(commit)), Some(rx))),
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                Some((CommitEvent::Lagged(skipped), Some(rx)))
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    })
+    .boxed()
+}
+
+impl StoreDriver for Store {
+    fn write_erased<'a>(
+        &'a self,
+        call: Call,
+        work: WriteWork,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Commit>, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.dispatch(move |writer| writer.write_erased(&call, work))
+                .await?
+        })
+    }
+
+    fn read_erased<'a>(
+        &'a self,
+        as_of: AsOf,
+        work: ReadWork,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(self.read(as_of, work))
+    }
+
+    fn subscribe(&self) -> CommitReceiver {
+        commit_receiver(self.subscribe())
+    }
+
+    fn subscribe_at(&self) -> (i64, CommitReceiver) {
+        let (seq, rx) = self.subscribe_at();
+        (seq, commit_receiver(rx))
+    }
+
+    fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
+        Some(Arc::new(self.history_store()))
     }
 }
 
@@ -252,20 +300,13 @@ impl HistoryStore for SqliteHistoryStore {
             let readers = Arc::clone(&self.readers);
             tokio::task::spawn_blocking(move || {
                 readers.read(&AsOf::Now, |view| {
-                    let Some(row) = view.backend().query_one(
-                        "SELECT seq FROM snapshots WHERE seq <= ? ORDER BY seq DESC LIMIT 1",
-                        &[seq.into()],
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    let snap_seq = Cells(&row).int(0);
-                    snapshot::read_snapshot(
+                    Ok(snapshot::read_snapshot_at_or_before(
                         view.backend(),
-                        snap_seq,
+                        seq,
                         view.current_schema(),
                         view.migrations(),
-                    )
+                    )?
+                    .map(|(_, snap)| snap))
                 })
             })
             .await
@@ -283,29 +324,7 @@ impl HistoryStore for SqliteHistoryStore {
             let readers = Arc::clone(&self.readers);
             tokio::task::spawn_blocking(move || {
                 readers.read(&AsOf::Now, |view| {
-                    let rows = view.backend().query(
-                        "SELECT seq, commit_id, schema_version, at, author, operation, reason, branch, worktree, patch \
-                         FROM events WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
-                        &[from_exclusive.into(), to_inclusive.into()],
-                    )?;
-                    Ok(rows
-                        .iter()
-                        .map(|row| {
-                            let c = Cells(row);
-                            StoredEvent {
-                                seq: c.int(0),
-                                commit_id: c.text(1),
-                                schema_version: c.int(2),
-                                at: c.text(3),
-                                author: c.text(4),
-                                operation: c.text(5),
-                                reason: c.opt_text(6),
-                                branch: c.opt_text(7),
-                                worktree: c.opt_text(8),
-                                patch: c.text(9),
-                            }
-                        })
-                        .collect())
+                    snapshot::read_stored_events(view.backend(), from_exclusive, to_inclusive)
                 })
             })
             .await

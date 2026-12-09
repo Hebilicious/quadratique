@@ -9,7 +9,7 @@ const CHECK = "Check that the four files are there and that each archive matches
 const ATTACH = "Attach the files, check the release, and publish it"
 const NAME = "Name the release to finish"
 const CRATES = "Name the crates that crates.io lacks"
-const VERSIONS = "Check that both crates have the release's version"
+const VERSIONS = "Check that all three crates have the release's version"
 const PACKAGES = "Package the crates that crates.io lacks and check them against the built ones"
 const PUBLISH = "Publish the checked packages"
 const TAGCHECK = "Check that the tag points at this commit"
@@ -53,9 +53,6 @@ def step [job: string, name: string, --errors: path, --append, --quiet]: nothing
   $result.exit_code
 }
 
-# A repository with the merged release commit MERGE (manifest 0.1.0), a later commit LATER, and a draft release
-# v0.1.0 (id 7) whose tag points at MERGE; the four built files are in ./assets. Both crates are at 0.1.0 in the
-# workspace, and crates.io has only 0.0.9 of each. Each case starts from it, in its folder.
 def --env fresh [] {
   let case = $env.WORK | path join case
   cd $env.WORK
@@ -74,8 +71,8 @@ def --env fresh [] {
     tags: {v0.1.0: $MERGE}
     manifests: {$MERGE: "0.1.0", $LATER: "0.1.0", $OTHER: "0.0.9"}
     compare: {$"($MERGE)...($LATER)": "ahead", $"($MERGE)...($MERGE)": "identical"}
-    workspace: {quadratique-server: "0.1.0", quadratique: "0.1.0", requires: "^0.1.0"}
-    crates: {quadratique-server: ["0.0.9"], quadratique: ["0.0.9"]}
+    workspace: {quadratique-core: "0.1.0", quadratique-server: "0.1.0", quadratique: "0.1.0", requires_core: "^0.1.0", requires: "^0.1.0"}
+    crates: {quadratique-core: ["0.0.9"], quadratique-server: ["0.0.9"], quadratique: ["0.0.9"]}
   } | to json | save gh/state.json
   $env.FAKE_GH = $case | path join gh
   $env.STEP_VERSION = "0.1.0"
@@ -83,7 +80,7 @@ def --env fresh [] {
   $env.STEP_RELEASE = "7"
   $env.STEP_SHA = $MERGE
   $env.STEP_CARGO_REGISTRY_TOKEN = "fake"
-  $env.STEP_CHECKSUMS = $"quadratique-server=(built quadratique-server) quadratique=(built quadratique)"
+  $env.STEP_CHECKSUMS = $"quadratique-core=(built quadratique-core) quadratique-server=(built quadratique-server) quadratique=(built quadratique)"
 }
 
 # Changes the fake repository: the closure gets its state and returns the new one.
@@ -150,7 +147,7 @@ def publish_crates []: nothing -> int {
 
 def listed [] {
   let crates = state | get crates
-  let names = [quadratique-server quadratique] | where {|name| "0.1.0" in ($crates | get -o $name | default []) }
+  let names = [quadratique-core quadratique-server quadratique] | where {|name| "0.1.0" in ($crates | get -o $name | default []) }
   if ($names | is-empty) { "none" } else { $names | str join " " }
 }
 
@@ -255,12 +252,13 @@ try {
   check ($jobs.crates.needs | sort) [pending publish] "crates.io's index is read once the release is published"
 
   print "# naming the crates that crates.io lacks"
-  fresh; check (name_crates) 0 "with neither crate at 0.1.0 on crates.io, naming succeeds"
-  check (output) "crates=quadratique-server quadratique" "and names both, the server first"
-  fresh; on_crates_io quadratique-server; name_crates | ignore; check (output) "crates=quadratique" "with the server already published, only the command line is named"
-  fresh; on_crates_io quadratique-server; on_crates_io quadratique; check (name_crates) 0 "with both crates published, naming succeeds"
+  fresh; check (name_crates) 0 "with none of the crates at 0.1.0 on crates.io, naming succeeds"
+  check (output) "crates=quadratique-core quadratique-server quadratique" "and names all three in dependency order"
+  fresh; on_crates_io quadratique-core; name_crates | ignore; check (output) "crates=quadratique-server quadratique" "with core published, server and cli are named"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; name_crates | ignore; check (output) "crates=quadratique" "with core and server already published, only the command line is named"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; on_crates_io quadratique; check (name_crates) 0 "with all three crates published, naming succeeds"
   check (output_bytes) 0 "and names nothing, so no crates job runs"
-  fresh; edit { update crates {} }; name_crates | ignore; check (output) "crates=quadratique-server quadratique" "a crate that the index does not know (404) is named"
+  fresh; edit { update crates {} }; name_crates | ignore; check (output) "crates=quadratique-core quadratique-server quadratique" "a crate that the index does not know (404) is named"
   fresh; edit { insert index_status 500 }; check (name_crates) 1 "an index that answers 500 fails"
   check (output_bytes) 0 "and names nothing"
   fresh; edit { insert index_body "<html>not json</html>" }; check (name_crates) 1 "an index answer that is not JSON fails (F4)"
@@ -269,13 +267,15 @@ try {
   fresh; edit { insert index_body "{\"vers\": \"0.0.9\", \"cksum\": \"00\"}\n[\"not an object\"]" }; check (name_crates) 1 "an index line that is not an object fails (F4)"
 
   print "# the build job"
-  fresh; check (step crates-build $VERSIONS) 0 "the check accepts both crates at the release's version"
+  fresh; check (step crates-build $VERSIONS) 0 "the check accepts all three crates at the release's version"
+  fresh; edit { update workspace.quadratique-core "0.2.0" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a core crate at another version than the tag"
   fresh; edit { update workspace.quadratique-server "0.2.0" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a server crate at another version than the tag"
   fresh; edit { update workspace.quadratique "0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a command line crate at another version than the tag"
+  fresh; edit { update workspace.requires_core "^0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a server crate that requires another core version"
   fresh; edit { update workspace.requires "^0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a command line that requires another server version"
   fresh; check (with-env {STEP_VERSION: "0.2.0"} { step crates-build $VERSIONS --quiet }) 1 "the check refuses crates whose version is not the tag's"
   fresh; do { cd apps/quadratique; ^cargo package --workspace --allow-dirty --locked }; step_with_output crates-build $RECORD | ignore
-  check (output) $"checksums=($env.STEP_CHECKSUMS)" "the build records the SHA-256 of both packages"
+  check (output) $"checksums=($env.STEP_CHECKSUMS)" "the build records the SHA-256 of all three packages"
   for job in [crates-build crates-publish] {
     fresh; ^git init -q .; ^git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m tagged; ^git tag v0.1.0
     check (step $job $TAGCHECK --quiet) 0 $"($job): the tag check accepts the tag's commit"
@@ -283,24 +283,24 @@ try {
   }
 
   print "# the publish job"
-  fresh; check (publish_crates) 0 "with both crates new, the publication succeeds"
-  check (listed) "quadratique-server quadratique" "and crates.io lists both"
-  check (packagings) "--package=quadratique-server --package=quadratique" "after it packaged both without building them"
-  check (publications) "--package=quadratique-server --package=quadratique" "in one cargo publish, which uploads the server before the command line"
-  fresh; on_crates_io quadratique-server; check (publish_crates) 0 "with the server already published, the publication succeeds"
+  fresh; check (publish_crates) 0 "with all three crates new, the publication succeeds"
+  check (listed) "quadratique-core quadratique-server quadratique" "and crates.io lists all three"
+  check (packagings) "--package=quadratique-core --package=quadratique-server --package=quadratique" "after it packaged all three without building them"
+  check (publications) "--package=quadratique-core --package=quadratique-server --package=quadratique" "in one cargo publish, which uploads core, then server, then cli"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; check (publish_crates) 0 "with core and server already published, the publication succeeds"
   check (publications) "--package=quadratique" "and publishes only the command line"
-  fresh; on_crates_io quadratique-server; on_crates_io quadratique; check (publish_crates) 0 "with both already published, the publication succeeds"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; on_crates_io quadratique; check (publish_crates) 0 "with all three already published, the publication succeeds"
   check [(packagings) (publications)] ["" ""] "and packages and publishes nothing"
-  fresh; edit { insert fail_publish_of quadratique }; check (publish_crates) 1 "when the command line's upload fails, the publication fails"
-  check (listed) "quadratique-server" "with only the server published"
+  fresh; on_crates_io quadratique-core; edit { insert fail_publish_of quadratique }; check (publish_crates) 1 "when the command line's upload fails, the publication fails"
+  check (listed) "quadratique-core quadratique-server" "with core and server published"
   forget_calls; check (publish_crates) 0 "running the failed job again succeeds"
   check (publications) "--package=quadratique" "and publishes only the command line"
-  check (listed) "quadratique-server quadratique" "after which crates.io lists both"
-  fresh; edit { insert unlisted quadratique-server }; check (publish_crates) 1 "when the index does not list the server within cargo's wait, the publication fails"
-  check (listed) "none" "before the command line is uploaded"
+  check (listed) "quadratique-core quadratique-server quadratique" "after which crates.io lists all three"
+  fresh; on_crates_io quadratique-core; edit { insert unlisted quadratique-server }; check (publish_crates) 1 "when the index does not list the server within cargo's wait, the publication fails"
+  check (listed) "quadratique-core" "before the command line is uploaded"
   on_crates_io quadratique-server; edit { reject unlisted }; forget_calls; check (publish_crates) 0 "once the index lists the server, running the job again succeeds"
   check (publications) "--package=quadratique" "and publishes only the command line"
-  fresh; on_crates_io quadratique-server; edit { insert unlisted quadratique }; check (publish_crates) 1 "an upload that the index does not list when cargo returns fails the job"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; edit { insert unlisted quadratique }; check (publish_crates) 1 "an upload that the index does not list when cargo returns fails the job"
   check (errors | str contains "does not list quadratique 0.1.0 yet") true "and says to check crates.io and run the failed jobs again"
   fresh; edit { insert index_status 500 }; check (publish_crates) 1 "an index that answers 500 fails the publication"
   check [(packagings) (publications)] ["" ""] "before anything is packaged or published"
@@ -309,9 +309,9 @@ try {
   fresh; edit { insert package_differs {quadratique: " with another lock file"} }; check (publish_crates) 1 "a package that differs from the built one stops the job (F3)"
   check (publications) "" "before the token and the upload"
   check (errors | str contains $"not the (built quadratique) that the job 'build the crates' built") true "and names both SHA-256"
-  fresh; on_crates_io quadratique-server 1111111111111111111111111111111111111111111111111111111111111111; check (publish_crates) 1 "a server on crates.io with another SHA-256 than the built one stops the job"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server 1111111111111111111111111111111111111111111111111111111111111111; check (publish_crates) 1 "a server on crates.io with another SHA-256 than the built one stops the job"
   check (publications) "" "and nothing is published"
-  fresh; edit { insert publish_differs {quadratique: " changed"} }; check (publish_crates) 1 "an upload whose SHA-256 on crates.io is not the built one fails the job"
+  fresh; on_crates_io quadratique-core; on_crates_io quadratique-server; edit { insert publish_differs {quadratique: " changed"} }; check (publish_crates) 1 "an upload whose SHA-256 on crates.io is not the built one fails the job"
   fresh; check (with-env {STEP_CHECKSUMS: $"quadratique=(built quadratique)"} { publish_crates }) 1 "a build that recorded no SHA-256 for a crate stops the job"
   check [(packagings) (publications)] ["" ""] "before anything is packaged or published"
 

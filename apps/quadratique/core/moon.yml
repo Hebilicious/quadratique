@@ -1,0 +1,36 @@
+id: "quadratique-core"
+language: "rust"
+layer: "library"
+tags: ["quadratique"]
+
+taskOptions:
+  windowsShell: "bash"
+
+fileGroups:
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+    - "/apps/quadratique/catalog/quadratique.acidcat.json"
+  workspace:
+    - "/apps/quadratique/Cargo.toml"
+    - "/apps/quadratique/Cargo.lock"
+    - "/apps/quadratique/rust-toolchain.toml"
+    - "/.cargo/config.toml"
+
+tasks:
+  build:
+    command: "cargo build -p quadratique-core"
+    inputs: ["@group(sources)", "@group(workspace)"]
+  check-wasm:
+    command: "cargo check -p quadratique-core --target wasm32-unknown-unknown"
+    inputs: ["@group(sources)", "@group(workspace)"]
+  test:
+    command: "cargo test -p quadratique-core"
+    inputs: ["@group(sources)", "@group(workspace)"]
+    tags: ["candidate"]
+  lint:
+    command: "cargo clippy -p quadratique-core --all-targets -- -D warnings"
+    inputs: ["@group(sources)", "@group(workspace)"]
+  fmt-check:
+    command: "cargo fmt -p quadratique-core --check"
+    inputs: ["@group(sources)"]

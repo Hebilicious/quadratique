@@ -17,7 +17,7 @@ state = json.load(open(state_file))
 args = sys.argv[1:]
 open(os.path.join(root, "calls"), "a").write("cargo " + " ".join(args) + "\n")
 workspace = state["workspace"]
-ORDER = ("quadratique-server", "quadratique")
+ORDER = ("quadratique-core", "quadratique-server", "quadratique")
 
 
 def save():
@@ -39,7 +39,9 @@ def package(crate, extra=""):
 
 if args[0] == "metadata":
     print(json.dumps({"packages": [
-        {"name": "quadratique-server", "version": workspace["quadratique-server"], "dependencies": []},
+        {"name": "quadratique-core", "version": workspace["quadratique-core"], "dependencies": []},
+        {"name": "quadratique-server", "version": workspace["quadratique-server"],
+         "dependencies": [{"name": "quadratique-core", "req": workspace["requires_core"]}]},
         {"name": "quadratique", "version": workspace["quadratique"],
          "dependencies": [{"name": "quadratique-server", "req": workspace["requires"]}]},
     ]}))

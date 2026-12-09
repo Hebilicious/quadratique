@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acid_cat_core::{Outcome, Session};
-use quadratique_server::app::{Context, application};
+use quadratique_server::app::application;
 use quadratique_server::domain::{Actor, Caller, WorkingCopy};
 use quadratique_server::git::watcher::{LookFailed, Watcher};
 use quadratique_server::store::{
@@ -288,7 +288,7 @@ async fn a_read_of_a_started_issue_asks_for_a_look_and_answers_while_git_still_s
         actor: Actor::without_header(),
         working_copy: WorkingCopy::default(),
     };
-    let context = Context::watching(board.store.clone(), human, watcher.looks());
+    let context = quadratique_server::app::watching(board.store.clone(), human, watcher.looks());
     let session = Session::open(&app, "socket", Arc::new(context));
 
     let read = within(
@@ -336,7 +336,7 @@ async fn the_first_read_of_an_issue_after_its_merge_waits_for_its_look_and_answe
         actor: Actor::without_header(),
         working_copy: WorkingCopy::default(),
     };
-    let context = Context::watching(board.store.clone(), human, watcher.looks());
+    let context = quadratique_server::app::watching(board.store.clone(), human, watcher.looks());
     let session = Session::open(&app, "socket", Arc::new(context));
 
     let read = session
@@ -396,7 +396,7 @@ async fn after_a_project_rename_a_branch_and_a_refs_trailer_with_the_old_key_set
     let session = Session::open(
         &app,
         "socket",
-        Arc::new(Context::new(board.store.clone(), human)),
+        Arc::new(quadratique_server::app::context(board.store.clone(), human)),
     );
     for current in ["BAR-1", "BAR-2"] {
         let answer = session

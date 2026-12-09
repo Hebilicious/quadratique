@@ -20,7 +20,10 @@ pub fn server(tools: McpTools) -> Arc<dyn Provider> {
         move |error: &RemoteError, call| {
             let tool = match call {
                 ProviderCall::Invoke { id, input } => tools.for_call(id, input),
-                ProviderCall::Capabilities | ProviderCall::Subscribe { .. } => McpTool::Absent,
+                ProviderCall::Capabilities
+                | ProviderCall::Subscribe { .. }
+                | ProviderCall::State { .. }
+                | ProviderCall::Observe => McpTool::Absent,
             };
             error.for_a_command(&tool)
         },

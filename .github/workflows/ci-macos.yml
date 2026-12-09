@@ -60,6 +60,9 @@ jobs:
             apps/quadratique/target/debug/quadratique
           if-no-files-found: error
 
+      - name: Core tests
+        if: ${{ !cancelled() }}
+        run: moon run quadratique-core:test
       - name: Server tests
         if: ${{ !cancelled() }}
         run: moon run quadratique-server:test
@@ -68,7 +71,7 @@ jobs:
         run: moon run quadratique-cli:test
       - name: Lints and formatting
         if: ${{ !cancelled() }}
-        run: moon run quadratique-cli:lint quadratique-cli:fmt-check quadratique-server:lint quadratique-server:fmt-check
+        run: moon run quadratique-core:check-wasm quadratique-core:lint quadratique-core:fmt-check quadratique-cli:lint quadratique-cli:fmt-check quadratique-server:lint quadratique-server:fmt-check
       - name: Package test
         if: ${{ !cancelled() }}
         run: moon run quadratique-server:package-test

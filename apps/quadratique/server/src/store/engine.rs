@@ -7,8 +7,6 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, params_from_iter};
 use super::backend::{Cells, SqlBackend, SqlRow, SqlValue, TxFailure};
 use super::error::StoreError;
 
-pub(crate) const SCHEMA: &str = include_str!("schema.sql");
-
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const DOLTLITE_MAGIC: &[u8; 4] = b"CTLD";
 
@@ -203,9 +201,13 @@ fn is_sqlite_lock(error: &rusqlite::Error) -> bool {
     )
 }
 
+fn engine_error(error: rusqlite::Error) -> StoreError {
+    StoreError::Engine(error.to_string())
+}
+
 fn map_open_error(path: &Path, error: rusqlite::Error) -> StoreError {
     if is_sqlite_lock(&error) {
-        StoreError::from(error)
+        engine_error(error)
     } else {
         StoreError::Damaged {
             path: path.to_path_buf(),
@@ -273,34 +275,39 @@ impl Drop for RollbackGuard<'_> {
 
 impl SqlBackend for RusqliteBackend {
     fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, StoreError> {
-        let mut statement = self.connection.prepare_cached(sql)?;
+        let mut statement = self.connection.prepare_cached(sql).map_err(engine_error)?;
         let column_count = statement.column_count();
         let rows = statement
             .query_map(params_from_iter(params.iter().map(SqlParam)), |row| {
                 read_row(row, column_count)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            })
+            .map_err(engine_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(engine_error)?;
         Ok(rows)
     }
 
     fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, StoreError> {
-        let mut statement = self.connection.prepare_cached(sql)?;
+        let mut statement = self.connection.prepare_cached(sql).map_err(engine_error)?;
         let column_count = statement.column_count();
-        let mut rows = statement.query(params_from_iter(params.iter().map(SqlParam)))?;
-        match rows.next()? {
-            Some(row) => Ok(Some(read_row(row, column_count)?)),
+        let mut rows = statement
+            .query(params_from_iter(params.iter().map(SqlParam)))
+            .map_err(engine_error)?;
+        match rows.next().map_err(engine_error)? {
+            Some(row) => Ok(Some(read_row(row, column_count).map_err(engine_error)?)),
             None => Ok(None),
         }
     }
 
     fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, StoreError> {
-        let mut statement = self.connection.prepare_cached(sql)?;
-        Ok(statement.execute(params_from_iter(params.iter().map(SqlParam)))?)
+        let mut statement = self.connection.prepare_cached(sql).map_err(engine_error)?;
+        statement
+            .execute(params_from_iter(params.iter().map(SqlParam)))
+            .map_err(engine_error)
     }
 
     fn execute_batch(&self, sql: &str) -> Result<(), StoreError> {
-        self.connection.execute_batch(sql)?;
-        Ok(())
+        self.connection.execute_batch(sql).map_err(engine_error)
     }
 
     fn last_insert_rowid(&self) -> i64 {
@@ -311,14 +318,18 @@ impl SqlBackend for RusqliteBackend {
         &self,
         work: &mut dyn FnMut(&dyn SqlBackend) -> Result<(), TxFailure>,
     ) -> Result<(), StoreError> {
-        self.connection.execute_batch("BEGIN IMMEDIATE")?;
+        self.connection
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(engine_error)?;
         let mut guard = RollbackGuard {
             connection: &self.connection,
             disarmed: false,
         };
         match work(self) {
             Ok(()) => {
-                self.connection.execute_batch("COMMIT")?;
+                self.connection
+                    .execute_batch("COMMIT")
+                    .map_err(engine_error)?;
                 guard.disarmed = true;
                 Ok(())
             }

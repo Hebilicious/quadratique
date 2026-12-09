@@ -648,7 +648,7 @@ mod in_process {
     use std::sync::Arc;
 
     use acid_cat_core::{Outcome, Session};
-    use quadratique_server::app::{Context, application, board_loads_on_this_thread};
+    use quadratique_server::app::{application, board_loads_on_this_thread};
     use quadratique_server::domain::{Caller, WorkingCopy};
     use quadratique_server::store::{Author, Call, Store, StoreError};
     use serde_json::json;
@@ -679,7 +679,7 @@ mod in_process {
         let session = Session::open(
             &application().expect("the application"),
             "socket",
-            Arc::new(Context::new(store.clone(), human)),
+            Arc::new(quadratique_server::app::context(store.clone(), human)),
         );
         let cancel = CancellationToken::new();
         let created = within(
@@ -727,7 +727,7 @@ mod in_process {
         let session = Session::open(
             &application().expect("the application"),
             "socket",
-            Arc::new(Context::new(store.clone(), human)),
+            Arc::new(quadratique_server::app::context(store.clone(), human)),
         );
         let cancel = CancellationToken::new();
         let created = within(

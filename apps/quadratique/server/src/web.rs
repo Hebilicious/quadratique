@@ -141,7 +141,7 @@ pub fn routes(
     pairing: &Arc<Pairing>,
 ) -> Routes {
     let target = |target: &str, base: &str, binding: Binding| {
-        let context = Arc::new(Context::new(store.clone(), caller(binding)));
+        let context = Arc::new(crate::app::context(store.clone(), caller(binding)));
         let options = HttpOptions {
             target: target.into(),
             base: base.into(),

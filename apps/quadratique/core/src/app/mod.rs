@@ -4,7 +4,7 @@ mod board;
 mod caller;
 mod catalog;
 mod changed;
-pub(crate) mod checks;
+pub mod checks;
 mod command_line;
 mod cursor;
 mod history;
@@ -12,10 +12,11 @@ mod human_word;
 mod import;
 mod instructions;
 mod issues;
-pub(crate) mod landings;
+pub mod landings;
 mod lifecycle;
 mod links;
 mod model;
+pub mod ports;
 mod projects;
 mod tokens;
 mod views;
@@ -28,55 +29,57 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::credentials::Credentials;
 use crate::domain::{Caller, Failure};
-use crate::git::watcher::Looks;
 use crate::store::{AsOf, Author, Call, Kind, Store, StoreError, Tx, View, Written};
 use model::IssueSummary;
 
-pub use ancestry::branch_checks_in;
 pub use board::board_loads_on_this_thread;
 pub use caller::{
     ACTOR_HEADER, BRANCH_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER, caller_of, decode_header,
     encode_header,
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
+pub use ports::{
+    AdvanceGitError, CredentialCreateError, CredentialStore, DeployedCommitHistory, GitRuntime,
+    GitWorkLinks, NoGit, Token,
+};
 
 type IssueReader<R> = fn(&View<'_>, &str, &Caller) -> Result<R, Refused>;
 
 pub struct Context {
     store: Option<Store>,
     caller: Caller,
-    looks: Option<Looks>,
-    credentials: Option<Credentials>,
+    git: Arc<dyn GitRuntime>,
+    credentials: Option<Arc<dyn CredentialStore>>,
 }
 
 impl Context {
-    pub fn new(store: Store, caller: Caller) -> Context {
+    pub fn new(store: impl Into<Store>, caller: Caller) -> Context {
         Context {
-            store: Some(store),
+            store: Some(store.into()),
             caller,
-            looks: None,
+            git: Arc::new(NoGit),
             credentials: None,
         }
     }
 
-    pub fn watching(store: Store, caller: Caller, looks: Looks) -> Context {
-        Context {
-            looks: Some(looks),
-            ..Context::new(store, caller)
-        }
+    pub fn with_git(self, git: Arc<dyn GitRuntime>) -> Context {
+        Context { git, ..self }
     }
 
-    pub fn with_credentials(self, credentials: Credentials) -> Context {
+    pub fn with_credentials(self, credentials: Arc<dyn CredentialStore>) -> Context {
         Context {
             credentials: Some(credentials),
             ..self
         }
     }
 
-    fn credentials(&self) -> Result<&Credentials, Refused> {
-        self.credentials.as_ref().ok_or_else(|| {
+    pub fn git(&self) -> &dyn GitRuntime {
+        &*self.git
+    }
+
+    fn credentials(&self) -> Result<&dyn CredentialStore, Refused> {
+        self.credentials.as_deref().ok_or_else(|| {
             Refused::defect("this route has no credentials: only the command line manages tokens")
         })
     }
@@ -202,7 +205,7 @@ pub(crate) fn at_most(text: &str, most: usize) -> String {
 }
 
 #[derive(Debug)]
-pub(crate) enum Refused {
+pub enum Refused {
     Failure(Value),
     Store(StoreError),
     Defect(String),
@@ -302,4 +305,95 @@ fn emitted<P: Serialize, G: DeserializeOwned>(
             truncated: occurrence.truncated,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    use acid_cat_core::{Outcome, Session};
+    use futures::future::BoxFuture;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{Context, CredentialCreateError, CredentialStore, Token, application, interface};
+    use crate::domain::{Caller, WorkingCopy};
+    use crate::store::{
+        AsOf, Call, Commit, CommitReceiver, ReadWork, Store, StoreDriver, StoreError, WriteWork,
+    };
+
+    struct StubDriver;
+
+    impl StoreDriver for StubDriver {
+        fn write_erased<'a>(
+            &'a self,
+            _call: Call,
+            _work: WriteWork,
+        ) -> Pin<Box<dyn Future<Output = Result<Option<Commit>, StoreError>> + Send + 'a>> {
+            Box::pin(std::future::ready(Err(StoreError::Closed)))
+        }
+
+        fn read_erased<'a>(
+            &'a self,
+            _as_of: AsOf,
+            _work: ReadWork,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+            Box::pin(std::future::ready(Err(StoreError::Closed)))
+        }
+
+        fn subscribe(&self) -> CommitReceiver {
+            Box::pin(futures::stream::empty())
+        }
+
+        fn subscribe_at(&self) -> (i64, CommitReceiver) {
+            (0, Box::pin(futures::stream::empty()))
+        }
+    }
+
+    struct StubCredentials;
+
+    impl CredentialStore for StubCredentials {
+        fn create<'a>(
+            &'a self,
+            _label: &'a str,
+            _file: &'a str,
+        ) -> BoxFuture<'a, Result<Token, CredentialCreateError>> {
+            Box::pin(std::future::ready(Err(CredentialCreateError::LabelTaken)))
+        }
+
+        fn list(&self) -> BoxFuture<'_, Result<Vec<Token>, String>> {
+            Box::pin(std::future::ready(Ok(vec![Token {
+                label: "ci".into(),
+                created: "2026-01-01T00:00:00Z".into(),
+            }])))
+        }
+
+        fn revoke<'a>(&'a self, _label: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(std::future::ready(Ok(false)))
+        }
+    }
+
+    #[test]
+    fn application_builds_and_invokes_without_tokio() {
+        let _ = interface();
+        let app = application().expect("core application builds cleanly");
+        let caller = Caller {
+            actor: crate::domain::Actor::without_header(),
+            working_copy: WorkingCopy::default(),
+        };
+        let store = Store::from_driver(Arc::new(StubDriver));
+        let context = Context::new(store, caller).with_credentials(Arc::new(StubCredentials));
+        let session = Session::open(&app, "socket", Arc::new(context));
+        let outcome = futures::executor::block_on(session.invoke(
+            "token.list",
+            json!({}),
+            &CancellationToken::new(),
+        ));
+        match outcome {
+            Outcome::Value(value) => assert_eq!(value["items"][0]["label"], "ci"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
 }

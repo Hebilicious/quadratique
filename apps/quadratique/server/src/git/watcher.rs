@@ -363,7 +363,8 @@ async fn holder_moved(commits: &mut Option<broadcast::Receiver<crate::store::Com
 
 async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
     let mut report = Report::new();
-    let Ok(projects) = landings::watched(store).await else {
+    let core = store.core();
+    let Ok(projects) = landings::watched(&core).await else {
         return report;
     };
     memory
@@ -496,7 +497,8 @@ impl Memory {
 
 async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<bool, String> {
     let refused = |refused| format!("{refused:?}");
-    let waiting = checks::waiting(store, &project.key)
+    let core = store.core();
+    let waiting = checks::waiting(&core, &project.key)
         .await
         .map_err(refused)?;
     if waiting.is_empty() {
@@ -594,7 +596,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                     checks: failed,
                 } => {
                     settled = false;
-                    checks::failed(store, project, &issue.issue, &commit, &failed)
+                    checks::failed(&core, project, &issue.issue, &commit, &failed)
                         .await
                         .map_err(refused)?;
                 }
@@ -602,7 +604,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
             }
         }
         if settled {
-            checks::passed(store, project, &issue.issue, &passed)
+            checks::passed(&core, project, &issue.issue, &passed)
                 .await
                 .map_err(refused)?;
         }
@@ -689,10 +691,11 @@ async fn watch(
             landed.extend(confirm(&repository, observed, &project.claims).await?);
         }
         let refused = |refused| LookFailed::Failed(format!("{refused:?}"));
-        landings::settle(store, project, landed)
+        let core = store.core();
+        landings::settle(&core, project, landed)
             .await
             .map_err(refused)?;
-        landings::save(store, project, next)
+        landings::save(&core, project, next)
             .await
             .map_err(refused)?;
     }

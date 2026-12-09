@@ -1,8 +1,14 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::stream::BoxStream;
 
 use super::error::StoreError;
 use super::snapshot::BoardSnapshot;
+use super::tx::Tx;
+use super::types::{AsOf, Call, Commit, Written};
+use super::view::View;
 
 /// Keep variable `IN (...)` lists below Cloudflare Durable Objects' 100-parameter SQL cap.
 pub const MAX_SQL_PARAMS: usize = 90;
@@ -135,7 +141,7 @@ pub trait SqlBackend {
     ) -> Result<(), StoreError>;
 }
 
-pub(crate) fn read_head_seq(backend: &dyn SqlBackend) -> Result<i64, StoreError> {
+pub fn read_head_seq(backend: &dyn SqlBackend) -> Result<i64, StoreError> {
     Ok(backend
         .query_one("SELECT coalesce(max(seq), 0) FROM events", &[])?
         .map(|row| Cells(&row).int(0))
@@ -199,4 +205,127 @@ pub trait HistoryStore: Send + Sync {
         from_exclusive: i64,
         to_inclusive: i64,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<StoredEvent>, StoreError>> + Send + '_>>;
+}
+
+pub enum TxControl {
+    Proceed,
+    Abort,
+}
+
+#[derive(Debug, Clone)]
+pub enum CommitEvent {
+    Commit(Box<Commit>),
+    Lagged(u64),
+}
+
+pub type CommitReceiver = BoxStream<'static, CommitEvent>;
+
+pub type WriteWork =
+    Box<dyn for<'c> FnOnce(&mut Tx<'c>) -> Result<TxControl, StoreError> + Send + 'static>;
+
+pub type ReadWork = Box<dyn for<'c> FnOnce(&View<'c>) -> Result<(), StoreError> + Send + 'static>;
+
+pub trait StoreDriver: Send + Sync {
+    fn write_erased<'a>(
+        &'a self,
+        call: Call,
+        work: WriteWork,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Commit>, StoreError>> + Send + 'a>>;
+
+    fn read_erased<'a>(
+        &'a self,
+        as_of: AsOf,
+        work: ReadWork,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+
+    fn subscribe(&self) -> CommitReceiver;
+
+    fn subscribe_at(&self) -> (i64, CommitReceiver);
+
+    fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
+        None
+    }
+}
+
+#[derive(Clone)]
+pub struct Store {
+    driver: Arc<dyn StoreDriver>,
+}
+
+impl Store {
+    pub fn from_driver(driver: Arc<dyn StoreDriver>) -> Self {
+        Self { driver }
+    }
+
+    pub async fn write<T, E, F>(&self, call: Call, work: F) -> Result<Written<T>, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: for<'c> FnOnce(&mut Tx<'c>) -> Result<T, E> + Send + 'static,
+    {
+        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&outcome);
+        let erased = Box::new(move |tx: &mut Tx<'_>| match work(tx) {
+            Ok(value) => {
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Ok(value));
+                Ok(TxControl::Proceed)
+            }
+            Err(error) => {
+                *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err(error));
+                Ok(TxControl::Abort)
+            }
+        });
+        let committed = self.driver.write_erased(call, erased).await;
+        match outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Some(Ok(value)) => Ok(Written {
+                value,
+                commit: committed.map_err(E::from)?,
+            }),
+            Some(Err(error)) => Err(error),
+            None => Err(E::from(committed.err().unwrap_or(StoreError::Closed))),
+        }
+    }
+
+    pub async fn read<T, E, F>(&self, as_of: AsOf, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: for<'c> FnOnce(&View<'c>) -> Result<T, E> + Send + 'static,
+    {
+        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&outcome);
+        let erased = Box::new(move |view: &View<'_>| {
+            let value = work(view);
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+            Ok(())
+        });
+        self.driver
+            .read_erased(as_of, erased)
+            .await
+            .map_err(E::from)?;
+        match outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Some(result) => result,
+            None => Err(E::from(StoreError::Closed)),
+        }
+    }
+
+    pub fn subscribe(&self) -> CommitReceiver {
+        self.driver.subscribe()
+    }
+
+    pub fn subscribe_at(&self) -> (i64, CommitReceiver) {
+        self.driver.subscribe_at()
+    }
+
+    pub fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
+        self.driver.history_store()
+    }
 }

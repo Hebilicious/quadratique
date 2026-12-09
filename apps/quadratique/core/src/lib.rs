@@ -1,0 +1,20 @@
+pub mod app;
+#[rustfmt::skip]
+#[allow(clippy::large_enum_variant)]
+#[path = "catalog.generated.rs"]
+pub mod catalog;
+pub mod domain;
+pub mod git;
+pub mod store;
+
+/// A path as a person types it in a POSIX shell.
+pub fn shell_word(path: &str) -> String {
+    if path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}

@@ -33,8 +33,8 @@ def fixture [scratch: path, root: path, repository: path]: nothing -> path {
   mkdir $fixture
   cp ($repository | path join LICENSE) ($repo | path join LICENSE)
   let paths = [
-    catalog/quadratique.acidcat.json skill/quadratique server/src/app/quadratique.acidcat.json
-    cli/src/skill server/LICENSE cli/LICENSE web/dist server/preflight.nu
+    catalog/quadratique.acidcat.json skill/quadratique core/src/app/quadratique.acidcat.json
+    cli/src/skill core/LICENSE server/LICENSE cli/LICENSE web/dist server/preflight.nu
   ]
   for path in $paths {
     mkdir ($fixture | path join ($path | path dirname))
@@ -60,11 +60,16 @@ def preflight-refuses [fixture: path, what: string, says: string] {
 
 # build.rs, read from cargo's report of the build script. Returns a record: `ok` is false when cargo or the report
 # fails, with the reason in `log`; else `embeds` is `false` when it embeds nothing, or the folder it embeds.
-def embedding [target: path, manifest: path, --embedded-web]: nothing -> record {
+def embedding [target: path, manifest: path, --embedded-web, --patch-core: path]: nothing -> record {
   let features = if $embedded_web { ["--features" "embedded-web"] } else { [] }
+  let patch = if $patch_core != null {
+    ["--offline" "--config" $"patch.crates-io.quadratique-core.path=\"($patch_core)\""]
+  } else {
+    ["--locked"]
+  }
   let check = (
     with-env { CARGO_TARGET_DIR: $target } {
-      ^cargo check --quiet --locked --manifest-path $manifest --message-format=json ...$features | complete
+      ^cargo check --quiet --manifest-path $manifest --message-format=json ...$patch ...$features | complete
     }
   )
   let broken = {|reason| { ok: false, embeds: "", log: $"($check.stderr)\n($reason)" } }
@@ -104,8 +109,8 @@ def comparable [folder: string]: nothing -> string {
   $folder | str replace --all '\\' '\' | str replace --regex '^\\\\\?\\' '' | str replace --all '\' '/'
 }
 
-def expect-embedding [target: path, wanted: string, what: string, manifest: path, --embedded-web] {
-  let got = embedding $target $manifest --embedded-web=$embedded_web
+def expect-embedding [target: path, wanted: string, what: string, manifest: path, --embedded-web, --patch-core: path] {
+  let got = embedding $target $manifest --embedded-web=$embedded_web --patch-core=$patch_core
   if not $got.ok { fail $"($what): the build fails: (last-lines $got.log)" }
   if (comparable $got.embeds) != (comparable $wanted) {
     let embeds = if ($got.embeds | is-empty) { "a folder with no index.html" } else { $got.embeds }
@@ -114,8 +119,8 @@ def expect-embedding [target: path, wanted: string, what: string, manifest: path
   pass $what
 }
 
-def expect-refusal [target: path, what: string, manifest: path, --embedded-web] {
-  let got = embedding $target $manifest --embedded-web=$embedded_web
+def expect-refusal [target: path, what: string, manifest: path, --embedded-web, --patch-core: path] {
+  let got = embedding $target $manifest --embedded-web=$embedded_web --patch-core=$patch_core
   if $got.ok { fail $"($what): the build succeeds and embeds ($got.embeds)" }
   if not ($got.log | str contains "packaged without its web app") {
     fail $"($what): the build fails without saying to stage the web app: (last-lines $got.log)"
@@ -145,7 +150,7 @@ def run-tests [scratch: path, root: path, repository: path] {
   preflight-refuses $fixture "a staged web app that is not the current build" "is not the web app in"
 
   $fixture = fixture $scratch $root $repository
-  let catalog_link = $fixture | path join server src app quadratique.acidcat.json
+  let catalog_link = $fixture | path join core src app quadratique.acidcat.json
   rm $catalog_link
   "../../../catalog/quadratique.acidcat.json" | save $catalog_link
   preflight-refuses $fixture "a link written as a plain file by a checkout without symbolic links" "no symbolic links"
@@ -180,7 +185,7 @@ def run-tests [scratch: path, root: path, repository: path] {
   for entry in (ls ($root | path join catalog) | get name | where { ($in | path basename) != "node_modules" }) {
     ^cp -a $entry ($workspace | path join catalog)
   }
-  for path in [Cargo.toml Cargo.lock rust-toolchain.toml README.md skill server cli] {
+  for path in [Cargo.toml Cargo.lock rust-toolchain.toml README.md skill core server cli] {
     ^cp -a ($root | path join $path) ($workspace | path join $path)
   }
   rm -rf ($workspace | path join server web-dist)
@@ -188,7 +193,7 @@ def run-tests [scratch: path, root: path, repository: path] {
   let packaging = (
     do {
       cd $workspace
-      with-env { CARGO_TARGET_DIR: $target } { ^cargo package --quiet --locked -p quadratique-server --no-verify | complete }
+      with-env { CARGO_TARGET_DIR: $target } { ^cargo package --quiet --locked -p quadratique-core -p quadratique-server --no-verify | complete }
     }
   )
   if $packaging.exit_code != 0 { fail $"cargo package refuses the server crate: ($packaging.stderr)" }
@@ -196,30 +201,34 @@ def run-tests [scratch: path, root: path, repository: path] {
   let registry = $scratch | path join registry
   mkdir $registry
   let version = open --raw ($root | path join Cargo.toml) | lines | parse --regex '^version = "(?<version>.*)"$' | get version | first
+  ^tar -xzf ($target | path join package $"quadratique-core-($version).crate") -C $registry
   ^tar -xzf ($target | path join package $"quadratique-server-($version).crate") -C $registry
-  let packaged = ls $registry | where type == dir | get name | first
+  let packaged_core = $registry | path join $"quadratique-core-($version)"
+  let packaged = $registry | path join $"quadratique-server-($version)"
   # A .crate keeps fixed file times, and cargo's hash of a path crate leaves out its folder, so without this the shared
   # target folder would reuse a build script compiled from an earlier package.
-  ^find $packaged -exec touch '{}' '+'
-  if ($packaged | path join moon.yml | path exists) {
-    fail "the packaged crate carries moon.yml, the repository's marker"
+  ^find $packaged_core $packaged -exec touch '{}' '+'
+  for crate in [$packaged_core $packaged] {
+    if ($crate | path join moon.yml | path exists) {
+      fail $"($crate) carries moon.yml, the repository's marker"
+    }
   }
   let staged = $packaged | path join web-dist
   let packaged_manifest = $packaged | path join Cargo.toml
 
-  expect-embedding $target $staged "a packaged crate embeds the web app it carries, without the feature" $packaged_manifest
+  expect-embedding $target $staged "a packaged crate embeds the web app it carries, without the feature" $packaged_manifest --patch-core $packaged_core
   mkdir ($registry | path join web dist)
   "an unrelated folder\n" | save ($registry | path join web dist notes.txt)
-  expect-embedding $target $staged "a packaged crate next to an unrelated folder named web still embeds the web app it carries" $packaged_manifest
-  expect-embedding $target $staged "a packaged crate with the feature embedded-web embeds the web app it carries" $packaged_manifest --embedded-web
+  expect-embedding $target $staged "a packaged crate next to an unrelated folder named web still embeds the web app it carries" $packaged_manifest --patch-core $packaged_core
+  expect-embedding $target $staged "a packaged crate with the feature embedded-web embeds the web app it carries" $packaged_manifest --embedded-web --patch-core $packaged_core
   with-env { QUADRATIQUE_WEB_DIST: $other } {
-    expect-embedding $target $staged "a packaged crate ignores QUADRATIQUE_WEB_DIST and embeds the web app it carries" $packaged_manifest --embedded-web
+    expect-embedding $target $staged "a packaged crate ignores QUADRATIQUE_WEB_DIST and embeds the web app it carries" $packaged_manifest --embedded-web --patch-core $packaged_core
   }
 
   rm -rf $staged
-  expect-refusal $target "a packaged crate with no web app fails to build and says to stage it" $packaged_manifest
+  expect-refusal $target "a packaged crate with no web app fails to build and says to stage it" $packaged_manifest --patch-core $packaged_core
   with-env { QUADRATIQUE_WEB_DIST: $other } {
-    expect-refusal $target "a packaged crate with no web app fails even when QUADRATIQUE_WEB_DIST names one" $packaged_manifest --embedded-web
+    expect-refusal $target "a packaged crate with no web app fails even when QUADRATIQUE_WEB_DIST names one" $packaged_manifest --embedded-web --patch-core $packaged_core
   }
 
   if (staged-here $root) != $staged_before {
