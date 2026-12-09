@@ -439,6 +439,12 @@ fn device_code_login_permissions_auto_routing_mcp_and_head_tip() {
     );
     let ready = mcp.tool("issue.ready", json!({}));
     assert_eq!(ready["items"][0]["id"], dem1);
+    let refused_start = mcp.refusal("server.start", json!({}));
+    assert!(
+        refused_start.contains("hosted workspace"),
+        "{refused_start}"
+    );
+    assert!(dummy_home.servers().is_empty());
     let claimed = mcp.tool(
         "issue.claim",
         json!({
@@ -538,10 +544,52 @@ fn device_code_login_permissions_auto_routing_mcp_and_head_tip() {
         .run()
         .ok();
     assert_eq!(rebound["remote"], "https://github.com/Org/DemoMoved");
+    assert!(rebound["repository"].is_null());
     let bound_after = hosted_bound_since(&hosted, "DEM");
     assert_eq!(bound_before, bound_after);
     let cached_text = std::fs::read_to_string(&workspaces_file).unwrap();
     assert!(cached_text.contains("https://github.com/Org/DemoMoved"));
+
+    let no_remote_rebind = dummy_home
+        .quadratique(elsewhere.path())
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["project", "rebind", "--project", "DEM"])
+        .run();
+    assert_ne!(no_remote_rebind.code, 0);
+
+    let new_remote_repo = Repository::new();
+    git(
+        &new_remote_repo.root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Org/SecondProject.git",
+        ],
+    );
+    let created_second = dummy_home
+        .quadratique(&new_remote_repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["project", "create", "--key", "SEC", "--name", "Second"])
+        .run()
+        .ok();
+    assert!(created_second["repository"].is_null());
+    let auto_second = dummy_home
+        .quadratique(&new_remote_repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_HOME", &blocked_home.display().to_string())
+        .args(["project", "list"])
+        .run()
+        .ok();
+    assert!(
+        auto_second["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["key"] == "SEC")
+    );
 
     let local_home = Home::started();
     let local_repo = Repository::new();

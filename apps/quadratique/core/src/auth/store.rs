@@ -190,12 +190,14 @@ pub enum AuthError {
     Conflict(String),
     Forbidden(String),
     BadInput(String),
+    TooManyRequests,
 }
 
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AuthError::Store(e) => write!(f, "{e}"),
+            AuthError::TooManyRequests => f.write_str("too many pending requests"),
             AuthError::NotFound(m)
             | AuthError::Conflict(m)
             | AuthError::Forbidden(m)
@@ -620,13 +622,17 @@ impl AuthStore {
         let exp_str = format_utc_seconds(params.expires_at);
         let interval = params.interval_secs.max(0);
         in_transaction(backend, |tx| {
-            prune_expiring(
-                tx,
-                "device_codes",
-                "device_code_hash",
-                &now_str,
-                MAX_PENDING_DEVICE_CODES,
+            tx.execute(
+                "DELETE FROM device_codes WHERE expires_at <= ?1",
+                &[SqlValue::from(now_str.as_str())],
             )?;
+            let pending = tx
+                .query_one("SELECT count(*) FROM device_codes", &[])?
+                .map(|r| Cells(&r).int(0))
+                .unwrap_or(0);
+            if pending >= MAX_PENDING_DEVICE_CODES {
+                return Err(AuthError::TooManyRequests);
+            }
             let clash = tx.query_one(
                 "SELECT 1 FROM device_codes WHERE user_code = ?1",
                 &[SqlValue::from(user_code.as_str())],
@@ -760,10 +766,16 @@ impl AuthStore {
                         && last_polled_at
                             .as_deref()
                             .is_some_and(|last| last > threshold.as_str());
+                    let next_interval = if too_fast {
+                        (interval_secs + 5).min(60)
+                    } else {
+                        interval_secs
+                    };
                     tx.execute(
-                        "UPDATE device_codes SET last_polled_at = ?2 WHERE device_code_hash = ?1",
+                        "UPDATE device_codes SET interval_secs = ?2, last_polled_at = ?3 WHERE device_code_hash = ?1",
                         &[
                             SqlValue::from(code_hash.as_str()),
+                            SqlValue::from(next_interval),
                             SqlValue::from(now_str.as_str()),
                         ],
                     )?;

@@ -7,7 +7,7 @@ use quadratique_server::catalog::{
     ClaimsHeld, FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, HumanOnly, KeyReserved,
     WorkspaceInitInput,
 };
-use quadratique_server::domain::Binding;
+use quadratique_server::domain::{Binding, Caller};
 use quadratique_server::git::{default_branch, environment};
 use serde_json::{Map, Value, json};
 
@@ -15,6 +15,8 @@ use crate::agents_line;
 use crate::background;
 use crate::caller;
 use crate::commands::{self, Refusal, refused};
+use crate::config::RemoteWorkspace;
+use crate::login;
 use crate::shipped;
 
 struct SkillFile {
@@ -370,11 +372,14 @@ enum ProjectStep {
 struct Plan {
     root: PathBuf,
     client: Option<caller::Client>,
+    remote: Option<(RemoteWorkspace, Caller)>,
     skills: Vec<(File, &'static str)>,
     agents: File,
     project: ProjectStep,
     dry_run: bool,
 }
+
+type Connected = (caller::Client, Option<(RemoteWorkspace, Caller)>);
 
 pub async fn init(request: WorkspaceInitInput) -> Result<Value, Refusal<InitFailure>> {
     apply(check(request).await?).await
@@ -382,11 +387,17 @@ pub async fn init(request: WorkspaceInitInput) -> Result<Value, Refusal<InitFail
 
 /// The server to ask about projects. A dry run asks only a server that already runs, so that it
 /// writes nothing; when there is none it says why.
-async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFailure> {
+async fn server(dry_run: bool) -> Result<Result<Connected, String>, CallFailure> {
     if !dry_run {
-        return crate::remote()
+        return crate::remote_with_target()
             .await
-            .map(Ok)
+            .map(|(client, target, caller)| {
+                let remote = match target {
+                    caller::Target::Remote(ws) => Some((ws, caller)),
+                    caller::Target::Local(_) => None,
+                };
+                Ok((client, remote))
+            })
             .map_err(|error| error.for_a_command(&crate::route::McpTool::Absent));
     }
     let caller = caller::detect(Binding::Cli)
@@ -397,7 +408,10 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFai
             Err(error) => return Ok(Err(error.to_string())),
         }
     {
-        return Ok(caller::client(&caller, &caller::Target::Remote(workspace)));
+        return Ok(
+            caller::client(&caller, &caller::Target::Remote(workspace.clone()))
+                .map(|client| (client, Some((workspace, caller)))),
+        );
     }
     let home = match commands::existing_home() {
         Ok(Some(home)) => home,
@@ -412,7 +426,7 @@ async fn server(dry_run: bool) -> Result<Result<caller::Client, String>, CallFai
         Ok(endpoint) => endpoint,
         Err(why) => return Ok(Err(why)),
     };
-    Ok(caller::client(&caller, &caller::Target::Local(endpoint)))
+    Ok(caller::client(&caller, &caller::Target::Local(endpoint)).map(|client| (client, None)))
 }
 
 /// The server of this home that answers on its socket with this build's interface, or why a dry run asks none.
@@ -508,12 +522,13 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, Refusal<InitFailure>
             .into());
         }
     }
-    let client = match server(dry_run).await? {
-        Ok(client) => client,
+    let (client, remote_target) = match server(dry_run).await? {
+        Ok(connected) => connected,
         Err(reason) => {
             return Ok(Plan {
                 root,
                 client: None,
+                remote: None,
                 skills,
                 agents,
                 project: ProjectStep::NotLookedUp(reason),
@@ -598,6 +613,7 @@ async fn check(request: WorkspaceInitInput) -> Result<Plan, Refusal<InitFailure>
     Ok(Plan {
         root,
         client: Some(client),
+        remote: remote_target,
         skills,
         agents,
         project,
@@ -853,6 +869,14 @@ async fn create_project(plan: &Plan, progress: &mut Progress) -> Result<Value, C
         ) => match client.invoke("project.create", checked_input).await {
             Outcome::Value(value) => {
                 progress.done.push(format!("created the project {key}"));
+                if let Some((ws, caller)) = &plan.remote
+                    && let Err(msg) = login::refresh_remote_cache(caller, ws).await
+                {
+                    progress.warnings.push(format!(
+                        "failed to refresh cached remotes for {}: {msg}",
+                        ws.url
+                    ));
+                }
                 let mut project = json!({
                     "key": value["key"],
                     "created": true,

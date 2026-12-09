@@ -1226,8 +1226,18 @@ async fn handle_device_start(auth: Arc<HostedAuth>, body: RequestBody) -> Respon
                 );
             }
             Err(AuthError::Conflict(_)) => continue,
-            Err(error) => {
-                return text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+            Err(AuthError::TooManyRequests) => {
+                let mut response = text_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many pending device logins; retry later",
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                return response;
+            }
+            Err(_) => {
+                return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
             }
         }
     }
@@ -1308,13 +1318,21 @@ async fn handle_device_page(
          <div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>\
          <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></div></form></body></html>"
     );
+    frame_deny_html_response(
+        html,
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    )
+}
+
+fn frame_deny_html_response(html: String, csp: &'static str) -> Response<ResponseBody> {
     let mut response = no_store_response(StatusCode::OK, "text/html; charset=utf-8", html);
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
-        ),
+        HeaderValue::from_static(csp),
     );
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     response
 }
 
@@ -1348,6 +1366,12 @@ async fn handle_device_approve(
     let Some(user_id) = identity.user_id else {
         return text_response(StatusCode::FORBIDDEN, "user authentication required");
     };
+    if identity.token_id.is_some() {
+        return text_response(
+            StatusCode::FORBIDDEN,
+            "device login must be approved from an interactive browser session",
+        );
+    }
     let Some(bytes) = read_bounded(body, 16 * 1024).await else {
         return text_response(StatusCode::BAD_REQUEST, "invalid request body");
     };
@@ -1401,13 +1425,7 @@ async fn handle_device_approve(
                     "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Quadratique Device Login</title></head>\
                      <body><h1>Device {word}</h1><p>Code <code>{escaped_code}</code> has been {word}. You can return to your terminal.</p></body></html>"
                 );
-                let mut response =
-                    no_store_response(StatusCode::OK, "text/html; charset=utf-8", html);
-                response.headers_mut().insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static("default-src 'none'"),
-                );
-                response
+                frame_deny_html_response(html, "default-src 'none'; frame-ancestors 'none'")
             }
         }
         Ok(false) => text_response(StatusCode::NOT_FOUND, "unknown or expired user code"),

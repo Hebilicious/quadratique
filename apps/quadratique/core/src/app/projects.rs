@@ -65,7 +65,11 @@ async fn create_project(
     if input.dangerously_take_key && !context.caller.is_human() {
         return Err(Failure::HumanOnly.into());
     }
-    let repository = context.caller.working_copy.repository.clone();
+    let repository = if context.caller.actor.principal.is_some() {
+        None
+    } else {
+        context.caller.working_copy.repository.clone()
+    };
     let default_branch = input
         .default_branch
         .or_else(|| {
@@ -193,13 +197,17 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
     if !context.caller.is_human() {
         return Err(Failure::HumanOnly.into());
     }
-    let repository = match (
-        input.bind_repository,
-        &context.caller.working_copy.repository,
-    ) {
-        (false, _) => None,
-        (true, Some(repository)) => Some(repository.clone()),
-        (true, None) => return Err(Failure::NoWorkingCopy.into()),
+    let repository = if context.caller.actor.principal.is_some() {
+        None
+    } else {
+        match (
+            input.bind_repository,
+            &context.caller.working_copy.repository,
+        ) {
+            (false, _) => None,
+            (true, Some(repository)) => Some(repository.clone()),
+            (true, None) => return Err(Failure::NoWorkingCopy.into()),
+        }
     };
     let remote = resolve_remote(
         context,

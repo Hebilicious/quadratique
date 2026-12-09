@@ -186,19 +186,35 @@ pub fn ensure_machine_id_in(dir: &Path) -> Option<String> {
     let path = dir.join(MACHINE_ID_FILE);
     ensure_regular_if_present(&path).ok()?;
     let id = generate_machine_id()?;
-    match create_private(&path) {
-        Ok(mut file) => {
-            if file
-                .write_all(format!("{id}\n").as_bytes())
-                .and_then(|()| file.sync_all())
-                .is_err()
-            {
-                let _ = std::fs::remove_file(&path);
-                return None;
+    let content = format!("{id}\n");
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).ok()?;
+    let tmp = dir.join(format!(".machine-id.tmp.{}", hex_lower(&nonce)));
+    let mut file = create_private(&tmp).ok()?;
+    if file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+        .is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    drop(file);
+    let linked = std::fs::hard_link(&tmp, &path);
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Some(id),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            if let Some(existing) = read_machine_id_in(dir) {
+                return Some(existing);
             }
-            Some(id)
+            if matches!(read_regular_file(&path), Ok(Some(_)))
+                && write_atomically(&path, content.as_bytes()).is_ok()
+            {
+                return Some(id);
+            }
+            None
         }
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => read_machine_id_in(dir),
         Err(_) => None,
     }
 }
@@ -211,9 +227,6 @@ pub fn load_workspaces_in(dir: &Path) -> Result<WorkspacesFile, ConfigError> {
     let Some(raw) = read_regular_file(&path)? else {
         return Ok(WorkspacesFile::default());
     };
-    if raw.trim().is_empty() {
-        return Ok(WorkspacesFile::default());
-    }
     serde_json::from_str(&raw).map_err(|error| ConfigError::Malformed {
         path,
         reason: error.to_string(),
@@ -318,7 +331,9 @@ pub fn resolve_workspace_in(
     let wanted = normalize_remote(raw_remote).unwrap_or_else(|| raw_remote.to_owned());
     let stored = match load_workspaces_in(dir) {
         Ok(stored) => stored,
-        Err(ConfigError::Io { error, .. }) if error.kind() == ErrorKind::PermissionDenied => {
+        Err(ConfigError::Io { path, error })
+            if path == dir && error.kind() == ErrorKind::PermissionDenied =>
+        {
             return Ok(None);
         }
         Err(err) => return Err(err),
@@ -374,6 +389,34 @@ fn generate_machine_id() -> Option<String> {
     Some(format!("mach_{}", hex_lower(&bytes)))
 }
 
+fn check_private_unix(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    what: &str,
+) -> Result<(), ConfigError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let uid = rustix::process::getuid().as_raw();
+        if meta.uid() != uid {
+            return Err(ConfigError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: format!("{what} is owned by another user"),
+            });
+        }
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(ConfigError::UnsafePath {
+                path: path.to_path_buf(),
+                reason: format!("{what} permissions are too permissive; expected private mode"),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, meta, what);
+    Ok(())
+}
+
 fn existing_private_dir(dir: &Path) -> Result<bool, ConfigError> {
     match std::fs::symlink_metadata(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
@@ -388,6 +431,7 @@ fn existing_private_dir(dir: &Path) -> Result<bool, ConfigError> {
                     reason: "expected a private directory, not a symlink".into(),
                 });
             }
+            check_private_unix(dir, &meta, "directory")?;
             Ok(true)
         }
     }
@@ -473,6 +517,23 @@ fn ensure_regular_if_present(path: &Path) -> Result<(), ConfigError> {
 }
 
 fn read_regular_file(path: &Path) -> Result<Option<String>, ConfigError> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                error,
+            });
+        }
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(ConfigError::UnsafePath {
+                    path: path.to_path_buf(),
+                    reason: "expected a regular file, not a symlink or special file".into(),
+                });
+            }
+        }
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -489,6 +550,7 @@ fn read_regular_file(path: &Path) -> Result<Option<String>, ConfigError> {
                     reason: "expected a regular file".into(),
                 });
             }
+            check_private_unix(path, &meta, "file")?;
             let mut text = String::new();
             file.read_to_string(&mut text)
                 .map_err(|error| ConfigError::Io {
@@ -643,5 +705,87 @@ mod tests {
         assert!(normalize_workspace_url("http://example.com").is_err());
         assert!(normalize_workspace_url("https://user@example.com").is_err());
         assert!(normalize_workspace_url("https://example.com?foo=bar").is_err());
+    }
+
+    #[test]
+    fn enforces_private_modes_rejects_empty_and_fifo_and_repairs_zero_byte_machine_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("quadratique");
+        let saved_path = save_workspace_in(
+            &dir,
+            "https://team.example.com",
+            WorkspaceEntry {
+                token: "qdt_alpha".into(),
+                token_label: None,
+                user: None,
+                remotes: vec!["https://github.com/Org/Repo".into()],
+            },
+        )
+        .unwrap();
+
+        std::fs::set_permissions(&saved_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = resolve_workspace_in(&dir, None, Some("https://github.com/Org/Repo"))
+            .expect_err("unreadable workspaces.json must fail closed");
+        assert!(matches!(denied, ConfigError::Io { .. }));
+
+        std::fs::set_permissions(&saved_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loose_file = resolve_workspace_in(&dir, None, Some("https://github.com/Org/Repo"))
+            .expect_err("0644 workspaces.json must be refused");
+        assert!(matches!(loose_file, ConfigError::UnsafePath { .. }));
+
+        std::fs::set_permissions(&saved_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let loose_dir = resolve_workspace_in(&dir, None, Some("https://github.com/Org/Repo"))
+            .expect_err("0755 config dir must be refused on read");
+        assert!(matches!(loose_dir, ConfigError::UnsafePath { .. }));
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&saved_path, "").unwrap();
+        assert!(matches!(
+            resolve_workspace_in(&dir, None, Some("https://github.com/Org/Repo")),
+            Err(ConfigError::Malformed { .. })
+        ));
+
+        std::fs::remove_file(&saved_path).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&saved_path)
+                .status()
+                .expect("mkfifo")
+                .success()
+        );
+        assert!(matches!(
+            load_workspaces_in(&dir),
+            Err(ConfigError::UnsafePath { .. })
+        ));
+        std::fs::remove_file(&saved_path).unwrap();
+
+        let machine_path = dir.join(MACHINE_ID_FILE);
+        create_private(&machine_path).unwrap();
+        let repaired = ensure_machine_id_in(&dir).expect("zero-byte machine-id repaired");
+        assert!(repaired.starts_with("mach_"));
+        assert_eq!(
+            ensure_machine_id_in(&dir).as_deref(),
+            Some(repaired.as_str())
+        );
+        assert_eq!(
+            std::fs::metadata(&machine_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        let blocked_home = tmp.path().join("blocked-home");
+        std::fs::create_dir_all(&blocked_home).unwrap();
+        std::fs::set_permissions(&blocked_home, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let sandbox_res = resolve_workspace_in(
+            &blocked_home.join("quadratique"),
+            None,
+            Some("https://github.com/Org/Repo"),
+        );
+        std::fs::set_permissions(&blocked_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(sandbox_res.unwrap(), None);
     }
 }

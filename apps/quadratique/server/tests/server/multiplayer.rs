@@ -1888,10 +1888,10 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
     .await;
     assert_eq!(page.status, 200);
     assert!(page.body.contains("AB23-CD45"));
-    assert!(
-        page.header("content-security-policy")
-            .is_some_and(|csp| csp.contains("form-action 'self'"))
-    );
+    assert!(page.header("content-security-policy").is_some_and(|csp| {
+        csp.contains("form-action 'self'") && csp.contains("frame-ancestors 'none'")
+    }));
+    assert_eq!(page.header("x-frame-options"), Some("DENY"));
 
     let started = raw_http(
         harness.served.address,
@@ -1948,6 +1948,12 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
     .await;
     assert_eq!(approved.status, 200, "{}", approved.body);
     assert!(approved.body.contains("Device approved"));
+    assert!(
+        approved
+            .header("content-security-policy")
+            .is_some_and(|csp| csp.contains("frame-ancestors 'none'"))
+    );
+    assert_eq!(approved.header("x-frame-options"), Some("DENY"));
 
     let exchanged = raw_http(
         harness.served.address,
@@ -1967,6 +1973,42 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
         .header("Authorization", &format!("Bearer {bearer}"))
         .unwrap();
     call(&api, "project.list", json!({})).await.unwrap();
+
+    let hosted_proj = harness
+        .client("/api")
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .unwrap()
+        .header("quadratique-repository", "/home/alice/client-repo/.git")
+        .unwrap();
+    let created_hosted = call(
+        &hosted_proj,
+        "project.create",
+        json!({
+            "key": "HST",
+            "name": "Hosted No Path",
+            "remote": "https://github.com/Org/HostedNoPath.git"
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        created_hosted["repository"].is_null(),
+        "hosted project must not store client path: {created_hosted}"
+    );
+
+    let bearer_approve = raw_http(
+        harness.served.address,
+        "POST",
+        "/auth/device/approve",
+        &[
+            ("Authorization", &format!("Bearer {bearer}")),
+            ("Origin", &harness.origin),
+            ("Content-Type", "application/json"),
+        ],
+        &json!({ "userCode": "ABCD-EFGH", "approve": true }).to_string(),
+    )
+    .await;
+    assert_eq!(bearer_approve.status, 403);
 
     let started2 = raw_http(
         harness.served.address,

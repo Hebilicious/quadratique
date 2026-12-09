@@ -12,6 +12,9 @@ use crate::caller::{self, Target};
 use crate::commands::{self, refused};
 use crate::config::{self, RemoteWorkspace, WorkspaceEntry};
 
+const MAX_DEVICE_EXPIRES_IN_SECS: u64 = 3600;
+const MAX_DEVICE_INTERVAL_SECS: u64 = 60;
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceStartResponse {
@@ -147,22 +150,19 @@ async fn device_code_flow(
         let _ = commands::open_in_browser(&started.verification_uri_complete).await;
     }
 
-    let deadline = Instant::now() + Duration::from_secs(started.expires_in.max(1));
-    let mut interval_secs = started.interval;
+    let (expires_in, mut interval_secs) = clamp_device_timing(started.expires_in, started.interval);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(expires_in))
+        .ok_or_else(|| refused(Kind::Internal, "Device login expiration overflow."))?;
     let poll_url = format!("{base_url}/auth/device/token");
     let poll_body = json!({ "deviceCode": started.device_code }).to_string();
 
     loop {
-        if Instant::now() >= deadline {
+        let Some(wait) = bounded_poll_wait(deadline, Instant::now(), interval_secs) else {
             return Err(refused(
                 Kind::Unavailable,
                 "Device login code expired before approval. Run `quadratique login` again.",
             ));
-        }
-        let wait = if interval_secs == 0 {
-            Duration::from_millis(20)
-        } else {
-            Duration::from_secs(interval_secs) + Duration::from_millis(50)
         };
         tokio::time::sleep(wait).await;
 
@@ -189,7 +189,9 @@ async fn device_code_flow(
             match err.error.as_str() {
                 "authorization_pending" => continue,
                 "slow_down" => {
-                    interval_secs = interval_secs.saturating_add(5);
+                    interval_secs = interval_secs
+                        .saturating_add(5)
+                        .min(MAX_DEVICE_INTERVAL_SECS);
                     continue;
                 }
                 "access_denied" => {
@@ -241,4 +243,61 @@ pub fn remotes_from_project_list(value: &Value) -> Vec<String> {
         .filter_map(|project| project["remote"].as_str())
         .filter_map(normalize_remote)
         .collect()
+}
+
+pub async fn refresh_remote_cache(
+    caller: &quadratique_server::domain::Caller,
+    workspace: &RemoteWorkspace,
+) -> Result<(), String> {
+    let remotes = fetch_canonical_remotes(caller, workspace)
+        .await
+        .map_err(|error| error.message)?;
+    config::update_workspace_remotes(&workspace.url, remotes).map_err(|error| error.to_string())
+}
+
+fn clamp_device_timing(expires_in: u64, interval_secs: u64) -> (u64, u64) {
+    (
+        expires_in.clamp(1, MAX_DEVICE_EXPIRES_IN_SECS),
+        interval_secs.min(MAX_DEVICE_INTERVAL_SECS),
+    )
+}
+
+fn bounded_poll_wait(deadline: Instant, now: Instant, interval_secs: u64) -> Option<Duration> {
+    let remaining = deadline.checked_duration_since(now)?;
+    if remaining.is_zero() {
+        return None;
+    }
+    let raw = if interval_secs == 0 {
+        Duration::from_millis(20)
+    } else {
+        Duration::from_secs(interval_secs) + Duration::from_millis(50)
+    };
+    Some(raw.min(remaining))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{
+        MAX_DEVICE_EXPIRES_IN_SECS, MAX_DEVICE_INTERVAL_SECS, bounded_poll_wait,
+        clamp_device_timing,
+    };
+
+    #[test]
+    fn device_timing_clamps_extreme_server_values_and_wait() {
+        assert_eq!(
+            clamp_device_timing(u64::MAX, u64::MAX),
+            (MAX_DEVICE_EXPIRES_IN_SECS, MAX_DEVICE_INTERVAL_SECS)
+        );
+        assert_eq!(clamp_device_timing(0, 0), (1, 0));
+
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(2);
+        assert_eq!(
+            bounded_poll_wait(deadline, now, 60),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(bounded_poll_wait(deadline, deadline, 5), None);
+    }
 }

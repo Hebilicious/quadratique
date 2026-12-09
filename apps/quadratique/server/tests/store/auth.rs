@@ -722,12 +722,28 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
         })
         .await
         .unwrap();
-    assert_eq!(p3, DevicePollOutcome::AuthorizationPending);
+    assert_eq!(p3, DevicePollOutcome::SlowDown);
+
+    let p4 = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-1",
+                "qdt_sec1",
+                "cli",
+                plus_seconds(t0, 22),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(p4, DevicePollOutcome::AuthorizationPending);
 
     let approved = board
         .store
         .auth_write(move |db| {
-            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", true, plus_seconds(t0, 8))
+            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", true, plus_seconds(t0, 23))
         })
         .await
         .unwrap();
@@ -736,7 +752,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
     let second_decide = board
         .store
         .auth_write(move |db| {
-            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", false, plus_seconds(t0, 8))
+            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", false, plus_seconds(t0, 23))
         })
         .await
         .unwrap();
@@ -751,7 +767,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
                 "tok-1",
                 "qdt_sec1",
                 "cli",
-                plus_seconds(t0, 9),
+                plus_seconds(t0, 24),
             )
         })
         .await
@@ -771,7 +787,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
                 "tok-replay",
                 "qdt_sec_r",
                 "cli",
-                plus_seconds(t0, 10),
+                plus_seconds(t0, 25),
             )
         })
         .await
@@ -780,7 +796,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
 
     let verified = board
         .store
-        .auth_read(move |db| AuthStore::verify_token(db, "qdt_sec1", plus_seconds(t0, 10)))
+        .auth_read(move |db| AuthStore::verify_token(db, "qdt_sec1", plus_seconds(t0, 25)))
         .await
         .unwrap()
         .expect("token verifies");
@@ -900,7 +916,7 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
     board
         .store
         .auth_write(move |db| {
-            for i in 0..1030 {
+            for i in 0..1024 {
                 let code = format!("dc-{i}");
                 let uc = format!("{:04X}{:04X}", i / 100, i % 100 + 1000);
                 AuthStore::create_device_code(
@@ -919,6 +935,24 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
         })
         .await
         .unwrap();
+    let over_cap = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dc-over-cap",
+                    user_code: "ZZZZ9999",
+                    token_label: None,
+                    interval_secs: 0,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 1200),
+                },
+            )
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(over_cap, AuthError::TooManyRequests));
     let count: i64 = board
         .store
         .auth_read(|db| {
@@ -931,4 +965,21 @@ async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
         .await
         .unwrap();
     assert_eq!(count, 1024);
+    assert_eq!(
+        board
+            .store
+            .auth_write(move |db| {
+                AuthStore::exchange_device_code(
+                    db,
+                    "dc-0",
+                    "tok-c0",
+                    "qdt_secc0",
+                    "cli",
+                    plus_seconds(t0, 1),
+                )
+            })
+            .await
+            .unwrap(),
+        DevicePollOutcome::AuthorizationPending
+    );
 }

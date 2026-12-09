@@ -100,7 +100,3 @@ pub(crate) async fn remote_with_target() -> Result<
     let client = caller::client(&caller, &target).map_err(RemoteError::Client)?;
     Ok((client, target, caller))
 }
-
-pub(crate) async fn remote() -> Result<caller::Client, RemoteError> {
-    remote_with_target().await.map(|(client, _, _)| client)
-}

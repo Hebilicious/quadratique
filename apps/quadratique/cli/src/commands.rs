@@ -711,8 +711,17 @@ async fn rebind(input: ProjectRebindInput) -> Result<Value, Refusal<RebindFailur
         .map_err(|error| Refusal::Call(error.for_a_command(&crate::route::McpTool::Absent)))?;
     let remote = input.remote.or_else(|| caller.working_copy.remote.clone());
     let bind_repository = match (&target, &caller.working_copy.repository) {
+        (caller::Target::Remote(_), _) => {
+            if remote.is_none() {
+                return Err(Refusal::Call(refused(
+                    Kind::InvalidInput,
+                    "Could not detect a git remote here. Pass --remote <url> to rebind a hosted project.",
+                )));
+            }
+            false
+        }
         (caller::Target::Local(_), Some(_)) => true,
-        (caller::Target::Local(_), None) | (caller::Target::Remote(_), _) => remote.is_none(),
+        (caller::Target::Local(_), None) => remote.is_none(),
     };
     let mut payload = Map::new();
     payload.insert("project".into(), json!(input.project));
@@ -730,9 +739,12 @@ async fn rebind(input: ProjectRebindInput) -> Result<Value, Refusal<RebindFailur
     {
         acid_cat_core::Outcome::Value(value) => {
             if let caller::Target::Remote(ws) = target
-                && let Ok(remotes) = login::fetch_canonical_remotes(&caller, &ws).await
+                && let Err(msg) = login::refresh_remote_cache(&caller, &ws).await
             {
-                let _ = config::update_workspace_remotes(&ws.url, remotes);
+                eprintln!(
+                    "warning: rebound project, but failed to refresh cached workspace remotes for {}: {msg}",
+                    ws.url
+                );
             }
             Ok(value)
         }

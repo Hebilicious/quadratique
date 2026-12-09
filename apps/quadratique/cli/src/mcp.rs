@@ -16,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home};
 use crate::caller::Target;
-use crate::{caller, commands, config};
+use crate::config::RemoteWorkspace;
+use crate::{caller, commands, config, login};
 
 const TARGET: &str = "mcp";
 
@@ -129,7 +130,7 @@ impl Upstream {
     }
 
     async fn send(&self, caller: &Caller, id: &str, input: &Value) -> RunResult<Value, Value> {
-        let client = self
+        let (client, remote) = self
             .client(caller)
             .await
             .map_err(Unreached::into_run_error)?;
@@ -138,7 +139,18 @@ impl Upstream {
             .await
             .map_err(|lost| Defect::new(lost.for_a_tool()))?;
         match outcome {
-            Outcome::Value(value) => Ok(value),
+            Outcome::Value(value) => {
+                if matches!(id, "project.create" | "project.update")
+                    && let Some(ws) = remote
+                    && let Err(msg) = login::refresh_remote_cache(caller, &ws).await
+                {
+                    eprintln!(
+                        "quadratique mcp: failed to refresh cached remotes for {}: {msg}",
+                        ws.url
+                    );
+                }
+                Ok(value)
+            }
             Outcome::Failure(failure) => Err(RunError::Failure(failure)),
             Outcome::CallFailure(failure) => Err(RunError::Defect(Defect::new(format!(
                 "the server answered {}: {}",
@@ -148,29 +160,36 @@ impl Upstream {
         }
     }
 
-    async fn client(&self, caller: &Caller) -> Result<caller::Client, Unreached> {
-        let target = match config::resolve_workspace(caller.working_copy.remote.as_deref()) {
-            Ok(Some(workspace)) => Target::Remote(workspace),
-            Ok(None) => {
-                let owned;
-                let home = match &self.home {
-                    Some(home) => home,
-                    None => {
-                        owned = commands::home()
-                            .map_err(|error| Unreached::Defect(Defect::new(error.to_string())))?;
-                        &owned
-                    }
-                };
-                let endpoint = background::find(home).await.map_err(|error| match error {
-                    background::LifeError::NoServer => Unreached::NoServer,
-                    error => Unreached::Defect(Defect::new(error.to_string())),
-                })?;
-                Target::Local(endpoint)
-            }
-            Err(error) => return Err(Unreached::Defect(Defect::new(error.to_string()))),
-        };
+    async fn client(
+        &self,
+        caller: &Caller,
+    ) -> Result<(caller::Client, Option<RemoteWorkspace>), Unreached> {
+        let (target, remote) =
+            match config::resolve_workspace(caller.working_copy.remote.as_deref()) {
+                Ok(Some(workspace)) => (Target::Remote(workspace.clone()), Some(workspace)),
+                Ok(None) => {
+                    let owned;
+                    let home = match &self.home {
+                        Some(home) => home,
+                        None => {
+                            owned = commands::home().map_err(|error| {
+                                Unreached::Defect(Defect::new(error.to_string()))
+                            })?;
+                            &owned
+                        }
+                    };
+                    let endpoint = background::find(home).await.map_err(|error| match error {
+                        background::LifeError::NoServer => Unreached::NoServer,
+                        error => Unreached::Defect(Defect::new(error.to_string())),
+                    })?;
+                    (Target::Local(endpoint), None)
+                }
+                Err(error) => return Err(Unreached::Defect(Defect::new(error.to_string()))),
+            };
         let caller = caller::with_machine_id(caller.clone());
-        caller::client(&caller, &target).map_err(|error| Unreached::Defect(Defect::new(error)))
+        caller::client(&caller, &target)
+            .map(|client| (client, remote))
+            .map_err(|error| Unreached::Defect(Defect::new(error)))
     }
 
     fn unreached(&self, unreached: Unreached) -> CallFailure {
@@ -234,7 +253,7 @@ impl Provider for Upstream {
     ) -> BoxFuture<'a, Result<Vec<(String, Availability)>, CallFailure>> {
         async move {
             match self.client(&self.session.caller()).await {
-                Ok(client) => Provider::capabilities(&client.http(), cancel).await,
+                Ok((client, _)) => Provider::capabilities(&client.http(), cancel).await,
                 Err(unreached) => Err(self.unreached(unreached)),
             }
         }
@@ -258,7 +277,7 @@ impl Provider for Upstream {
     ) -> BoxFuture<'a, Result<OccurrenceStream, CallFailure>> {
         async move {
             match self.client(&self.session.caller()).await {
-                Ok(client) => Provider::subscribe(&client.http(), id, input, options).await,
+                Ok((client, _)) => Provider::subscribe(&client.http(), id, input, options).await,
                 Err(unreached) => Err(self.unreached(unreached)),
             }
         }
@@ -267,7 +286,8 @@ impl Provider for Upstream {
 }
 
 pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
-    let app = application(Arc::new(upstream))?;
+    let is_remote = upstream.home.is_none();
+    let app = application(Arc::new(upstream), is_remote)?;
     let options = McpStdioOptions {
         // The tools list no output schema, and each answer comes as its JSON text only.
         text_only: true,
@@ -280,9 +300,18 @@ pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
 
 /// The catalog's application: `server.start` runs in this process, and every other capability and event is forwarded
 /// to `upstream`. The MCP server serves the target `mcp` of it.
-fn application(upstream: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<String>> {
+fn application(
+    upstream: Arc<dyn Provider>,
+    is_remote: bool,
+) -> Result<Arc<Application<()>>, Vec<String>> {
     catalog::application()
-        .capability(catalog::server_start().run(|input, _| async move {
+        .capability(catalog::server_start().run(move |input, _| async move {
+            if is_remote {
+                return acid_cat_core::fail_call(CallFailure::new(
+                    Kind::InvalidInput,
+                    "This MCP session targets a hosted workspace; no local server is needed.",
+                ));
+            }
             if input.foreground.unwrap_or_default() {
                 return acid_cat_core::fail_call(CallFailure::new(
                     Kind::InvalidInput,
@@ -433,7 +462,8 @@ mod tests {
     #[test]
     fn the_tools_are_the_catalog_of_the_mcp_target_that_the_server_serves_but_for_their_outputs() {
         let nowhere = crate::forward::server(crate::route::McpTools::of(&json!({})));
-        let forwarded = super::application(nowhere).expect("the forwarding application builds");
+        let forwarded =
+            super::application(nowhere, false).expect("the forwarding application builds");
         let served = quadratique_server::app::application().expect("the server's application");
         let (forwarded, served) = (
             forwarded.target_catalog(super::TARGET),
