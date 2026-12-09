@@ -407,7 +407,7 @@ mod in_process {
     #[tokio::test]
     async fn a_repeated_claim_answers_with_its_own_claim_when_others_write_right_after_it() {
         let home = crate::support::private_home();
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let app = application().expect("the application");
         let open =
             |who: Caller| Session::open(&app, "socket", Arc::new(Context::new(store.clone(), who)));

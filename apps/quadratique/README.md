@@ -649,8 +649,8 @@ a label, and no token can take the name of one of the server's own actors, `quad
 once, and answers `"revoked": false` when no token had the label. It does not delete the file.
 
 The server keeps only the SHA-256 of each value, with its label and date, in `credentials.json`
-beside `workspace.db` (mode `0600`). It is not in the store, so restoring a backup of
-`workspace.db` brings back no revoked token. Restoring a copy of `credentials.json` brings back
+beside `workspace.sqlite` (mode `0600`). It is not in the store, so restoring a backup of
+`workspace.sqlite` brings back no revoked token. Restoring a copy of `credentials.json` brings back
 the tokens it lists, including ones you revoked after the copy was made: after you restore one,
 revoke every token it lists and create new ones. A `credentials.json` that is not a credentials
 file stops the server from starting, with a message that names it.
@@ -853,8 +853,7 @@ written, in `history query` and in its web app. Update each repository's skill w
 `upgrade` writes into no repository, because a repository may take changes only through a branch
 and a pull request. Its answer has a `skills` report, which the new binary makes. It starts no
 server: when one answers on the home's socket, the server lists the projects; otherwise, when a store
-exists, the command reads it once, read-only, and the store engine may leave its lock file
-(`.workspace.db-lock`) beside it, which the engine creates for any reader. Then it reads the main
+exists, the command reads it once, read-only. Then it reads the main
 checkout of each project's repository, as `quadratique init --dry-run` does. It lists
 
 - `current`: the repositories whose skill is this build's;
@@ -890,27 +889,43 @@ The store stays in the data folder (see "Backups"); remove that folder too to de
 
 ## Backups
 
-The whole store is one file, `workspace.db`, in `~/.local/share/quadratique/`
+The whole store is one SQLite file, `workspace.sqlite`, in `~/.local/share/quadratique/`
 (`$XDG_DATA_HOME/quadratique/` when `XDG_DATA_HOME` is set, or the folder `QUADRATIQUE_HOME` names).
 Run the commands below in a shell with the same `XDG_DATA_HOME` and `QUADRATIQUE_HOME` as your
-other commands: otherwise they act on another store. To back the store up, stop the server, check
-that it stopped, and copy the file that `server status` names:
+other commands: otherwise they act on another store. To back the store up without stopping the server,
+export a portable JSONL bundle or verify the store:
+
+```sh
+quadratique store export /path/to/backups/bundle-$(date +%F).jsonl
+quadratique store verify
+```
+
+To restore or migrate from a bundle (or from a legacy DoltLite `workspace.db` using `quadratique-migrate-doltlite`):
+
+```sh
+quadratique server stop
+quadratique store import /path/to/backups/bundle-$(date +%F).jsonl --force
+```
+
+To copy the raw file instead, stop the server first, check that it stopped, and copy `workspace.sqlite`:
 
 ```sh
 quadratique server stop
 quadratique server status      # must say "running": false; note the path under "database"
-cp "<the database path from server status>" /path/to/backups/workspace-$(date +%F).db
+cp "<the database path from server status>" /path/to/backups/workspace-$(date +%F).sqlite
 ```
 
 `quadratique server stop` stops the server whoever started it; a unit with `Restart=on-failure`
 does not restart a server that stopped this way. While the server is stopped, an agent that needs
-it starts it again (`quadratique server start`, or the MCP tool `server.start`), so copy the file
-when no agent is working. There is no backup command.
+it starts it again (`quadratique server start`, or the MCP tool `server.start`), so copy over or import
+when no agent is working.
 
-To restore, stop the server the same way, check that it stopped, and copy a backup over the
+To restore a raw copy, stop the server the same way, check that it stopped, and copy a backup over the
 file that `server status` names. Never copy over the file while a server runs: the server then fails with
 "database disk image is malformed" and the store does not open, until you stop the server and
 copy the backup over it again. The backup file itself is not harmed.
+
+Legacy DoltLite `workspace.db` files are untouched when you upgrade: run `quadratique-migrate-doltlite path/to/workspace.db bundle.jsonl && quadratique store import bundle.jsonl` to import full history into `workspace.sqlite`.
 
 ## License
 

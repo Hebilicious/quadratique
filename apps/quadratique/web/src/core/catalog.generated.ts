@@ -4066,6 +4066,52 @@ function checkSavedViewFilter(value: unknown, path: Path, issues: Issues): boole
   return issues.length === count;
 }
 
+function checkWorkspaceExportInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (Object.hasOwn(value, "output")) {
+      const value1 = value["output"];
+      if (!(typeof value1 === "string")) report(issues, [...path, "output"], "must be a string");
+      if (typeof value1 === "string") {
+        if (Array.from(value1).length < 1) report(issues, [...path, "output"], "must have at least 1 characters");
+        if (Array.from(value1).length > 4096) report(issues, [...path, "output"], "must have at most 4096 characters");
+      }
+    }
+    for (const key2 of Object.keys(value)) {
+      if (!(["output"].includes(key2))) {
+        report(issues, [...path, key2], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkWorkspaceImportInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (Object.hasOwn(value, "force")) {
+      const value1 = value["force"];
+      if (!(typeof value1 === "boolean")) report(issues, [...path, "force"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "input")) {
+      const value2 = value["input"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "input"], "must be a string");
+      if (typeof value2 === "string") {
+        if (Array.from(value2).length < 1) report(issues, [...path, "input"], "must have at least 1 characters");
+        if (Array.from(value2).length > 4096) report(issues, [...path, "input"], "must have at most 4096 characters");
+      }
+    }
+    for (const key3 of Object.keys(value)) {
+      if (!(["force","input"].includes(key3))) {
+        report(issues, [...path, key3], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
 function checkWorkspaceInitInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -5139,6 +5185,24 @@ export const FailureTooManyViews = app.withJsonSchema(
 );
 export type FailureTooManyViews = typeof FailureTooManyViews.Type;
 
+export const WorkspaceExportInput = app.withJsonSchema(
+  checked(Schema.Struct({ "output": Schema.optionalKey(Schema.String.annotate({ "description": "Destination file path, or `-` with `--output -` (omitted writes to standard output)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))) }).annotate({ "title": "WorkspaceExportInput" }), checkWorkspaceExportInput),
+  { "additionalProperties":false,"properties":{"output":{"description":"Destination file path, or `-` with `--output -` (omitted writes to standard output).","maxLength":4096,"minLength":1,"type":"string"}},"title":"WorkspaceExportInput","type":"object", $defs },
+);
+export type WorkspaceExportInput = typeof WorkspaceExportInput.Type;
+
+export const WorkspaceImportInput = app.withJsonSchema(
+  checked(Schema.Struct({ "force": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Replace an existing SQLite store atomically." })), "input": Schema.optionalKey(Schema.String.annotate({ "description": "Source JSONL bundle path, or `-` with `--input -` (omitted reads from standard input)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))) }).annotate({ "title": "WorkspaceImportInput" }), checkWorkspaceImportInput),
+  { "additionalProperties":false,"properties":{"force":{"description":"Replace an existing SQLite store atomically.","type":"boolean"},"input":{"description":"Source JSONL bundle path, or `-` with `--input -` (omitted reads from standard input).","maxLength":4096,"minLength":1,"type":"string"}},"title":"WorkspaceImportInput","type":"object", $defs },
+);
+export type WorkspaceImportInput = typeof WorkspaceImportInput.Type;
+
+export const WorkspaceImportOutput = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "StoreImport" }),
+  { "title":"StoreImport","type":"object", $defs },
+);
+export type WorkspaceImportOutput = typeof WorkspaceImportOutput.Type;
+
 export const WorkspaceInitInput = app.withJsonSchema(
   checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from a project that currently holds or reserves it.", "default": false })), "default-branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "dry-run": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Write nothing, and answer what init would do." })), "key": Schema.optionalKey(Schema.String.annotate({ "description": "The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))), "name": Schema.optionalKey(Schema.String.annotate({ "description": "The project's name. Default: its key." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))) }).annotate({ "title": "WorkspaceInitInput" }), checkWorkspaceInitInput),
   { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from a project that currently holds or reserves it.","type":"boolean"},"default-branch":{"description":"The branch whose commits are merged work.","maxLength":255,"minLength":1,"type":"string"},"dry-run":{"description":"Write nothing, and answer what init would do.","type":"boolean"},"key":{"description":"The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything.","maxLength":100,"minLength":1,"type":"string"},"name":{"description":"The project's name. Default: its key.","maxLength":100,"minLength":1,"type":"string"}},"title":"WorkspaceInitInput","type":"object", $defs },
@@ -5168,6 +5232,12 @@ export const WorkspaceInstructionsOutput = app.withJsonSchema(
   { "properties":{"actor":{"$ref":"#/$defs/Actor"},"branch":{"type":"string"},"project":{"$ref":"#/$defs/ProjectKey"},"text":{"maxLength":4000,"minLength":1,"type":"string"},"worktree":{"maxLength":4096,"minLength":1,"type":"string"}},"required":["text","actor"],"title":"Instructions","type":"object", $defs },
 );
 export type WorkspaceInstructionsOutput = typeof WorkspaceInstructionsOutput.Type;
+
+export const WorkspaceVerifyOutput = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "StoreVerify" }),
+  { "title":"StoreVerify","type":"object", $defs },
+);
+export type WorkspaceVerifyOutput = typeof WorkspaceVerifyOutput.Type;
 
 export const IssueChangedInput = app.withJsonSchema(
   checked(Schema.Struct({ "issue": Schema.optionalKey(Schema.suspend((): Schema.Codec<IssueId> => IssueId).annotate({ "description": "Only changes to this issue. A commit that changes only a project is not sent." })), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Only changes to this project: its issues, and its own members. Default: every project." })) }).annotate({ "title": "IssueChangedInput" }), checkIssueChangedInput),
@@ -5322,7 +5392,7 @@ export const mcpServe = {
 
 export const programUpgrade = {
   id: "program.upgrade",
-  "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
+  "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only.",
   "audience": ["cli"],
   input: ProgramUpgradeInput,
   output: ProgramUpgradeOutput,
@@ -5461,6 +5531,22 @@ export const viewSave = {
   failures: [FailureNameTaken, FailureNotFound, FailureRenamed, FailureTooManyViews],
 } as const;
 
+export const workspaceExport = {
+  id: "workspace.export",
+  "description": "Export the store at the active Quadratique home to a portable JSONL bundle (current state plus full event history). Writes to `output`, or standard output when omitted or `--output -`. Safe to run with or without a running server.",
+  "readOnly": true,
+  "audience": ["cli"],
+  input: WorkspaceExportInput,
+} as const;
+
+export const workspaceImport = {
+  id: "workspace.import",
+  "description": "Import a portable JSONL bundle (from `store export` or `quadratique-migrate-doltlite`) into this home's SQLite store. Refuses while a server of this home runs, and refuses an existing SQLite store unless `force` is passed. Reads from `input`, or standard input when omitted or `--input -`.",
+  "audience": ["cli"],
+  input: WorkspaceImportInput,
+  output: WorkspaceImportOutput,
+} as const;
+
 export const workspaceInit = {
   id: "workspace.init",
   "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
@@ -5487,6 +5573,14 @@ export const workspaceInstructions = {
   output: WorkspaceInstructionsOutput,
 } as const;
 
+export const workspaceVerify = {
+  id: "workspace.verify",
+  "description": "Verify the SQLite store at the active Quadratique home (`PRAGMA quick_check(1)`, latest snapshot tail replay, and full event-log replay when event 1 is present). Runs read-only.",
+  "readOnly": true,
+  "audience": ["cli"],
+  output: WorkspaceVerifyOutput,
+} as const;
+
 export const issueChanged = {
   id: "issue.changed",
   "description": "A database commit changed issues or projects. The occurrence gives the commit, its author, the new summary of each issue whose summary changed, at most 500, and the keys of the projects whose own members the commit changed: after one, read `project.list` again. Computed members count: resolving a blocker lists the issues that became ready. With `cut`, the commit changed more: read `project.list` again, and the issues with `issue.list` or the changes with `history.query` from `commit`. After an occurrence with `truncated`, occurrences were skipped: read `project.list` again, and the board with `issue.list` or the changes since the last commit seen with `history.query`. A subscription with `issue` gets only the commits that change that issue, with that issue alone in `issues` and `projects` empty; one with `project`, or with no filter, also gets the commits that change only a project. The cursor is the commit: a subscription that resumes with it gets every later commit.",
@@ -5504,7 +5598,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceInit, workspaceInitText, workspaceInstructions],
+  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
   events: [issueChanged, viewChanged],
 } as const;
 
@@ -5516,7 +5610,7 @@ export const application = {
       "surfaces": [
         "cli"
       ],
-      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
+      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.*`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
       "options": {
         "cli": {
           "aliases": {
@@ -5561,6 +5655,21 @@ export const application = {
             },
             "show": {
               "capability": "issue.get"
+            },
+            "store export": {
+              "arguments": [
+                "output"
+              ],
+              "capability": "workspace.export"
+            },
+            "store import": {
+              "arguments": [
+                "input"
+              ],
+              "capability": "workspace.import"
+            },
+            "store verify": {
+              "capability": "workspace.verify"
             },
             "upgrade": {
               "capability": "program.upgrade"

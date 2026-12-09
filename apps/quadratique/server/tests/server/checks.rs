@@ -115,7 +115,8 @@ impl Board {
 
     async fn open_every(statuses: &[(&str, &str)], checks: Option<&str>, every: Duration) -> Board {
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
+        let store =
+            Store::open(directory.path().join("workspace.sqlite")).expect("the store opens");
         let repository = Repository::new();
         git(
             &repository.root,

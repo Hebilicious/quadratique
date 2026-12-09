@@ -64,7 +64,7 @@ impl Board {
         } else {
             project_workflows(&view.projects()?)?
         };
-        Self::build(&stored, &ends, projects, Some(view))
+        Self::build(&stored, &ends, projects)
     }
 
     pub(crate) fn from_graph<'a>(
@@ -77,14 +77,13 @@ impl Board {
         } else {
             project_workflows(projects)?
         };
-        Self::build(stored, &ends, projects, None)
+        Self::build(stored, &ends, projects)
     }
 
     fn build(
         stored: &store::Graph,
         ends: &BTreeSet<&str>,
         projects: BTreeMap<String, (Workflow, Option<String>)>,
-        view: Option<&View<'_>>,
     ) -> Result<Board, Refused> {
         let mut graph = WaitGraph::default();
         let mut stacked = BTreeMap::new();
@@ -109,12 +108,6 @@ impl Board {
                     None if stage == Stage::InReview && node.last_claim_branch.is_some() => {
                         node.last_claim_branch.clone()
                     }
-                    None if stage == Stage::InReview => match view {
-                        Some(view) if !view.is_v7() => {
-                            view.last_claim(&node.id)?.map(|(branch, _)| branch)
-                        }
-                        _ => None,
-                    },
                     None => None,
                 };
                 stacked.insert(

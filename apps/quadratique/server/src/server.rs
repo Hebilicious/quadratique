@@ -51,7 +51,7 @@ pub const SOCKET_AUTHORITY: &str = "quadratique.invalid";
 pub fn base_over_socket() -> String {
     format!("http://{SOCKET_AUTHORITY}{BASE}")
 }
-pub(crate) const DATABASE_FILE: &str = "workspace.db";
+pub(crate) const DATABASE_FILE: &str = "workspace.sqlite";
 pub const LOCK_FILE: &str = "server.lock";
 const DIRECTORY: &str = "quadratique";
 /// How long a server may take to start: a command waits this long for the server it started, and a server waits
@@ -638,7 +638,7 @@ async fn start_checked(
     web::refuse_overlap(&web_app, home.folder()).map_err(ServerError::WebApp)?;
     let owner: HomeLock = Arc::new(own(home, waits).await?);
     #[cfg(unix)]
-    let (socket_listener, socket_file) = home::bind_socket(home).await?;
+    home::clear_stale_socket(home).await?;
     let credentials = Credentials::open(home.credentials())?.holding(Arc::clone(&owner));
     let store = Store::open(home.database())?;
     store.hold_until_closed(Arc::clone(&owner));
@@ -715,6 +715,16 @@ async fn start_checked(
     let identify: Arc<dyn Handler> = Arc::new(Identify { identity });
     #[cfg(unix)]
     let socket = {
+        let (socket_listener, socket_file) = match home::bind_socket(home).await {
+            Ok(bound) => bound,
+            Err(error) => {
+                watcher.stop().await;
+                if let Some(served) = web.stop() {
+                    served.close().await;
+                }
+                return Err(error.into());
+            }
+        };
         let surface: Arc<dyn Handler> = Arc::new(surface);
         let control: Arc<dyn Handler> = Arc::new(Control {
             generation,
@@ -1134,7 +1144,7 @@ mod tests {
         let paths =
             paths_with(&[("QUADRATIQUE_HOME", home.to_str().expect("a path"))]).expect("paths");
 
-        assert_eq!(paths.database, home.join("workspace.db"));
+        assert_eq!(paths.database, home.join("workspace.sqlite"));
     }
 
     #[cfg(windows)]
@@ -1146,7 +1156,7 @@ mod tests {
 
         assert_eq!(
             paths.database,
-            local.join("quadratique").join("workspace.db")
+            local.join("quadratique").join("workspace.sqlite")
         );
     }
 
@@ -1157,7 +1167,7 @@ mod tests {
 
         assert_eq!(
             paths.database,
-            PathBuf::from("/Users/me/Library/Application Support/quadratique/workspace.db")
+            PathBuf::from("/Users/me/Library/Application Support/quadratique/workspace.sqlite")
         );
     }
 
@@ -1168,7 +1178,7 @@ mod tests {
 
         assert_eq!(
             paths.database,
-            PathBuf::from("/home/me/.local/share/quadratique/workspace.db")
+            PathBuf::from("/home/me/.local/share/quadratique/workspace.sqlite")
         );
     }
 }

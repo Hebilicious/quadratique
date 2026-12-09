@@ -32,7 +32,8 @@ fn author() -> Author {
 impl Board {
     fn open() -> Board {
         let directory = tempfile::tempdir().expect("a temporary directory");
-        let store = Store::open(directory.path().join("workspace.db")).expect("the store opens");
+        let store =
+            Store::open(directory.path().join("workspace.sqlite")).expect("the store opens");
         Board {
             store,
             _directory: directory,

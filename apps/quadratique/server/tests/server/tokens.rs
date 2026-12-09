@@ -127,7 +127,7 @@ async fn a_token_s_value_is_only_in_the_new_private_file_it_names() {
     }
     let home = running.home().to_path_buf();
     let files = files_in(&home);
-    for name in ["credentials.json", "workspace.db"] {
+    for name in ["credentials.json", "workspace.sqlite"] {
         assert!(files.contains(&home.join(name)), "the home has no {name}");
     }
     for path in files {

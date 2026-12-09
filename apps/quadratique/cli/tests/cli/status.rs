@@ -77,7 +77,7 @@ fn database_of(home: &Home) -> std::path::PathBuf {
     home.path()
         .canonicalize()
         .expect("a real path")
-        .join("workspace.db")
+        .join("workspace.sqlite")
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn an_answer_that_is_no_identity_is_malformed_and_never_running() {
 fn an_identity_of_another_database_or_of_a_newer_control_version_is_never_running() {
     let home = Home::new();
     let listener = fake_socket(&home);
-    let elsewhere = Path::new("/elsewhere/workspace.db");
+    let elsewhere = Path::new("/elsewhere/workspace.sqlite");
     let serving = answering(
         listener,
         http(&identity(&home, elsewhere, 2).to_string()),
@@ -144,7 +144,10 @@ fn an_identity_of_another_database_or_of_a_newer_control_version_is_never_runnin
     let newer = status(&home);
 
     serving.join().expect("the fake server");
-    assert_eq!(other["otherDatabase"], "/elsewhere/workspace.db", "{other}");
+    assert_eq!(
+        other["otherDatabase"], "/elsewhere/workspace.sqlite",
+        "{other}"
+    );
     assert!(other.get("running").is_none(), "{other}");
     assert_eq!(
         (&newer["newer"], &newer["control"]),
@@ -205,7 +208,7 @@ fn with_no_server_status_says_how_to_start_one_and_where_its_log_goes() {
         answer,
         json!({
             "running": false,
-            "database": folder.join("workspace.db"),
+            "database": folder.join("workspace.sqlite"),
             "start": "quadratique server start",
             "log": folder.join("server.log"),
         })

@@ -367,15 +367,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "doltlite"
-version = "0.51.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "580f6230684ff16e1eecb88ab76b465c29293f8f050361724c6c10d90e6686c6"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -445,6 +436,18 @@ dependencies = [
  "scopeguard",
  "uuid",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fancy-regex"
@@ -1065,10 +1068,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "libz-sys"
-version = "1.1.33"
+name = "libsqlite3-sys"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
  "pkg-config",
@@ -1380,9 +1383,9 @@ dependencies = [
  "acid-cat-core",
  "base64",
  "bytes",
- "doltlite",
  "dunce",
  "exacl",
+ "flate2",
  "futures",
  "getrandom 0.3.4",
  "http",
@@ -1391,8 +1394,8 @@ dependencies = [
  "hyper-util",
  "jiff",
  "jsonschema",
- "libz-sys",
  "proptest",
+ "rusqlite",
  "rustix",
  "saphyr",
  "serde",
@@ -1572,6 +1575,20 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+dependencies = [
+ "bitflags",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
 ]
 
 [[package]]

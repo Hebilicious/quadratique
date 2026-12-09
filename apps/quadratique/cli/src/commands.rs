@@ -6,7 +6,8 @@ use quadratique_server::catalog::{
     FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings as StartFailure,
     FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, FailureNoUi, ServerStartInput,
     WorkspaceInitTextInputFile, mcp_serve, program_upgrade, server_pair, server_sign_out,
-    server_start, server_status, server_stop, workspace_init, workspace_init_text,
+    server_start, server_status, server_stop, workspace_export, workspace_import, workspace_init,
+    workspace_init_text, workspace_verify,
 };
 use quadratique_server::domain::Binding;
 use quadratique_server::server::{self, Paths, ProxyOrigin, ServerError, Ui};
@@ -45,6 +46,15 @@ pub fn capabilities(app: App<()>) -> App<()> {
         };
         crate::init::text(name).or_else(fail_call)
     }))
+    .capability(
+        workspace_export()
+            .run(|input, _| async move { crate::store::export(input).await.or_else(fail_call) }),
+    )
+    .capability(
+        workspace_import()
+            .run(|input, _| async move { answered(crate::store::import(input).await) }),
+    )
+    .capability(workspace_verify().run(|(), _| async { answered(crate::store::verify().await) }))
     .capability(
         program_upgrade()
             .run(|input, _| async move { answered(crate::upgrade::upgrade(input).await) }),

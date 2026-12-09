@@ -362,7 +362,7 @@ async fn an_identity_answer_longer_than_the_limit_is_refused_unparsed() {
     set_mode(&socket, 0o600);
     let identity = serde_json::json!({
         "pid": 1,
-        "database": home.path().join("workspace.db"),
+        "database": home.path().join("workspace.sqlite"),
         "control": CONTROL,
     })
     .to_string();

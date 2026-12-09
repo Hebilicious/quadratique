@@ -34,7 +34,7 @@ these folders:
 
 | Folder | What it is |
 |---|---|
-| `server` | The Rust library: the store (doltlite), the domain rules, the git watcher and the HTTP server |
+| `server` | The Rust library: the SQLite event-log store, the domain rules, the git watcher and the HTTP server |
 | `cli` | The `quadratique` binary: the command line, the MCP server and `quadratique init` |
 | `catalog` | The AcidCat catalog in Pkl, rendered to `quadratique.acidcat.json`, which the server and the web app both read |
 | `web` | The web app (Vue, Effect, XState) that the server serves |

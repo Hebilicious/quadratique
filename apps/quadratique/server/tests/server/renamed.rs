@@ -56,7 +56,7 @@ mod in_process {
     #[tokio::test]
     async fn history_query_reads_a_finish_written_before_the_rename_beside_one_written_after() {
         let home = crate::support::private_home();
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),

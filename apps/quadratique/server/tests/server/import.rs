@@ -671,7 +671,7 @@ mod in_process {
     #[tokio::test]
     async fn a_run_that_adds_no_block_loads_no_board() {
         let home = crate::support::private_home();
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),
@@ -719,7 +719,7 @@ mod in_process {
     #[tokio::test]
     async fn a_run_with_hundreds_of_blocks_loads_the_board_once() {
         let home = crate::support::private_home();
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),

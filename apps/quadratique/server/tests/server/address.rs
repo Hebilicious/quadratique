@@ -138,7 +138,7 @@ async fn the_proxy_origin_is_published_with_the_address_and_nothing_is_kept_in_t
         .filter(|name| {
             !matches!(
                 name.as_str(),
-                "workspace.db" | "server.lock" | "credentials.json" | ".workspace.db-lock"
+                "workspace.sqlite" | "server.lock" | "credentials.json"
             )
         })
         .collect();

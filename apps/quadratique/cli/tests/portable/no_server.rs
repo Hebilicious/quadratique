@@ -18,7 +18,7 @@ fn quadratique(home: &Path, args: &[&str]) -> Output {
 }
 
 fn assert_no_server(home: &Path) {
-    for file in ["workspace.db", "server.lock"] {
+    for file in ["workspace.sqlite", "server.lock"] {
         assert!(!home.join(file).exists(), "{file} exists in the home");
     }
 }
