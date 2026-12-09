@@ -6,8 +6,11 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::Serialize;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
-use super::{Context, Refused, emitted, finish, finish_without_failures, model};
+use super::{
+    Context, Refused, emitted, finish, finish_without_failures, model, next_commit_or_revoked,
+};
 use crate::catalog::{self, ViewRenameInput, ViewSaveInput};
 use crate::domain::Actor;
 use crate::store::{
@@ -212,19 +215,21 @@ fn follow(
                 .boxed();
         }
     };
-    futures::stream::unfold(commits, |mut commits| async move {
-        let commit = next_view_commit(&mut commits).await?;
+    let revoked = context.revocation().cloned();
+    futures::stream::unfold((commits, revoked), |(mut commits, revoked)| async move {
+        let commit = next_view_commit(&mut commits, revoked.as_ref()).await?;
         let emitted = occurrence(commit)?.map_err(|refused| Defect::new(format!("{refused:?}")));
-        Some((emitted, commits))
+        Some((emitted, (commits, revoked)))
     })
     .boxed()
 }
 
-/// The next commit that changed the saved views. `None` ends the stream when the server closes,
-/// and when commits were skipped: the page then subscribes again and reads `view.list`.
-async fn next_view_commit(commits: &mut CommitReceiver) -> Option<Commit> {
+async fn next_view_commit(
+    commits: &mut CommitReceiver,
+    revoked: Option<&CancellationToken>,
+) -> Option<Commit> {
     loop {
-        match commits.next().await {
+        match next_commit_or_revoked(commits, revoked).await {
             Some(CommitEvent::Commit(commit)) if changes_views(&commit.operation) => {
                 return Some(*commit);
             }

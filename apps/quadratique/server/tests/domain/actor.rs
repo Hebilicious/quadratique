@@ -39,6 +39,7 @@ fn a_security_agent_that_t3_drives_in_claude_code() {
             parent: None,
             model: None,
             session: Some("session-1".into()),
+            principal: None,
         }
     );
 }
@@ -87,6 +88,7 @@ fn antigravity_run_directly() {
             parent: None,
             model: None,
             session: Some("conv-1".into()),
+            principal: None,
         }
     );
     assert_eq!(actor.agent_session(), Some(("antigravity", "conv-1")));
@@ -122,6 +124,7 @@ fn antigravity_that_t3_drives() {
             parent: None,
             model: None,
             session: Some("conv-9".into()),
+            principal: None,
         }
     );
     assert_eq!(actor.agent_session(), Some(("antigravity", "conv-9")));
@@ -142,6 +145,7 @@ fn an_unknown_harness_that_t3_drives_is_an_agent() {
             parent: None,
             model: None,
             session: None,
+            principal: None,
         }
     );
     assert_eq!(actor.agent_session(), None);
@@ -237,6 +241,7 @@ fn the_override_gives_the_members_a_process_cannot_detect() {
             parent: Some("[lead]codex@demo".into()),
             model: Some("claude-opus-5-5".into()),
             session: Some("s-7".into()),
+            principal: None,
         }
     );
 }

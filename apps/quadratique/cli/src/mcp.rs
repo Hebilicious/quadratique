@@ -293,6 +293,7 @@ mod tests {
             actor: Actor {
                 kind: ActorKind::Agent,
                 name: format!("agent@{worktree}"),
+                principal: None,
                 role: None,
                 harness: None,
                 host: None,
@@ -305,7 +306,7 @@ mod tests {
                 repository: Some("/demo/.git".into()),
                 worktree: Some(worktree.into()),
                 branch: Some(worktree.into()),
-                contains: None,
+                ..WorkingCopy::default()
             },
         }
     }

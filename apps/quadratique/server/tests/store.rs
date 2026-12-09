@@ -3,6 +3,8 @@ mod support;
 
 #[path = "store/as_of.rs"]
 mod as_of;
+#[path = "store/auth.rs"]
+mod auth;
 #[path = "store/claims.rs"]
 mod claims;
 #[path = "store/commits.rs"]

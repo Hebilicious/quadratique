@@ -1,10 +1,12 @@
 pub mod app;
 pub mod assets;
+pub use quadratique_core::auth;
 pub use quadratique_core::catalog;
 pub mod credentials;
 pub use quadratique_core::domain;
 pub mod git;
 pub mod home;
+pub mod hosted_auth;
 pub mod pairing;
 pub mod serve;
 pub mod server;

@@ -9,9 +9,16 @@ export const CategorySchema = Schema.Literals([
 ]);
 export type Category = typeof CategorySchema.Type;
 
+export const PrincipalSchema = Schema.Struct({
+  kind: Schema.Literals(["user", "token"]),
+  id: Schema.String,
+});
+export type Principal = typeof PrincipalSchema.Type;
+
 export const ActorSchema = Schema.Struct({
   kind: Schema.Literals(["human", "agent"]),
   name: Schema.String,
+  principal: Schema.optionalKey(PrincipalSchema),
   role: Schema.optionalKey(Schema.String),
   harness: Schema.optionalKey(Schema.String),
   host: Schema.optionalKey(Schema.String),
@@ -22,12 +29,13 @@ export const ClaimSchema = Schema.Struct({
   holder: ActorSchema,
   branch: Schema.String,
   worktree: Schema.String,
+  machine: Schema.optionalKey(Schema.String),
   since: Schema.String,
 });
 export type Claim = typeof ClaimSchema.Type;
 
 export const AssigneeSchema = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("human") }),
+  Schema.Struct({ kind: Schema.Literal("human"), user: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ kind: Schema.Literal("agent"), role: Schema.String }),
 ]);
 export type Assignee = typeof AssigneeSchema.Type;
@@ -173,6 +181,7 @@ export type WorkflowStatus = typeof WorkflowStatusSchema.Type;
 export const ProjectSchema = Schema.Struct({
   key: Schema.String,
   name: Schema.String,
+  remote: Schema.optionalKey(Schema.String),
   workflow: Schema.Struct({
     statuses: Schema.Array(WorkflowStatusSchema),
     moves: Schema.Struct({
@@ -224,7 +233,7 @@ export const FailureSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("HumanOnly") }),
   Schema.Struct({
     _tag: Schema.Literal("NotFound"),
-    kind: Schema.Literals(["issue", "project", "view"]),
+    kind: Schema.Literals(["issue", "project", "view", "session"]),
     id: Schema.String,
   }),
   Schema.Struct({
@@ -238,5 +247,6 @@ export const FailureSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("KeyConflict"), issue: Schema.String }),
   Schema.Struct({ _tag: Schema.Literal("NoProject") }),
   Schema.Struct({ _tag: Schema.Literal("UnknownCommit"), commit: Schema.String }),
+  Schema.Struct({ _tag: Schema.Literal("InvalidRemote"), remote: Schema.String }),
 ]);
 export type Failure = typeof FailureSchema.Type;

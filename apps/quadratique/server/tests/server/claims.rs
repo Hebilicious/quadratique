@@ -374,6 +374,8 @@ mod in_process {
             actor: serde_json::from_value(actor).expect("an actor"),
             working_copy: WorkingCopy {
                 repository: text(code.join(".git")),
+                remote: None,
+                machine: None,
                 worktree: text(code.join(worktree)),
                 branch: Some(worktree.into()),
                 contains: None,

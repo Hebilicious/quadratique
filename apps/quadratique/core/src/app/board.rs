@@ -5,7 +5,7 @@ use super::Refused;
 use super::model::{self, IssueSummary};
 use crate::domain::{
     self, Base, Caller, IssueId, RelationChange, STACKED_ON, Stage, Wait, WaitGraph, Workflow,
-    readiness,
+    WorkingCopy, readiness,
 };
 use crate::store::{self, IssueFilter, IssueRecord, Kind, View};
 
@@ -248,6 +248,21 @@ pub(crate) fn project(view: &View<'_>, key: &str) -> Result<store::Project, Refu
         .ok_or_else(|| Refused::not_found(Kind::Project, key))
 }
 
+pub(crate) fn bound_project(
+    view: &View<'_>,
+    working_copy: &WorkingCopy,
+) -> Result<Option<store::Project>, Refused> {
+    if let Some(remote) = &working_copy.remote
+        && let Some(project) = view.project_by_remote(remote)?
+    {
+        return Ok(Some(project));
+    }
+    match &working_copy.repository {
+        Some(repository) => Ok(view.project_by_repository(repository)?),
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn caller_project(
     view: &View<'_>,
     given: Option<&str>,
@@ -256,11 +271,7 @@ pub(crate) fn caller_project(
     if let Some(key) = given {
         return project(view, key);
     }
-    let bound = match &caller.working_copy.repository {
-        Some(repository) => view.project_by_repository(repository)?,
-        None => None,
-    };
-    bound.ok_or_else(|| Refused::tagged("NoProject"))
+    bound_project(view, &caller.working_copy)?.ok_or_else(|| Refused::tagged("NoProject"))
 }
 
 pub(crate) fn summary(view: &View<'_>, id: &str, caller: &Caller) -> Result<IssueSummary, Refused> {

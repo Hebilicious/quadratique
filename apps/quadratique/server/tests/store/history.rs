@@ -269,6 +269,7 @@ async fn a_claim_and_its_release_come_back_as_changes_to_the_claim_field() {
                     "claude-code@feature",
                     "feature",
                     "/work/feature",
+                    None,
                 )
             }
         })

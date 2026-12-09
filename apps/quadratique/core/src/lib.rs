@@ -1,4 +1,5 @@
 pub mod app;
+pub mod auth;
 #[rustfmt::skip]
 #[allow(clippy::large_enum_variant)]
 #[path = "catalog.generated.rs"]

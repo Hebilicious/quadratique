@@ -394,6 +394,13 @@ impl View<'_> {
                             r.after.as_deref().map(json::string),
                         ));
                     }
+                    if let Some(r) = &diff.remote {
+                        fields.push(fc(
+                            "remote",
+                            r.before.as_deref().map(json::string),
+                            r.after.as_deref().map(json::string),
+                        ));
+                    }
                     if let Some(b) = &diff.default_branch {
                         fields.push(fc(
                             "defaultBranch",
@@ -753,12 +760,15 @@ pub(crate) fn fc(field: &str, before: Option<String>, after: Option<String>) -> 
 fn render_claim(claim: &ClaimRow) -> String {
     let holder: serde_json::Value =
         serde_json::from_str(&claim.holder).unwrap_or(serde_json::Value::Null);
-    json::text(&json!({
-        "holder": holder,
-        "branch": claim.branch,
-        "worktree": claim.worktree,
-        "since": claim.since,
-    }))
+    let mut object = serde_json::Map::new();
+    object.insert("holder".into(), holder);
+    object.insert("branch".into(), json!(claim.branch));
+    object.insert("worktree".into(), json!(claim.worktree));
+    if let Some(machine) = &claim.machine {
+        object.insert("machine".into(), json!(machine));
+    }
+    object.insert("since".into(), json!(claim.since));
+    json::text(&serde_json::Value::Object(object))
 }
 
 fn render_links(links: &BTreeSet<ImportedLinkRow>) -> Option<String> {
@@ -828,6 +838,9 @@ fn project_row_field_changes(project: &ProjectRow, created: bool) -> Vec<FieldCh
     ];
     if let Some(repo) = &project.repository {
         fields.push(entry("repository", json::string(repo)));
+    }
+    if let Some(remote) = &project.remote {
+        fields.push(entry("remote", json::string(remote)));
     }
     fields.push(entry(
         "defaultBranch",

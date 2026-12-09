@@ -85,16 +85,27 @@ const priorityOptions = PRIORITY_CHOICES.map((priority) => ({
   label: priorityLabel(priority),
 }));
 const assigneeValue = (assignee: Assignee | undefined): string =>
-  assignee === undefined ? "" : assignee.kind === "human" ? "human" : `role:${assignee.role}`;
+  assignee === undefined
+    ? ""
+    : assignee.kind === "human"
+      ? assignee.user === undefined
+        ? "human"
+        : `human:${assignee.user}`
+      : `role:${assignee.role}`;
 const assigneeOptions = computed(() => {
   const current = issue.value?.assignee;
   const known =
     current?.kind === "agent" && !roles.value.includes(current.role)
       ? [...roles.value, current.role]
       : roles.value;
+  const userOption =
+    current?.kind === "human" && current.user !== undefined
+      ? [{ value: `human:${current.user}`, label: current.user }]
+      : [];
   return [
     { value: "", label: "Nobody" },
     { value: "human", label: "You" },
+    ...userOption,
     ...known.map((role) => ({ value: `role:${role}`, label: `Role ${role}` })),
   ];
 });
@@ -114,7 +125,9 @@ const saveAssignee = (value: string): IssuePatch =>
     ? { clear: ["assignee"] }
     : value === "human"
       ? { assignee: { kind: "human" } }
-      : { assignee: { kind: "agent", role: value.slice("role:".length) } };
+      : value.startsWith("human:")
+        ? { assignee: { kind: "human", user: value.slice("human:".length) } }
+        : { assignee: { kind: "agent", role: value.slice("role:".length) } };
 const saveParent = (value: string): IssuePatch =>
   value === "" ? { clear: ["parent"] } : { parent: value };
 const saveTitle = (text: string): IssuePatch => ({ title: text });

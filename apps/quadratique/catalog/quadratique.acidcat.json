@@ -105,7 +105,7 @@
   },
   "$defs": {
     "Actor": {
-      "description": "Who made a change, as the caller's process detected it: the human, or an agent with how it runs.",
+      "description": "Who made a change: verified `principal` stamped by the server when authenticated, plus self-declared kind and agent metadata.",
       "properties": {
         "harness": {
           "description": "The coding agent, such as `claude-code` or `codex`.",
@@ -145,6 +145,9 @@
           "$ref": "#/$defs/ActorName",
           "description": "The actor that started this one: the agent whose subagent this is, or that delegated the work."
         },
+        "principal": {
+          "$ref": "#/$defs/Principal"
+        },
         "role": {
           "$ref": "#/$defs/Role"
         },
@@ -180,13 +183,19 @@
       "type": "string"
     },
     "Assignee": {
-      "description": "Who must act on the issue: the human, or every agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to the human, an agent cannot claim it or change its status or its assignee.",
+      "description": "Who must act on the issue: any human, a specific teammate (`user`), or any agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to a human, an agent cannot claim it or change its status or its assignee.",
       "oneOf": [
         {
           "additionalProperties": false,
           "properties": {
             "kind": {
               "const": "human",
+              "type": "string"
+            },
+            "user": {
+              "description": "Optional teammate user id; absent means any human.",
+              "maxLength": 128,
+              "minLength": 1,
               "type": "string"
             }
           },
@@ -213,6 +222,41 @@
           "type": "object"
         }
       ]
+    },
+    "AuthSession": {
+      "description": "An active hosted browser session belonging to the authenticated caller.",
+      "properties": {
+        "createdAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "current": {
+          "description": "True when this session is the caller's current browser session.",
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "id": {
+          "$ref": "#/$defs/SessionId"
+        },
+        "lastSeenAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "userAgent": {
+          "description": "User-Agent recorded when the session was created.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "createdAt",
+        "expiresAt",
+        "lastSeenAt",
+        "current"
+      ],
+      "type": "object"
     },
     "BadCursor": {
       "type": "object"
@@ -329,7 +373,7 @@
       "type": "object"
     },
     "Claim": {
-      "description": "Who holds the issue, and where the work happens. The holder is this actor's name in this worktree, or, from any worktree, an agent with the holder's session: the holder's `harness` and `session`, not `hostThread`, both given and not blank, the holder an agent. A holder without both has none. One agent per worktree at a time; acting from another worktree changes neither `branch` nor `worktree`.",
+      "description": "Who holds the issue, and where the work happens. Ownership matches `(principal, actor.kind, harness, session)` for sessioned agents, or `(principal, actor.kind, actor.name, machine, worktree)` as fallback. One holder per claim; acting from another worktree changes neither `branch`, `machine` nor `worktree`.",
       "properties": {
         "branch": {
           "description": "The git branch of the holder.",
@@ -337,6 +381,12 @@
         },
         "holder": {
           "$ref": "#/$defs/Actor"
+        },
+        "machine": {
+          "description": "Stable id of the client machine that started the claim.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
         },
         "since": {
           "format": "date-time",
@@ -526,6 +576,19 @@
       "required": [
         "kind",
         "key"
+      ],
+      "type": "object"
+    },
+    "InvalidRemote": {
+      "properties": {
+        "remote": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "remote"
       ],
       "type": "object"
     },
@@ -859,8 +922,9 @@
           "$ref": "#/$defs/GitCommit"
         },
         "url": {
-          "description": "`<repository>/commit/<commit>`.",
-          "pattern": "^https://github\\.com/",
+          "description": "Forge commit URL for `commit`.",
+          "maxLength": 2048,
+          "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
           "type": "string"
         }
       },
@@ -955,7 +1019,8 @@
           "enum": [
             "issue",
             "project",
-            "view"
+            "view",
+            "session"
           ],
           "type": "string"
         }
@@ -967,7 +1032,7 @@
       "type": "object"
     },
     "NotReadyReason": {
-      "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder: the same actor name in the same worktree, or the holder's session from any worktree.",
+      "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder.",
       "enum": [
         "category",
         "blocked",
@@ -1002,6 +1067,29 @@
       ],
       "type": "object"
     },
+    "Principal": {
+      "description": "Verified caller identity stamped by the server from authentication.",
+      "properties": {
+        "id": {
+          "description": "Authenticated user id or service/workspace token id.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "user",
+            "token"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
     "Priority": {
       "description": "0 none, 1 urgent, 2 high, 3 medium, 4 low.",
       "maximum": 4,
@@ -1031,6 +1119,9 @@
             "$ref": "#/$defs/ProjectKey"
           },
           "type": "array"
+        },
+        "remote": {
+          "$ref": "#/$defs/RemoteUrl"
         },
         "repository": {
           "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -1078,6 +1169,9 @@
             "$ref": "#/$defs/ProjectKey"
           },
           "type": "array"
+        },
+        "remote": {
+          "$ref": "#/$defs/RemoteUrl"
         },
         "repository": {
           "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -1147,6 +1241,12 @@
         "discovered-from",
         "stacked-on"
       ],
+      "type": "string"
+    },
+    "RemoteUrl": {
+      "description": "Canonical HTTPS URL of a hosted Git repository (GitHub, GitLab including subgroups, Forgejo/Gitea, or Bitbucket), with credentials and `.git` stripped.",
+      "maxLength": 512,
+      "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$",
       "type": "string"
     },
     "RepositoryBound": {
@@ -1249,6 +1349,12 @@
       ],
       "type": "object"
     },
+    "SessionId": {
+      "description": "Stable id of a hosted OAuth browser session.",
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
     "Source": {
       "additionalProperties": false,
       "description": "Where an imported issue comes from: its source and its key there; absent for an issue made by hand. The next complete import of the source finishes the issue when its key is gone.",
@@ -1339,7 +1445,7 @@
     },
     "Work": {
       "additionalProperties": false,
-      "description": "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge.",
+      "description": "Where the issue's work is in git, read from the project's repository or canonical remote: only `issue.get` gives it, and only for an issue with a branch or a landed commit. Links are built from normalized GitHub, GitLab, Forgejo/Gitea, or Bitbucket remotes without contacting the forge.",
       "properties": {
         "branch": {
           "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it.",
@@ -1353,8 +1459,9 @@
           "type": "array"
         },
         "pullRequest": {
-          "description": "`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch.",
-          "pattern": "^https://github\\.com/",
+          "description": "Forge pull/merge request URL for `branch`. Absent when the branch is the default branch or no supported remote is bound.",
+          "maxLength": 2048,
+          "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
           "type": "string"
         }
       },
@@ -3099,7 +3206,7 @@
       }
     },
     "project.create": {
-      "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+      "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
       "audience": [
         "cli",
         "socket",
@@ -3129,6 +3236,12 @@
             "maxLength": 100,
             "minLength": 1,
             "type": "string"
+          },
+          "remote": {
+            "description": "Override the canonical repository remote URL (for fork workflows).",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
           }
         },
         "required": [
@@ -3147,6 +3260,9 @@
         },
         "HumanOnly": {
           "$ref": "#/$defs/HumanOnly"
+        },
+        "InvalidRemote": {
+          "$ref": "#/$defs/InvalidRemote"
         },
         "KeyReserved": {
           "$ref": "#/$defs/KeyReserved"
@@ -3234,7 +3350,7 @@
       }
     },
     "project.update": {
-      "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+      "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had (`NoWorkingCopy` when the caller has no working directory in a git repository; `RepositoryBound` when another project has it). With `remote`, set or update the canonical repository remote URL (`InvalidRemote` when malformed; `RepositoryBound` when another project has it). With `preserveBoundSince`, keep existing `projects.bound_since` during rebind so prior claims and landings stay attributed. A new repository (unless binding an initial canonical remote without changing repository or default branch), changed existing remote, or new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`). A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
       "audience": [
         "cli",
         "socket",
@@ -3263,12 +3379,23 @@
             "minLength": 1,
             "type": "string"
           },
+          "preserveBoundSince": {
+            "default": false,
+            "description": "Preserve projects.bound_since when rebinding a repository or remote so existing claims and landings stay attributed.",
+            "type": "boolean"
+          },
           "project": {
             "$ref": "#/$defs/ProjectKey"
           },
           "reason": {
             "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
             "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "remote": {
+            "description": "Set or update the canonical repository remote URL.",
+            "maxLength": 512,
             "minLength": 1,
             "type": "string"
           },
@@ -3328,6 +3455,9 @@
             "problem"
           ],
           "type": "object"
+        },
+        "InvalidRemote": {
+          "$ref": "#/$defs/InvalidRemote"
         },
         "MergedBeforeBase": {
           "$ref": "#/$defs/MergedBeforeBase"
@@ -3513,6 +3643,73 @@
       "output": {
         "title": "ServerStopped",
         "type": "object"
+      }
+    },
+    "session.list": {
+      "description": "List active hosted browser sessions belonging to the authenticated caller.",
+      "audience": [
+        "cli",
+        "socket",
+        "web"
+      ],
+      "output": {
+        "properties": {
+          "items": {
+            "description": "Active browser sessions for the authenticated user, newest first.",
+            "items": {
+              "$ref": "#/$defs/AuthSession"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "SessionList",
+        "type": "object"
+      },
+      "readOnly": true
+    },
+    "session.revoke": {
+      "description": "Revoke an active hosted browser session belonging to the authenticated caller (or any session for an admin) and immediately close live streams tied to it.",
+      "audience": [
+        "cli",
+        "socket",
+        "web"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "$ref": "#/$defs/SessionId"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRevokeInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "revoked": {
+            "type": "boolean"
+          },
+          "session": {
+            "$ref": "#/$defs/SessionId"
+          }
+        },
+        "required": [
+          "session",
+          "revoked"
+        ],
+        "title": "SessionRevoked",
+        "type": "object"
+      },
+      "failures": {
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        }
       }
     },
     "token.create": {

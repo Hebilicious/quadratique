@@ -74,4 +74,63 @@ describe("the now view", () => {
     );
     expect(nowView(late, [demo]).assigned).toEqual([]);
   });
+
+  test("user-scoped human assignees stay in assigned and claims separate by principal and machine", () => {
+    const now = issuesById([
+      summary("DEM-1", { assignee: { kind: "human" }, priority: 2 }),
+      summary("DEM-2", { assignee: { kind: "human", user: "alice" }, priority: 1 }),
+      summary("DEM-3", {
+        status: "doing",
+        category: "started",
+        claim: {
+          holder: {
+            kind: "agent",
+            name: "claude-code@demo",
+            principal: { kind: "user", id: "u1" },
+          },
+          branch: "fix-a",
+          worktree: "/work/demo",
+          machine: "laptop-1",
+          since: "2026-11-18T09:00:00Z",
+        },
+      }),
+      summary("DEM-4", {
+        status: "doing",
+        category: "started",
+        claim: {
+          holder: {
+            kind: "agent",
+            name: "claude-code@demo",
+            principal: { kind: "user", id: "u1" },
+          },
+          branch: "fix-b",
+          worktree: "/work/demo",
+          machine: "laptop-2",
+          since: "2026-11-18T10:00:00Z",
+        },
+      }),
+      summary("DEM-5", {
+        status: "doing",
+        category: "started",
+        claim: {
+          holder: {
+            kind: "agent",
+            name: "claude-code@demo",
+            principal: { kind: "user", id: "u2" },
+          },
+          branch: "fix-c",
+          worktree: "/work/demo",
+          machine: "laptop-1",
+          since: "2026-11-18T11:00:00Z",
+        },
+      }),
+    ]);
+    const view = nowView(now, [demo]);
+    expect(view.assigned.map((each) => each.id)).toEqual(["DEM-2", "DEM-1"]);
+    expect(view.agents.map((group) => group.issues.map((each) => each.id))).toEqual([
+      ["DEM-3"],
+      ["DEM-4"],
+      ["DEM-5"],
+    ]);
+  });
 });

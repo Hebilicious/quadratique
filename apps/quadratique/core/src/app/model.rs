@@ -73,6 +73,7 @@ pub(crate) fn domain_project(project: &store::Project) -> Result<domain::Project
         workflow: workflow(&project.workflow)?,
         default_branch: project.default_branch.clone(),
         repository: project.repository.clone(),
+        remote: project.remote.clone(),
     })
 }
 
@@ -97,6 +98,7 @@ fn claim(stored: &store::Claim) -> Result<domain::Claim, Refused> {
         holder: actor(&stored.holder)?,
         branch: stored.branch.clone(),
         worktree: stored.worktree.clone(),
+        machine: stored.machine.clone(),
         since: stored.since.clone(),
     })
 }
@@ -110,6 +112,8 @@ pub(crate) struct Project {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     repository: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote: Option<String>,
     default_branch: String,
     workflow: Workflow,
     extra: Value,
@@ -122,6 +126,7 @@ impl Project {
             old_keys: project.old_keys.clone(),
             name: project.name.clone(),
             repository: project.repository.clone(),
+            remote: project.remote.clone(),
             default_branch: project.default_branch.clone(),
             workflow: workflow(&project.workflow)?,
             extra: parse("extra", &project.extra)?,

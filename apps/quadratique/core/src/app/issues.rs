@@ -18,8 +18,8 @@ use crate::domain::{
     create_status, decide_on_word, uses_human_word,
 };
 use crate::store::{
-    AsOf, ClaimFilter, ColumnFilter, HolderSession, IssueColumn, IssueCreated, IssueFields,
-    IssueFilter, NewIssue, View,
+    AsOf, AssigneeFilter, ClaimFilter, ColumnFilter, HolderSession, IssueColumn, IssueCreated,
+    IssueFields, IssueFilter, NewIssue, View,
 };
 
 pub(super) fn as_of(text: Option<String>) -> AsOf {
@@ -131,6 +131,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
             .actor
             .agent_session()
             .map(|(harness, session)| HolderSession {
+                principal: caller.actor.principal.clone(),
                 harness: harness.to_owned(),
                 session: session.to_owned(),
             }),
@@ -141,11 +142,11 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         Some("none") => Some(ClaimFilter::Unclaimed),
         _ => None,
     };
-    let assignee = input
-        .assignee
-        .as_ref()
-        .map(model::assignee_text)
-        .transpose()?;
+    let assignee = match &input.assignee {
+        Some(Assignee::Human { user: None }) => Some(AssigneeFilter::AnyHuman),
+        Some(other) => Some(AssigneeFilter::Exact(model::assignee_text(other)?)),
+        None => None,
+    };
     let caller_matters = input.ready.is_some() || input.claim.as_deref() == Some("mine");
     let listing = Listing::of(&json!({
         "listing": "issue.list",
@@ -160,6 +161,7 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
         "caller": caller_matters.then(|| json!({
             "actor": caller.actor,
             "worktree": caller.working_copy.worktree,
+            "machine": caller.working_copy.machine,
         })),
     }));
     let cursor = listing.position(input.cursor)?;
@@ -283,6 +285,7 @@ struct InGit {
     branch: Option<Branch>,
     commits: Vec<String>,
     repository: Option<String>,
+    remote: Option<String>,
     default_branch: String,
 }
 
@@ -328,6 +331,7 @@ fn in_git(view: &View<'_>, issue: &Issue) -> Result<InGit, Refused> {
             .map(|landing| landing.git_commit)
             .collect(),
         repository: project.repository,
+        remote: project.remote,
         default_branch: project.default_branch,
     })
 }
@@ -342,14 +346,25 @@ impl InGit {
             .as_ref()
             .filter(|branch| branch.of_this_repository && branch.name != self.default_branch)
             .map(|branch| branch.name.as_str());
-        let links = match &self.repository {
-            Some(repository) => {
+        let links = match (&self.repository, &self.remote) {
+            (Some(repository), remote) => {
                 context
                     .git()
-                    .work_links(repository, &self.default_branch, pr_branch, &self.commits)
+                    .work_links(
+                        repository,
+                        remote.as_deref(),
+                        &self.default_branch,
+                        pr_branch,
+                        &self.commits,
+                    )
                     .await
             }
-            None => super::ports::GitWorkLinks::default(),
+            (None, Some(remote)) => crate::git::remote::parse_remote(remote)
+                .map(|canonical| {
+                    canonical.work_links(&self.default_branch, pr_branch, &self.commits)
+                })
+                .unwrap_or_default(),
+            (None, None) => super::ports::GitWorkLinks::default(),
         };
         Some(Work {
             pull_request: links.pull_request,

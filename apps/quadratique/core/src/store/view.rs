@@ -15,10 +15,11 @@ use super::snapshot::{
     replay_issue_descriptions, replay_issue_details,
 };
 use super::types::{
-    AsOf, Claim, ClaimFilter, ColumnFilter, Direction, Graph, HolderSession, ImportedLink,
-    IssueColumn, IssueFilter, IssueRecord, KeyOwner, KeyedIssue, Link, NoteRecord, Page, Project,
-    RelationRecord, SourceRecord, WaitNode,
+    AsOf, AssigneeFilter, Claim, ClaimFilter, ColumnFilter, Direction, Graph, HolderSession,
+    ImportedLink, IssueColumn, IssueFilter, IssueRecord, KeyOwner, KeyedIssue, Link, NoteRecord,
+    Page, Project, RelationRecord, SourceRecord, WaitNode,
 };
+use crate::domain::Principal;
 
 pub struct View<'c> {
     backend: &'c dyn SqlBackend,
@@ -48,7 +49,7 @@ const LIVE_ISSUE_COLUMNS: &str = "p.key || '-' || i.number, p.key, i.number, i.t
      i.assignee, CASE WHEN p_par.key IS NOT NULL THEN p_par.key || '-' || par.number ELSE NULL END, \
      i.milestone, i.sort_order, i.due, i.description, i.acceptance, i.evidence, i.labels, \
      i.claim_holder, i.claim_branch, i.claim_worktree, i.claim_since, i.revision, i.created_by, \
-     i.created_at, i.updated_at, i.id, i.project_id";
+     i.created_at, i.updated_at, i.id, i.project_id, i.claim_machine";
 
 const LIVE_ISSUE_SOURCE: &str = "issues i JOIN projects p ON p.id = i.project_id \
      LEFT JOIN statuses s ON s.project_id = i.project_id AND s.key = i.status \
@@ -407,16 +408,33 @@ impl<'c> View<'c> {
     }
 
     pub fn project_by_repository(&self, repository: &str) -> Result<Option<Project>, StoreError> {
+        self.project_by_column("repository", repository, |project| {
+            project.repository.as_deref() == Some(repository)
+        })
+    }
+
+    pub fn project_by_remote(&self, remote: &str) -> Result<Option<Project>, StoreError> {
+        self.project_by_column("remote", remote, |project| {
+            project.remote.as_deref() == Some(remote)
+        })
+    }
+
+    fn project_by_column(
+        &self,
+        column: &str,
+        value: &str,
+        matches: impl Fn(&ProjectRow) -> bool,
+    ) -> Result<Option<Project>, StoreError> {
         if let Some(snapshot) = self.historical_snapshot() {
             return Ok(snapshot
                 .projects
                 .values()
-                .find(|project| project.repository.as_deref() == Some(repository))
+                .find(|project| matches(project))
                 .map(ProjectRow::to_project));
         }
         let Some(row) = self.row(
-            "SELECT id FROM projects WHERE repository = ?",
-            &[repository.into()],
+            &format!("SELECT id FROM projects WHERE {column} = ?"),
+            &[value.into()],
         )?
         else {
             return Ok(None);
@@ -518,9 +536,15 @@ impl<'c> View<'c> {
             conditions.push(column_condition(column_filter));
             params.push(self.column_filter_values(column_filter)?.into());
         }
-        if let Some(assignee) = &filter.assignee {
-            conditions.push("i.assignee = ?".into());
-            params.push(super::json::canonical("assignee", assignee)?.into());
+        match &filter.assignee {
+            Some(AssigneeFilter::AnyHuman) => {
+                conditions.push("json_extract(i.assignee, '$.kind') = 'human'".into());
+            }
+            Some(AssigneeFilter::Exact(assignee)) => {
+                conditions.push("i.assignee = ?".into());
+                params.push(super::json::canonical("assignee", assignee)?.into());
+            }
+            None => {}
         }
         if let Some(milestone) = &filter.milestone {
             conditions.push("i.milestone = ?".into());
@@ -532,16 +556,29 @@ impl<'c> View<'c> {
                     conditions.push("i.claim_key = ?".into());
                     params.push(key.as_str().into());
                 }
-                Some(HolderSession { harness, session }) => {
-                    conditions.push(
-                        "(i.claim_key = ? OR (json_extract(i.claim_holder, '$.session') = ? \
-                         AND json_extract(i.claim_holder, '$.harness') = ? \
-                         AND json_extract(i.claim_holder, '$.kind') = 'agent'))"
-                            .into(),
-                    );
+                Some(HolderSession {
+                    principal,
+                    harness,
+                    session,
+                }) => {
                     params.push(key.as_str().into());
                     params.push(session.as_str().into());
                     params.push(harness.as_str().into());
+                    let principal_cond = match principal {
+                        None => "json_extract(i.claim_holder, '$.principal') IS NULL",
+                        Some(p) => {
+                            params.push(p.kind().into());
+                            params.push(p.id().into());
+                            "json_extract(i.claim_holder, '$.principal.kind') = ? \
+                             AND json_extract(i.claim_holder, '$.principal.id') = ?"
+                        }
+                    };
+                    conditions.push(format!(
+                        "(i.claim_key = ? OR (json_extract(i.claim_holder, '$.session') = ? \
+                         AND json_extract(i.claim_holder, '$.harness') = ? \
+                         AND json_extract(i.claim_holder, '$.kind') = 'agent' \
+                         AND {principal_cond}))"
+                    ));
                 }
             },
             Some(ClaimFilter::Any) => conditions.push("i.claim_holder IS NOT NULL".into()),
@@ -626,11 +663,12 @@ impl<'c> View<'c> {
             },
             None => None,
         };
-        let assignee_filter = filter
-            .assignee
-            .as_deref()
-            .map(|a| super::json::canonical("assignee", a))
-            .transpose()?;
+        let exact_assignee = match &filter.assignee {
+            Some(AssigneeFilter::Exact(assignee)) => {
+                Some(super::json::canonical("assignee", assignee)?)
+            }
+            Some(AssigneeFilter::AnyHuman) | None => None,
+        };
         let cursor_tuple = cursor.map(parse_issue_cursor).transpose()?;
         let resolved_columns = self.resolve_column_filters(&filter.columns)?;
 
@@ -647,10 +685,22 @@ impl<'c> View<'c> {
             if !resolved_columns.iter().all(|col| col.matches(slim, proj)) {
                 continue;
             }
-            if let Some(expected) = &assignee_filter
-                && slim.assignee.as_deref() != Some(expected.as_str())
-            {
-                continue;
+            match &filter.assignee {
+                Some(AssigneeFilter::AnyHuman) => {
+                    let is_human = slim
+                        .assignee
+                        .as_deref()
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                        .is_some_and(|v| v.get("kind").and_then(|k| k.as_str()) == Some("human"));
+                    if !is_human {
+                        continue;
+                    }
+                }
+                Some(AssigneeFilter::Exact(_)) if slim.assignee != exact_assignee => {
+                    continue;
+                }
+                Some(AssigneeFilter::Exact(_)) => {}
+                None => {}
             }
             if let Some(expected) = &filter.milestone
                 && slim.milestone.as_deref() != Some(expected.as_str())
@@ -1539,7 +1589,12 @@ fn matches_claim_filter(slim: &SlimIssue, filter: &ClaimFilter) -> bool {
         }
         ClaimFilter::Mine {
             key,
-            session: Some(HolderSession { harness, session }),
+            session:
+                Some(HolderSession {
+                    principal,
+                    harness,
+                    session,
+                }),
         } => slim.claim.as_ref().is_some_and(|c| {
             if c.key == *key {
                 return true;
@@ -1547,7 +1602,17 @@ fn matches_claim_filter(slim: &SlimIssue, filter: &ClaimFilter) -> bool {
             let Ok(holder) = serde_json::from_str::<serde_json::Value>(&c.holder) else {
                 return false;
             };
-            holder.get("kind").and_then(|v| v.as_str()) == Some("agent")
+            let principal_matches = match holder.get("principal") {
+                None | Some(serde_json::Value::Null) => principal.is_none(),
+                Some(raw) => {
+                    serde_json::from_value::<Principal>(raw.clone())
+                        .ok()
+                        .as_ref()
+                        == principal.as_ref()
+                }
+            };
+            principal_matches
+                && holder.get("kind").and_then(|v| v.as_str()) == Some("agent")
                 && holder.get("session").and_then(|v| v.as_str()) == Some(session.as_str())
                 && holder.get("harness").and_then(|v| v.as_str()) == Some(harness.as_str())
         }),
@@ -1562,6 +1627,7 @@ fn issue_from_row(row: &SqlRow) -> Result<IssueRecord, StoreError> {
         holder,
         branch: cells.text(17),
         worktree: cells.text(18),
+        machine: cells.opt_text(26),
         since: cells.text(19),
     });
     Ok(IssueRecord {

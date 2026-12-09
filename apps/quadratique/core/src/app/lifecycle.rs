@@ -30,7 +30,14 @@ pub(super) fn apply(
         ClaimAfter::Started(claim) => {
             let holder = serde_json::to_string(&claim.holder).map_err(Refused::defect)?;
             let key = claim.holder_key();
-            if !tx.take_claim(id, &holder, key.as_str(), &claim.branch, &claim.worktree)? {
+            if !tx.take_claim(
+                id,
+                &holder,
+                key.as_str(),
+                &claim.branch,
+                &claim.worktree,
+                claim.machine.as_deref(),
+            )? {
                 return Err(Refused::defect(format!(
                     "{id} was claimed inside the write that claims it"
                 )));
@@ -193,10 +200,8 @@ async fn move_issue<R: Send + 'static>(
                             let reason = reason.filter(|_| !freed);
                             word.record_moved(tx, &id, &caller, &change.status, reason)?;
                         }
-                        let in_bound_repository = project.repository.is_some()
-                            && project.repository == caller.working_copy.repository;
                         if let ClaimAfter::Started(claim) = &change.claim
-                            && in_bound_repository
+                            && project.matches_working_copy(&caller.working_copy)
                         {
                             started = Some(Started {
                                 issue: id.clone(),

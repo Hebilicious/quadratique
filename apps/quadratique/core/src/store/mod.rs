@@ -35,9 +35,10 @@ pub use saved_views::{SavedViewList, SavedViewRecord};
 pub use transfer::{ExportReport, ImportReport, VerifyReport};
 pub use tx::Tx;
 pub use types::{
-    AsOf, Author, Call, Change, Claim, ClaimFilter, ColumnFilter, Commit, Direction, FieldChange,
-    Graph, HolderSession, ImportedLink, IssueColumn, IssueCreated, IssueFields, IssueFilter,
-    IssueRecord, KeyOwner, KeyedIssue, Link, NewIssue, NoteRecord, Page, Project, ProjectChanges,
-    RelationRecord, SourceRecord, Subject, WaitNode, Workflow, WorkflowStatus, Written,
+    AsOf, AssigneeFilter, Author, Call, Change, Claim, ClaimFilter, ColumnFilter, Commit,
+    Direction, FieldChange, Graph, HolderSession, ImportedLink, IssueColumn, IssueCreated,
+    IssueFields, IssueFilter, IssueRecord, KeyOwner, KeyedIssue, Link, NewIssue, NoteRecord, Page,
+    Project, ProjectChanges, RelationRecord, SourceRecord, Subject, WaitNode, Workflow,
+    WorkflowStatus, Written,
 };
 pub use view::View;

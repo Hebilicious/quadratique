@@ -9,13 +9,13 @@ pub(crate) use quadratique_core::store::{bundle, commit_id, json};
 
 pub use engine::{canonical_folder, refuse_git_work_tree};
 pub use quadratique_core::store::{
-    AsOf, Author, BoardSnapshotState, Call, Change, ChangedDelta, Claim, ClaimFilter, ClaimStart,
-    ClaimedWork, ColumnFilter, Commit, DeltaEntry, Direction, FieldChange, GitLanding, GitWatch,
-    GitWork, Graph, HistoryStore, HolderSession, ImportedLink, IssueColumn, IssueCreated,
-    IssueDelta, IssueFields, IssueFilter, IssueRecord, IssueSnapshot, KeyOwner, KeyedIssue, Kind,
-    Link, NewIssue, NoteRecord, Page, Project, ProjectChanges, ProjectDelta, RelationRecord,
-    SCHEMA_VERSION, SavedViewList, SavedViewRecord, SourceRecord, StoreError, StoredEvent, Subject,
-    Tx, View, WaitNode, Workflow, WorkflowStatus, Written,
+    AsOf, AssigneeFilter, Author, BoardSnapshotState, Call, Change, ChangedDelta, Claim,
+    ClaimFilter, ClaimStart, ClaimedWork, ColumnFilter, Commit, DeltaEntry, Direction, FieldChange,
+    GitLanding, GitWatch, GitWork, Graph, HistoryStore, HolderSession, ImportedLink, IssueColumn,
+    IssueCreated, IssueDelta, IssueFields, IssueFilter, IssueRecord, IssueSnapshot, KeyOwner,
+    KeyedIssue, Kind, Link, NewIssue, NoteRecord, Page, Project, ProjectChanges, ProjectDelta,
+    RelationRecord, SCHEMA_VERSION, SavedViewList, SavedViewRecord, SourceRecord, SqlBackend,
+    StoreError, StoredEvent, Subject, Tx, View, WaitNode, Workflow, WorkflowStatus, Written,
 };
 pub use recorded::{Recorded, read_recorded};
 pub use transfer::{
@@ -32,7 +32,6 @@ use quadratique_core::store::{CommitEvent, CommitReceiver, ReadWork, StoreDriver
 use tokio::sync::{broadcast, oneshot};
 use writer::{CommitStream, Job};
 
-use backend::SqlBackend;
 use readiness::ReadinessGraph;
 
 const COMMIT_STREAM_CAPACITY: usize = 1024;
@@ -127,6 +126,28 @@ impl Store {
     {
         let readers = Arc::clone(&self.inner.readers);
         tokio::task::spawn_blocking(move || readers.read(&as_of, work))
+            .await
+            .map_err(|_| StoreError::Closed)?
+    }
+
+    pub async fn auth_write<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
+    {
+        self.dispatch(move |writer| writer.with_backend(work))
+            .await?
+    }
+
+    pub async fn auth_read<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
+    {
+        let readers = Arc::clone(&self.inner.readers);
+        tokio::task::spawn_blocking(move || readers.with_backend(work))
             .await
             .map_err(|_| StoreError::Closed)?
     }
@@ -252,10 +273,9 @@ struct Readers {
 }
 
 impl Readers {
-    fn read<T, E, F>(&self, as_of: &AsOf, work: F) -> Result<T, E>
+    fn with_backend<T, E>(&self, work: impl FnOnce(&dyn SqlBackend) -> Result<T, E>) -> Result<T, E>
     where
         E: From<StoreError>,
-        F: for<'c> FnOnce(&View<'c>) -> Result<T, E>,
     {
         let idle = self.idle.lock().ok().and_then(|mut idle| idle.pop());
         let backend = match idle {
@@ -263,20 +283,30 @@ impl Readers {
             None => engine::RusqliteBackend::open_reader(&self.path)?,
         };
         backend.execute_batch("BEGIN").map_err(E::from)?;
-        let outcome = View::resolve(
-            &backend,
-            Some(&self.readiness),
-            self.current_schema,
-            &self.migrations,
-            as_of,
-        )
-        .map_err(E::from)
-        .and_then(|view| work(&view));
+        let outcome = work(&backend);
         let closed = backend.execute_batch("COMMIT").is_ok();
         if closed && let Ok(mut idle) = self.idle.lock() {
             idle.push(backend);
         }
         outcome
+    }
+
+    fn read<T, E, F>(&self, as_of: &AsOf, work: F) -> Result<T, E>
+    where
+        E: From<StoreError>,
+        F: for<'c> FnOnce(&View<'c>) -> Result<T, E>,
+    {
+        self.with_backend(|backend| {
+            View::resolve(
+                backend,
+                Some(&self.readiness),
+                self.current_schema,
+                &self.migrations,
+                as_of,
+            )
+            .map_err(E::from)
+            .and_then(|view| work(&view))
+        })
     }
 }
 

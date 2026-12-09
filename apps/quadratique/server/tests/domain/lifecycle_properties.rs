@@ -91,7 +91,7 @@ fn callers() -> Vec<Caller> {
 fn assignee() -> impl Strategy<Value = Option<Assignee>> {
     prop_oneof![
         Just(None),
-        Just(Some(Assignee::Human)),
+        Just(Some(Assignee::human())),
         Just(Some(Assignee::Agent {
             role: "security".into()
         })),
@@ -267,6 +267,7 @@ fn no_sequence_of_events_leaves_a_claim_outside_the_started_category_and_a_ready
                 workflow: workflow.clone(),
                 default_branch: "main".into(),
                 repository: Some("/home/sam/code/demo/.git".into()),
+                remote: None,
             };
             let mut issue = initial_issue(&workflow, status, holder, assignee);
             if created {

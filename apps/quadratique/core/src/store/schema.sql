@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS projects (
   key            TEXT NOT NULL UNIQUE,
   name           TEXT NOT NULL,
   repository     TEXT UNIQUE,
+  remote         TEXT UNIQUE,
   default_branch TEXT NOT NULL,
   moves          TEXT NOT NULL,
   extra          TEXT NOT NULL DEFAULT '{}',
@@ -49,6 +50,7 @@ CREATE TABLE IF NOT EXISTS issues (
   claim_key         TEXT,
   claim_branch      TEXT,
   claim_worktree    TEXT,
+  claim_machine     TEXT,
   claim_since       TEXT,
   last_claim_branch TEXT,
   last_claim_seq    INTEGER,
@@ -204,3 +206,64 @@ CREATE TABLE IF NOT EXISTS claim_starts (
   repository TEXT NOT NULL,
   tip        TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS users (
+  id           TEXT PRIMARY KEY,
+  login        TEXT NOT NULL UNIQUE,
+  email        TEXT,
+  display_name TEXT,
+  role         TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+  created_at   TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS allowlist (
+  login      TEXT PRIMARY KEY,
+  role       TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+  invited_by TEXT,
+  created_at TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS oauth_sessions (
+  id           TEXT PRIMARY KEY,
+  user_id      TEXT NOT NULL,
+  token_hash   TEXT NOT NULL UNIQUE,
+  created_at   TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  user_agent   TEXT,
+  revoked_at   TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS oauth_sessions_by_user ON oauth_sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  id         TEXT PRIMARY KEY,
+  user_id    TEXT,
+  label      TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  revoked_at TEXT
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS auth_tokens_by_user ON auth_tokens (user_id);
+
+CREATE TABLE IF NOT EXISTS ws_tickets (
+  id             TEXT PRIMARY KEY,
+  token_hash     TEXT NOT NULL UNIQUE,
+  principal_kind TEXT NOT NULL,
+  principal_id   TEXT NOT NULL,
+  session_id     TEXT,
+  actor_name     TEXT NOT NULL,
+  expires_at     TEXT NOT NULL,
+  used_at        TEXT
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state_hash    TEXT PRIMARY KEY,
+  redirect_to   TEXT,
+  code_verifier TEXT NOT NULL,
+  expires_at    TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS auth_tokens_active_label
+  ON auth_tokens (coalesce(user_id, ''), label)
+  WHERE revoked_at IS NULL;

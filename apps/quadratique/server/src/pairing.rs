@@ -487,7 +487,7 @@ impl Handler for BearerGuard {
 }
 
 /// An event stream ends when `replaced` is cancelled; an answer whose body is already whole is left as it is.
-fn ends_when_replaced(
+pub(crate) fn ends_when_replaced(
     response: Response<ResponseBody>,
     replaced: CancellationToken,
 ) -> Response<ResponseBody> {
@@ -542,31 +542,37 @@ impl Body for EndsWhenReplaced {
 /// A call failure of AcidCat's HTTP surface, so that a client of the route reads a message, and the status the page
 /// acts on.
 fn unauthorized() -> Response<ResponseBody> {
-    let body = serde_json::json!({ "kind": "unavailable", "message": NOT_PAIRED }).to_string();
-    let mut response = Response::new(Full::new(Bytes::from(body)).boxed_unsync());
-    *response.status_mut() = StatusCode::UNAUTHORIZED;
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    no_store(&mut response);
+    unauthorized_message(NOT_PAIRED)
+}
+
+pub(crate) fn unauthorized_message(message: &str) -> Response<ResponseBody> {
+    let body = serde_json::json!({ "kind": "unavailable", "message": message }).to_string();
+    let mut response = no_store_response(StatusCode::UNAUTHORIZED, "application/json", body);
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     response
 }
 
-fn answer(status: StatusCode, message: &str) -> Response<ResponseBody> {
-    let mut response = Response::new(Full::new(Bytes::from(message.to_owned())).boxed_unsync());
+pub(crate) fn answer(status: StatusCode, message: &str) -> Response<ResponseBody> {
+    no_store_response(status, "text/plain; charset=utf-8", message.to_owned())
+}
+
+pub(crate) fn no_store_response(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> Response<ResponseBody> {
+    let mut response = Response::new(Full::new(body.into()).boxed_unsync());
     *response.status_mut() = status;
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     no_store(&mut response);
     response
 }
 
-fn no_store(response: &mut Response<ResponseBody>) {
+pub(crate) fn no_store(response: &mut Response<ResponseBody>) {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

@@ -14,6 +14,8 @@ pub struct Actor {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<ActorName>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub principal: Option<Principal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -32,6 +34,21 @@ pub type ActorName = String;
 pub type AsOf = serde_json::Value;
 
 pub type Assignee = serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AuthSession {
+    #[serde(rename = "createdAt")]
+    pub created_at: Time,
+    pub current: bool,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: Time,
+    pub id: SessionId,
+    #[serde(rename = "lastSeenAt")]
+    pub last_seen_at: Time,
+    #[serde(rename = "userAgent")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BadCursor {}
@@ -84,6 +101,8 @@ pub struct ChangedIssue {
 pub struct Claim {
     pub branch: String,
     pub holder: Actor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub since: String,
     pub worktree: String,
 }
@@ -156,6 +175,11 @@ pub enum ImportedRelationKind {
     Related,
     #[serde(rename = "duplicate")]
     Duplicate,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InvalidRemote {
+    pub remote: String,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -327,6 +351,8 @@ pub enum NotFoundKind {
     Project,
     #[serde(rename = "view")]
     View,
+    #[serde(rename = "session")]
+    Session,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -354,6 +380,20 @@ pub struct Note {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Principal {
+    pub id: String,
+    pub kind: PrincipalKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum PrincipalKind {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "token")]
+    Token,
+}
+
 pub type Priority = i64;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -368,6 +408,8 @@ pub struct Project {
     #[serde(rename = "oldKeys")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_keys: Option<Vec<ProjectKey>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteUrl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub workflow: Workflow,
@@ -387,6 +429,8 @@ pub struct ProjectWriteResult {
     #[serde(rename = "oldKeys")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_keys: Option<Vec<ProjectKey>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteUrl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     #[serde(rename = "takenFrom")]
@@ -427,6 +471,8 @@ pub enum RelationKind {
     StackedOn,
 }
 
+pub type RemoteUrl = String;
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RepositoryBound {
     pub project: ProjectKey,
@@ -462,6 +508,8 @@ pub struct SavedViews {
     pub items: Vec<SavedView>,
     pub revision: SavedViewRevision,
 }
+
+pub type SessionId = String;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Source {
@@ -914,6 +962,8 @@ pub struct ProjectCreateInput {
     pub extra: Option<Extra>,
     pub key: ProjectKey,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -944,9 +994,14 @@ pub struct ProjectUpdateInput {
     pub extra: Option<Extra>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(rename = "preserveBoundSince")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserve_bound_since: Option<bool>,
     pub project: ProjectKey,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow: Option<Workflow>,
 }
@@ -970,6 +1025,22 @@ pub type ServerStartOutput = serde_json::Map<String, serde_json::Value>;
 pub type ServerStatusOutput = serde_json::Map<String, serde_json::Value>;
 
 pub type ServerStopOutput = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionListOutput {
+    pub items: Vec<AuthSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRevokeInput {
+    pub session: SessionId,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRevokeOutput {
+    pub revoked: bool,
+    pub session: SessionId,
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TokenCreateInput {
@@ -1556,34 +1627,41 @@ pub enum FailureNotFinished {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
-pub enum FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+pub enum FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
     ClaimsHeld(ClaimsHeld),
     HumanOnly(HumanOnly),
+    InvalidRemote(InvalidRemote),
     KeyReserved(KeyReserved),
     RepositoryBound(RepositoryBound),
 }
 
-impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
     fn from(failure: ClaimsHeld) -> Self {
-        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::ClaimsHeld(failure)
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound::ClaimsHeld(failure)
     }
 }
 
-impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
     fn from(failure: HumanOnly) -> Self {
-        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::HumanOnly(failure)
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound::HumanOnly(failure)
     }
 }
 
-impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+impl From<InvalidRemote> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
+    fn from(failure: InvalidRemote) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound::InvalidRemote(failure)
+    }
+}
+
+impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
     fn from(failure: KeyReserved) -> Self {
-        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::KeyReserved(failure)
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound::KeyReserved(failure)
     }
 }
 
-impl From<RepositoryBound> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+impl From<RepositoryBound> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound {
     fn from(failure: RepositoryBound) -> Self {
-        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::RepositoryBound(failure)
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound::RepositoryBound(failure)
     }
 }
 
@@ -1621,7 +1699,7 @@ impl From<NotFound> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUseInvalidMoveProblem {
+pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUseInvalidMoveProblem {
     #[serde(rename = "missing")]
     Missing,
     #[serde(rename = "category")]
@@ -1634,7 +1712,7 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
-pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     ClaimsHeld(ClaimsHeld),
     DuplicateStatus {
         status: Status,
@@ -1642,9 +1720,10 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
     HumanOnly(HumanOnly),
     InvalidMove {
         r#move: Move,
-        problem: FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUseInvalidMoveProblem,
+        problem: FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUseInvalidMoveProblem,
         status: Status,
     },
+    InvalidRemote(InvalidRemote),
     MergedBeforeBase(MergedBeforeBase),
     NoWorkingCopy(NoWorkingCopy),
     NotFound(NotFound),
@@ -1655,39 +1734,45 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
     },
 }
 
-impl From<ClaimsHeld> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<ClaimsHeld> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: ClaimsHeld) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::ClaimsHeld(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::ClaimsHeld(failure)
     }
 }
 
-impl From<HumanOnly> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<HumanOnly> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: HumanOnly) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::HumanOnly(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::HumanOnly(failure)
     }
 }
 
-impl From<MergedBeforeBase> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<InvalidRemote> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+    fn from(failure: InvalidRemote) -> Self {
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::InvalidRemote(failure)
+    }
+}
+
+impl From<MergedBeforeBase> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: MergedBeforeBase) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::MergedBeforeBase(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::MergedBeforeBase(failure)
     }
 }
 
-impl From<NoWorkingCopy> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<NoWorkingCopy> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: NoWorkingCopy) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::NoWorkingCopy(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::NoWorkingCopy(failure)
     }
 }
 
-impl From<NotFound> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<NotFound> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: NotFound) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::NotFound(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::NotFound(failure)
     }
 }
 
-impl From<RepositoryBound> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+impl From<RepositoryBound> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
     fn from(failure: RepositoryBound) -> Self {
-        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::RepositoryBound(failure)
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::RepositoryBound(failure)
     }
 }
 
@@ -1718,6 +1803,18 @@ pub enum FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings {
         #[serde(skip_serializing_if = "Option::is_none")]
         ui: Option<i64>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureNotFound {
+    NotFound(NotFound),
+}
+
+impl From<NotFound> for FailureNotFound {
+    fn from(failure: NotFound) -> Self {
+        FailureNotFound::NotFound(failure)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3372,8 +3469,8 @@ pub fn program_upgrade<C>() -> acid_cat_core::Capability<C, ProgramUpgradeInput,
         }))
 }
 
-pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound, ProjectCreateInput> {
-    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
+pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound, ProjectCreateInput> {
+    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
         .audience(["cli", "socket", "web"])
         .input_schema::<ProjectCreateInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3399,6 +3496,12 @@ pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, P
                     "maxLength": 100,
                     "minLength": 1,
                     "type": "string"
+                },
+                "remote": {
+                    "description": "Override the canonical repository remote URL (for fork workflows).",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
                 }
             },
             "required": [
@@ -3411,12 +3514,15 @@ pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, P
         .output_schema::<ProjectWriteResult>(serde_json::json!({
             "$ref": "#/$defs/ProjectWriteResult"
         }))
-        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound, &str>([
+        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound, &str>([
             ("ClaimsHeld", serde_json::json!({
                 "$ref": "#/$defs/ClaimsHeld"
             })),
             ("HumanOnly", serde_json::json!({
                 "$ref": "#/$defs/HumanOnly"
+            })),
+            ("InvalidRemote", serde_json::json!({
+                "$ref": "#/$defs/InvalidRemote"
             })),
             ("KeyReserved", serde_json::json!({
                 "$ref": "#/$defs/KeyReserved"
@@ -3498,8 +3604,8 @@ pub fn project_rename<C>() -> acid_cat_core::Capability<C, ProjectRenameInput, P
         ])
 }
 
-pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, Project, FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, ProjectUpdateInput> {
-    acid_cat_core::Capability::new("project.update", "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
+pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, Project, FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, ProjectUpdateInput> {
+    acid_cat_core::Capability::new("project.update", "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had (`NoWorkingCopy` when the caller has no working directory in a git repository; `RepositoryBound` when another project has it). With `remote`, set or update the canonical repository remote URL (`InvalidRemote` when malformed; `RepositoryBound` when another project has it). With `preserveBoundSince`, keep existing `projects.bound_since` during rebind so prior claims and landings stay attributed. A new repository (unless binding an initial canonical remote without changing repository or default branch), changed existing remote, or new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`). A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
         .audience(["cli", "socket", "web"])
         .input_schema::<ProjectUpdateInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3524,12 +3630,23 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                     "minLength": 1,
                     "type": "string"
                 },
+                "preserveBoundSince": {
+                    "default": false,
+                    "description": "Preserve projects.bound_since when rebinding a repository or remote so existing claims and landings stay attributed.",
+                    "type": "boolean"
+                },
                 "project": {
                     "$ref": "#/$defs/ProjectKey"
                 },
                 "reason": {
                     "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
                     "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "remote": {
+                    "description": "Set or update the canonical repository remote URL.",
+                    "maxLength": 512,
                     "minLength": 1,
                     "type": "string"
                 },
@@ -3546,7 +3663,7 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
         .output_schema::<Project>(serde_json::json!({
             "$ref": "#/$defs/Project"
         }))
-        .failure_schemas::<FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, &str>([
+        .failure_schemas::<FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrInvalidRemoteOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, &str>([
             ("ClaimsHeld", serde_json::json!({
                 "$ref": "#/$defs/ClaimsHeld"
             })),
@@ -3589,6 +3706,9 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                     "problem"
                 ],
                 "type": "object"
+            })),
+            ("InvalidRemote", serde_json::json!({
+                "$ref": "#/$defs/InvalidRemote"
             })),
             ("MergedBeforeBase", serde_json::json!({
                 "$ref": "#/$defs/MergedBeforeBase"
@@ -3769,6 +3889,67 @@ pub fn server_stop<C>() -> acid_cat_core::Capability<C, (), ServerStopOutput, ac
             "title": "ServerStopped",
             "type": "object"
         }))
+}
+
+pub fn session_list<C>() -> acid_cat_core::Capability<C, (), SessionListOutput, acid_cat_core::NoFailure, acid_cat_core::NoInput> {
+    acid_cat_core::Capability::new("session.list", "List active hosted browser sessions belonging to the authenticated caller.")
+        .read_only()
+        .audience(["cli", "socket", "web"])
+        .output_schema::<SessionListOutput>(serde_json::json!({
+            "properties": {
+                "items": {
+                    "description": "Active browser sessions for the authenticated user, newest first.",
+                    "items": {
+                        "$ref": "#/$defs/AuthSession"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": [
+                "items"
+            ],
+            "title": "SessionList",
+            "type": "object"
+        }))
+}
+
+pub fn session_revoke<C>() -> acid_cat_core::Capability<C, SessionRevokeInput, SessionRevokeOutput, FailureNotFound, SessionRevokeInput> {
+    acid_cat_core::Capability::new("session.revoke", "Revoke an active hosted browser session belonging to the authenticated caller (or any session for an admin) and immediately close live streams tied to it.")
+        .audience(["cli", "socket", "web"])
+        .input_schema::<SessionRevokeInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "session": {
+                    "$ref": "#/$defs/SessionId"
+                }
+            },
+            "required": [
+                "session"
+            ],
+            "title": "SessionRevokeInput",
+            "type": "object"
+        }))
+        .output_schema::<SessionRevokeOutput>(serde_json::json!({
+            "properties": {
+                "revoked": {
+                    "type": "boolean"
+                },
+                "session": {
+                    "$ref": "#/$defs/SessionId"
+                }
+            },
+            "required": [
+                "session",
+                "revoked"
+            ],
+            "title": "SessionRevoked",
+            "type": "object"
+        }))
+        .failure_schemas::<FailureNotFound, &str>([
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+        ])
 }
 
 pub fn token_create<C>() -> acid_cat_core::Capability<C, TokenCreateInput, TokenCreateOutput, FailureFileExistsOrInDataFolderOrLabelTakenOrNotAbsolute, TokenCreateInput> {
@@ -4394,6 +4575,8 @@ pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
         .capability(server_start())
         .capability(server_status())
         .capability(server_stop())
+        .capability(session_list())
+        .capability(session_revoke())
         .capability(token_create())
         .capability(token_list())
         .capability(token_revoke())
@@ -4522,7 +4705,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             },
         )
         .r#type("Actor", serde_json::json!({
-            "description": "Who made a change, as the caller's process detected it: the human, or an agent with how it runs.",
+            "description": "Who made a change: verified `principal` stamped by the server when authenticated, plus self-declared kind and agent metadata.",
             "properties": {
                 "harness": {
                     "description": "The coding agent, such as `claude-code` or `codex`.",
@@ -4562,6 +4745,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "$ref": "#/$defs/ActorName",
                     "description": "The actor that started this one: the agent whose subagent this is, or that delegated the work."
                 },
+                "principal": {
+                    "$ref": "#/$defs/Principal"
+                },
                 "role": {
                     "$ref": "#/$defs/Role"
                 },
@@ -4597,13 +4783,19 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "type": "string"
         }))
         .r#type("Assignee", serde_json::json!({
-            "description": "Who must act on the issue: the human, or every agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to the human, an agent cannot claim it or change its status or its assignee.",
+            "description": "Who must act on the issue: any human, a specific teammate (`user`), or any agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to a human, an agent cannot claim it or change its status or its assignee.",
             "oneOf": [
                 {
                     "additionalProperties": false,
                     "properties": {
                         "kind": {
                             "const": "human",
+                            "type": "string"
+                        },
+                        "user": {
+                            "description": "Optional teammate user id; absent means any human.",
+                            "maxLength": 128,
+                            "minLength": 1,
                             "type": "string"
                         }
                     },
@@ -4630,6 +4822,41 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "type": "object"
                 }
             ]
+        }))
+        .r#type("AuthSession", serde_json::json!({
+            "description": "An active hosted browser session belonging to the authenticated caller.",
+            "properties": {
+                "createdAt": {
+                    "$ref": "#/$defs/Time"
+                },
+                "current": {
+                    "description": "True when this session is the caller's current browser session.",
+                    "type": "boolean"
+                },
+                "expiresAt": {
+                    "$ref": "#/$defs/Time"
+                },
+                "id": {
+                    "$ref": "#/$defs/SessionId"
+                },
+                "lastSeenAt": {
+                    "$ref": "#/$defs/Time"
+                },
+                "userAgent": {
+                    "description": "User-Agent recorded when the session was created.",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "createdAt",
+                "expiresAt",
+                "lastSeenAt",
+                "current"
+            ],
+            "type": "object"
         }))
         .r#type("BadCursor", serde_json::json!({
             "type": "object"
@@ -4746,7 +4973,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "type": "object"
         }))
         .r#type("Claim", serde_json::json!({
-            "description": "Who holds the issue, and where the work happens. The holder is this actor's name in this worktree, or, from any worktree, an agent with the holder's session: the holder's `harness` and `session`, not `hostThread`, both given and not blank, the holder an agent. A holder without both has none. One agent per worktree at a time; acting from another worktree changes neither `branch` nor `worktree`.",
+            "description": "Who holds the issue, and where the work happens. Ownership matches `(principal, actor.kind, harness, session)` for sessioned agents, or `(principal, actor.kind, actor.name, machine, worktree)` as fallback. One holder per claim; acting from another worktree changes neither `branch`, `machine` nor `worktree`.",
             "properties": {
                 "branch": {
                     "description": "The git branch of the holder.",
@@ -4754,6 +4981,12 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 },
                 "holder": {
                     "$ref": "#/$defs/Actor"
+                },
+                "machine": {
+                    "description": "Stable id of the client machine that started the claim.",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
                 },
                 "since": {
                     "format": "date-time",
@@ -4943,6 +5176,19 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "required": [
                 "kind",
                 "key"
+            ],
+            "type": "object"
+        }))
+        .r#type("InvalidRemote", serde_json::json!({
+            "properties": {
+                "remote": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "remote"
             ],
             "type": "object"
         }))
@@ -5276,8 +5522,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "$ref": "#/$defs/GitCommit"
                 },
                 "url": {
-                    "description": "`<repository>/commit/<commit>`.",
-                    "pattern": "^https://github\\.com/",
+                    "description": "Forge commit URL for `commit`.",
+                    "maxLength": 2048,
+                    "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
                     "type": "string"
                 }
             },
@@ -5372,7 +5619,8 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "enum": [
                         "issue",
                         "project",
-                        "view"
+                        "view",
+                        "session"
                     ],
                     "type": "string"
                 }
@@ -5384,7 +5632,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "type": "object"
         }))
         .r#type("NotReadyReason", serde_json::json!({
-            "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder: the same actor name in the same worktree, or the holder's session from any worktree.",
+            "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder.",
             "enum": [
                 "category",
                 "blocked",
@@ -5419,6 +5667,29 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             ],
             "type": "object"
         }))
+        .r#type("Principal", serde_json::json!({
+            "description": "Verified caller identity stamped by the server from authentication.",
+            "properties": {
+                "id": {
+                    "description": "Authenticated user id or service/workspace token id.",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "kind": {
+                    "enum": [
+                        "user",
+                        "token"
+                    ],
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind",
+                "id"
+            ],
+            "type": "object"
+        }))
         .r#type("Priority", serde_json::json!({
             "description": "0 none, 1 urgent, 2 high, 3 medium, 4 low.",
             "maximum": 4,
@@ -5448,6 +5719,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                         "$ref": "#/$defs/ProjectKey"
                     },
                     "type": "array"
+                },
+                "remote": {
+                    "$ref": "#/$defs/RemoteUrl"
                 },
                 "repository": {
                     "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -5495,6 +5769,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                         "$ref": "#/$defs/ProjectKey"
                     },
                     "type": "array"
+                },
+                "remote": {
+                    "$ref": "#/$defs/RemoteUrl"
                 },
                 "repository": {
                     "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -5564,6 +5841,12 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "discovered-from",
                 "stacked-on"
             ],
+            "type": "string"
+        }))
+        .r#type("RemoteUrl", serde_json::json!({
+            "description": "Canonical HTTPS URL of a hosted Git repository (GitHub, GitLab including subgroups, Forgejo/Gitea, or Bitbucket), with credentials and `.git` stripped.",
+            "maxLength": 512,
+            "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$",
             "type": "string"
         }))
         .r#type("RepositoryBound", serde_json::json!({
@@ -5666,6 +5949,12 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             ],
             "type": "object"
         }))
+        .r#type("SessionId", serde_json::json!({
+            "description": "Stable id of a hosted OAuth browser session.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+        }))
         .r#type("Source", serde_json::json!({
             "additionalProperties": false,
             "description": "Where an imported issue comes from: its source and its key there; absent for an issue made by hand. The next complete import of the source finishes the issue when its key is gone.",
@@ -5756,7 +6045,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
         }))
         .r#type("Work", serde_json::json!({
             "additionalProperties": false,
-            "description": "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge.",
+            "description": "Where the issue's work is in git, read from the project's repository or canonical remote: only `issue.get` gives it, and only for an issue with a branch or a landed commit. Links are built from normalized GitHub, GitLab, Forgejo/Gitea, or Bitbucket remotes without contacting the forge.",
             "properties": {
                 "branch": {
                     "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it.",
@@ -5770,8 +6059,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "type": "array"
                 },
                 "pullRequest": {
-                    "description": "`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch.",
-                    "pattern": "^https://github\\.com/",
+                    "description": "Forge pull/merge request URL for `branch`. Absent when the branch is the default branch or no supported remote is bound.",
+                    "maxLength": 2048,
+                    "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
                     "type": "string"
                 }
             },

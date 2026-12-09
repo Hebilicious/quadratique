@@ -193,7 +193,9 @@ async fn an_assignee_filter_matches_whatever_the_order_of_its_keys() {
         .await
         .expect("the issue is created");
     let filter = IssueFilter {
-        assignee: Some(r#"{"kind":"agent","role":"security"}"#.into()),
+        assignee: Some(quadratique_server::store::AssigneeFilter::Exact(
+            r#"{"kind":"agent","role":"security"}"#.into(),
+        )),
         ..IssueFilter::default()
     };
     let page = board

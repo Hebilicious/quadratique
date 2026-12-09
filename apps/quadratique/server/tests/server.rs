@@ -41,6 +41,8 @@ mod import;
 mod instructions;
 #[path = "server/links.rs"]
 mod links;
+#[path = "server/multiplayer.rs"]
+mod multiplayer;
 #[path = "server/notes.rs"]
 mod notes;
 #[path = "server/pairing.rs"]

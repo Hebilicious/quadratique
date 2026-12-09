@@ -100,7 +100,7 @@ fn an_unresolved_blocker_of_an_ancestor_blocks() {
 #[test]
 fn an_issue_assigned_to_the_human_is_ready_only_for_the_human() {
     let board = Board::default_workflow();
-    let issue = assigned(board.issue("todo"), Assignee::Human);
+    let issue = assigned(board.issue("todo"), Assignee::human());
     assert_eq!(readiness(&issue, &[], &human()), Readiness::Ready);
     for caller in [agent(), agent_with_role("security")] {
         assert_eq!(
@@ -134,7 +134,7 @@ fn an_issue_assigned_to_a_role_is_ready_only_for_agents_with_that_role() {
 #[test]
 fn every_reason_and_each_unresolved_wait_once() {
     let board = Board::default_workflow();
-    let issue = assigned(board.issue("backlog"), Assignee::Human);
+    let issue = assigned(board.issue("backlog"), Assignee::human());
     let waits = [
         wait("DEM-1", WaitKind::Blocker, Some(Category::Started)),
         wait("DEM-2", WaitKind::Child, None),

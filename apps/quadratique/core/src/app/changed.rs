@@ -155,7 +155,8 @@ impl Follower {
 
     async fn receive(&mut self) -> Result<Option<DeltaEntry>, Refused> {
         loop {
-            match self.commits.next().await {
+            match super::next_commit_or_revoked(&mut self.commits, self.context.revocation()).await
+            {
                 Some(CommitEvent::Commit(commit)) => {
                     let commit = *commit;
                     if commit.seq <= self.state_seq {
@@ -278,8 +279,14 @@ impl Follower {
                 projects.insert((change.project_id, key));
             }
             let affects_issues = change.key_changed
-                || change.before.as_ref().map(|p| (&p.workflow, &p.repository))
-                    != change.after.as_ref().map(|p| (&p.workflow, &p.repository));
+                || change
+                    .before
+                    .as_ref()
+                    .map(|p| (&p.workflow, &p.repository, &p.remote))
+                    != change
+                        .after
+                        .as_ref()
+                        .map(|p| (&p.workflow, &p.repository, &p.remote));
             if affects_issues {
                 changed_project_ids.insert(change.project_id);
             }

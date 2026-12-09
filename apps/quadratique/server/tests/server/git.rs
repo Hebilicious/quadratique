@@ -987,9 +987,9 @@ async fn a_released_issue_that_never_landed_keeps_the_branch_of_its_last_claim()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_remote_that_the_default_branch_tracks_gives_the_address_and_other_forges_give_none() {
+async fn the_remote_that_the_default_branch_tracks_gives_the_address_and_other_remotes_give_none() {
     let space = Workspace::new("ABC").await;
-    space.remote("origin", "https://gitlab.com/Owner/repo.git");
+    space.remote("origin", "file:///tmp/Owner/repo.git");
     let issue = space.issue("Parse the headers").await;
     let (agent, _) = space.agent_on("parse-headers").await;
     space.claim(&agent, &issue).await;
@@ -998,6 +998,17 @@ async fn the_remote_that_the_default_branch_tracks_gives_the_address_and_other_f
     assert_eq!(
         shown["work"],
         json!({ "branch": "parse-headers", "commits": [] })
+    );
+
+    space.remote("gitlab", "https://gitlab.com/Owner/repo.git");
+    git(
+        &space.repository.root,
+        &["config", "branch.main.remote", "gitlab"],
+    );
+    let shown = space.board.get(&issue).await;
+    assert_eq!(
+        shown["work"]["pullRequest"],
+        "https://gitlab.com/Owner/repo/-/tree/parse-headers"
     );
 
     space.remote("upstream", "git@github.com:Owner/repo.git");
@@ -1142,6 +1153,15 @@ async fn a_url_rewrite_is_applied_so_an_alias_gives_the_address_and_a_rewrite_to
             &rewritten,
             "[url \"https://gitlab.com/\"]\n\tinsteadOf = https://github.com/\n"
         )
+        .await
+        .as_deref(),
+        Some("https://gitlab.com/Owner/repo")
+    );
+    assert_eq!(
+        address_with_global(
+            &rewritten,
+            "[url \"file:///tmp/\"]\n\tinsteadOf = https://github.com/\n"
+        )
         .await,
         None
     );
@@ -1175,7 +1195,7 @@ async fn the_first_fetch_url_of_the_remote_decides_and_its_push_url_does_not() {
     );
 
     let pushed_only = Repository::new();
-    remote_of(&pushed_only, "origin", "https://gitlab.com/Owner/repo.git");
+    remote_of(&pushed_only, "origin", "file:///tmp/Owner/repo.git");
     git(
         &pushed_only.root,
         &[

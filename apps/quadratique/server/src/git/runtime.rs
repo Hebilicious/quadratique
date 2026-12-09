@@ -50,6 +50,17 @@ impl GitRuntime for LocalGitRuntime {
         named_by(Path::new(repository)).map(|(branch, _)| branch)
     }
 
+    fn canonical_remote<'a>(
+        &'a self,
+        repository: &'a str,
+        default_branch: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let git = Repository::at(repository, GIT_LIMIT);
+            remote::web_address(&git, default_branch).await
+        })
+    }
+
     fn branch_tip<'a>(
         &'a self,
         repository: &'a str,
@@ -138,6 +149,7 @@ impl GitRuntime for LocalGitRuntime {
     fn work_links<'a>(
         &'a self,
         repository: &'a str,
+        remote: Option<&'a str>,
         default_branch: &'a str,
         pull_request_branch: Option<&'a str>,
         commits: &'a [String],
@@ -147,21 +159,19 @@ impl GitRuntime for LocalGitRuntime {
                 return GitWorkLinks::default();
             }
             let git = Repository::at(repository, GIT_LIMIT);
-            let Some(address) = remote::web_address(&git, default_branch).await else {
-                return GitWorkLinks::default();
+            let canonical = match remote.and_then(remote::parse_remote) {
+                Some(canonical) => canonical,
+                None => match remote::canonical_remote(&git, default_branch).await {
+                    Some(canonical) => canonical,
+                    None => return GitWorkLinks::default(),
+                },
             };
-            let pull_request =
-                pull_request_branch.map(|branch| remote::pull_request(&address, branch));
-            let mut commit_urls = BTreeMap::new();
-            if !commits.is_empty() {
-                for commit in git.present(commits).await {
-                    commit_urls.insert(commit.clone(), remote::commit(&address, &commit));
-                }
-            }
-            GitWorkLinks {
-                pull_request,
-                commit_urls,
-            }
+            let present: Vec<String> = if commits.is_empty() {
+                Vec::new()
+            } else {
+                git.present(commits).await.into_iter().collect()
+            };
+            canonical.work_links(default_branch, pull_request_branch, &present)
         })
     }
 
