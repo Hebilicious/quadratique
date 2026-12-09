@@ -741,7 +741,7 @@ async fn commit_prefix_resolution_and_collision_returns_unknown_commit() {
         .expect("proj")
         .commit
         .expect("commit 1");
-    let c2 = store
+    store
         .write(Call::new(human_author(), "issue.create"), |tx| {
             tx.create_issue(&NewIssue {
                 project: "DEM".into(),
@@ -752,9 +752,7 @@ async fn commit_prefix_resolution_and_collision_returns_unknown_commit() {
             })
         })
         .await
-        .expect("issue")
-        .commit
-        .expect("commit 2");
+        .expect("issue");
 
     assert_eq!(
         store
@@ -785,7 +783,7 @@ async fn commit_prefix_resolution_and_collision_returns_unknown_commit() {
     export_store(&path, &mut bundle_bytes).expect("export");
     let mut bundle = Bundle::read_jsonl(bundle_bytes.as_slice()).expect("parse bundle");
     let native_prefix = &c1.hash[..7];
-    let diff_char = if &c2.hash[7..8] == "0" { "1" } else { "0" };
+    let diff_char = if &c1.hash[7..8] == "0" { "1" } else { "0" };
     let colliding = format!("{native_prefix}{diff_char}{}", "a".repeat(32));
     bundle.events[1].commit_id = colliding.clone();
     bundle.meta.head_commit_id = Some(colliding.clone());

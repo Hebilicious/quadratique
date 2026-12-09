@@ -530,6 +530,20 @@ async fn webhooks_are_auth_exempt_verify_all_forges_reject_tampering_oversized_a
         )
         .await;
     assert_eq!(forgejo_res.status, 200);
+    let forgejo_dup = harness
+        .webhook(
+            "forgejo",
+            &[
+                ("X-Forgejo-Event", "ping"),
+                ("X-Forgejo-Delivery", "gt-1"),
+                ("X-Forgejo-Signature", &fj_sig),
+            ],
+            &fj_body,
+        )
+        .await;
+    assert_eq!(forgejo_dup.status, 200);
+    let forgejo_dup_json: Value = serde_json::from_str(&forgejo_dup.body).unwrap();
+    assert_eq!(forgejo_dup_json["duplicate"], true);
 
     harness
         .create_standard_project("BBP", "https://bitbucket.org/Team/Svc")
@@ -1503,7 +1517,7 @@ async fn hosted_stacked_on_uses_single_rpc_head_cache_and_invalidates_on_push() 
     let wrong_reqs = harness.mock.take_requests();
     assert_eq!(
         wrong_reqs.len(),
-        2,
+        1,
         "{:?}",
         wrong_reqs.iter().map(|r| &r.url).collect::<Vec<_>>()
     );
@@ -1668,4 +1682,281 @@ async fn native_http_client_implements_forge_http_client_live() {
     );
     assert_eq!(response.body, r#"{"token":"ghs_live"}"#);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn hardened_webhooks_concurrency_rewind_guard_and_hybrid_remote_repos() {
+    use quadratique_server::store::{Author, Call, ProjectChanges, StoreError};
+
+    let t0 = sha(1);
+    let t1 = sha(2);
+    let t2 = sha(3);
+    let feat_1_sha = sha(10);
+    let feat_2_sha = sha(11);
+    let hyb_base_tip = sha(20);
+    let hyb_head_sha = sha(21);
+    let hyb_land_sha = sha(22);
+
+    let fail_compare = Arc::new(Mutex::new(true));
+    let harness = ForgeHarness::start(default_secrets(), |_| mock_json(404, json!({}))).await;
+
+    harness
+        .create_standard_project("RTRY", "https://github.com/Org/Retry")
+        .await;
+    let rtry_issue = harness.create_issue("RTRY", "Retry delivery").await;
+
+    harness.mock.set_responder({
+        let fail_flag = Arc::clone(&fail_compare);
+        let t0_c = t0.clone();
+        let t1_c = t1.clone();
+        let t2_c = t2.clone();
+        let hyb_base_c = hyb_base_tip.clone();
+        let hyb_head_c = hyb_head_sha.clone();
+        let issue_ref = rtry_issue.clone();
+        move |req| {
+            if req.url.ends_with("/commits/main") {
+                return mock_json(200, json!({ "sha": t0_c }));
+            }
+            if req.url.contains(&format!("/compare/{t0_c}...{t2_c}")) {
+                if *fail_flag.lock().unwrap() {
+                    return mock_json(500, json!({ "message": "upstream blip" }));
+                }
+                return mock_json(
+                    200,
+                    json!({
+                        "status": "ahead",
+                        "total_commits": 1,
+                        "commits": [{ "sha": t2_c, "commit": { "message": format!("Refs: {issue_ref}") } }]
+                    }),
+                );
+            }
+            if req.url.contains(&format!("/compare/{t1_c}...{t2_c}")) {
+                return mock_json(200, json!({ "status": "ahead", "base_commit": { "sha": t1_c } }));
+            }
+            if req.url.contains(&format!("/compare/hyb-a...{hyb_head_c}")) {
+                return mock_json(
+                    200,
+                    json!({ "status": "ahead", "base_commit": { "sha": hyb_base_c } }),
+                );
+            }
+            mock_json(404, json!({}))
+        }
+    });
+
+    assert_eq!(
+        harness
+            .send_github(
+                "push",
+                "rtry-init",
+                json!({
+                    "ref": "refs/heads/main",
+                    "before": sha(90),
+                    "after": t0,
+                    "repository": { "html_url": "https://github.com/Org/Retry" },
+                    "commits": [{ "id": t0, "message": "init" }]
+                }),
+            )
+            .await
+            .status,
+        200
+    );
+
+    let failed_push = harness
+        .send_github(
+            "push",
+            "rtry-fail-then-ok",
+            json!({
+                "ref": "refs/heads/main",
+                "before": t0,
+                "after": t2,
+                "repository": { "html_url": "https://github.com/Org/Retry" },
+                "commits": []
+            }),
+        )
+        .await;
+    assert_eq!(failed_push.status, 500, "{}", failed_push.body);
+
+    *fail_compare.lock().unwrap() = false;
+    let retried_push = harness
+        .send_github(
+            "push",
+            "rtry-fail-then-ok",
+            json!({
+                "ref": "refs/heads/main",
+                "before": t0,
+                "after": t2,
+                "repository": { "html_url": "https://github.com/Org/Retry" },
+                "commits": []
+            }),
+        )
+        .await;
+    assert_eq!(retried_push.status, 200, "{}", retried_push.body);
+    let retried_json: Value = serde_json::from_str(&retried_push.body).unwrap();
+    assert_eq!(retried_json["duplicate"], false);
+    assert_eq!(retried_json["landedCommits"], 1);
+    assert_eq!(
+        call(
+            &harness.human_client(),
+            "issue.get",
+            json!({ "issue": rtry_issue })
+        )
+        .await
+        .unwrap()["issue"]["status"],
+        "merged"
+    );
+
+    let (p1, p2) = tokio::join!(
+        harness.send_github(
+            "push",
+            "conc-1",
+            json!({
+                "ref": "refs/heads/feat-conc-1",
+                "before": t0,
+                "after": feat_1_sha,
+                "repository": { "html_url": "https://github.com/Org/Retry" },
+                "commits": [{ "id": feat_1_sha, "message": "f1" }]
+            }),
+        ),
+        harness.send_github(
+            "push",
+            "conc-2",
+            json!({
+                "ref": "refs/heads/feat-conc-2",
+                "before": t0,
+                "after": feat_2_sha,
+                "repository": { "html_url": "https://github.com/Org/Retry" },
+                "commits": [{ "id": feat_2_sha, "message": "f2" }]
+            }),
+        )
+    );
+    assert_eq!(p1.status, 200);
+    assert_eq!(p2.status, 200);
+    let watch = harness.git_watch("RTRY").await;
+    assert_eq!(watch.tip, t2);
+    assert!(
+        watch
+            .work
+            .iter()
+            .any(|w| w.branch == "feat-conc-1" && w.tip == feat_1_sha)
+    );
+    assert!(
+        watch
+            .work
+            .iter()
+            .any(|w| w.branch == "feat-conc-2" && w.tip == feat_2_sha)
+    );
+
+    let stale_rewind = harness
+        .send_github(
+            "push",
+            "stale-late-push",
+            json!({
+                "ref": "refs/heads/main",
+                "before": t0,
+                "after": t1,
+                "repository": { "html_url": "https://github.com/Org/Retry" },
+                "commits": [{ "id": t1, "message": "late" }]
+            }),
+        )
+        .await;
+    assert_eq!(stale_rewind.status, 200);
+    let stale_json: Value = serde_json::from_str(&stale_rewind.body).unwrap();
+    assert_eq!(stale_json["landedCommits"], 0);
+    assert_eq!(harness.git_watch("RTRY").await.tip, t2);
+
+    let hyb_remote = "https://github.com/Org/Hybrid";
+    harness.create_standard_project("HYB", hyb_remote).await;
+    harness
+        .store
+        .write(
+            Call::new(
+                Author::new(r#"{"kind":"human","name":"alice"}"#).unwrap(),
+                "test.bind",
+            ),
+            |tx| {
+                tx.update_project(
+                    "HYB",
+                    &ProjectChanges {
+                        repository: Some(Some("/alice/laptop/repo/.git".into())),
+                        ..ProjectChanges::default()
+                    },
+                )?;
+                Ok::<_, StoreError>(())
+            },
+        )
+        .await
+        .unwrap();
+
+    let hyb_a = harness.create_issue("HYB", "Hybrid Base").await;
+    let hyb_b = harness.create_issue("HYB", "Hybrid Child").await;
+    let agent_a = harness
+        .agent_client("hyb-a", hyb_remote, Some(&hyb_base_tip))
+        .header("Quadratique-Repository", "/bob/workstation/repo/.git")
+        .unwrap();
+    call(&agent_a, "issue.claim", json!({ "issue": hyb_a }))
+        .await
+        .unwrap();
+    call(
+        &agent_a,
+        "issue.finish",
+        json!({ "issue": hyb_a, "evidence": "done" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &harness.human_client(),
+        "issue.link",
+        json!({ "issue": hyb_b, "kind": "stacked-on", "target": hyb_a }),
+    )
+    .await
+    .unwrap();
+
+    let agent_b_hybrid = harness
+        .agent_client("hyb-b", hyb_remote, Some(&hyb_head_sha))
+        .header("Quadratique-Repository", "/bob/workstation/repo/.git")
+        .unwrap();
+    let hyb_ready = call(&agent_b_hybrid, "issue.ready", json!({ "limit": 20 }))
+        .await
+        .unwrap();
+    assert!(ids(&hyb_ready["items"]).contains(&hyb_b));
+    let hyb_claimed = call(&agent_b_hybrid, "issue.claim", json!({ "issue": hyb_b }))
+        .await
+        .unwrap();
+    assert_eq!(hyb_claimed["issue"]["status"], "in-progress");
+
+    assert_eq!(
+        harness
+            .send_github(
+                "push",
+                "hyb-land-a",
+                json!({
+                    "ref": "refs/heads/main",
+                    "before": sha(99),
+                    "after": hyb_land_sha,
+                    "repository": { "html_url": hyb_remote },
+                    "commits": [{ "id": hyb_land_sha, "message": format!("Refs: {hyb_a}") }]
+                }),
+            )
+            .await
+            .status,
+        200
+    );
+    let hyb_shown = call(
+        &harness.human_client(),
+        "issue.get",
+        json!({ "issue": hyb_a }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hyb_shown["issue"]["work"],
+        json!({
+            "branch": "hyb-a",
+            "pullRequest": "https://github.com/Org/Hybrid/pull/hyb-a",
+            "commits": [{
+                "commit": hyb_land_sha,
+                "url": format!("https://github.com/Org/Hybrid/commit/{hyb_land_sha}"),
+            }],
+        })
+    );
 }

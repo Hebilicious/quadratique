@@ -92,8 +92,7 @@ impl ProviderRoute {
         match raw.to_ascii_lowercase().as_str() {
             "github" => Some((Self::GitHub, "github")),
             "gitlab" => Some((Self::GitLab, "gitlab")),
-            "forgejo" => Some((Self::Forgejo, "forgejo")),
-            "gitea" => Some((Self::Forgejo, "gitea")),
+            "forgejo" | "gitea" => Some((Self::Forgejo, "forgejo")),
             "bitbucket" => Some((Self::Bitbucket, "bitbucket")),
             _ => None,
         }
@@ -230,6 +229,18 @@ pub fn record_webhook_delivery(
     })
 }
 
+pub fn delete_webhook_delivery(
+    backend: &dyn SqlBackend,
+    forge: &str,
+    delivery_id: &str,
+) -> Result<(), StoreError> {
+    backend.execute(
+        "DELETE FROM webhook_deliveries WHERE forge = ?1 AND delivery_id = ?2",
+        &[SqlValue::from(forge), SqlValue::from(delivery_id)],
+    )?;
+    Ok(())
+}
+
 fn parse_github_like_event(
     remote: String,
     event_name: &str,
@@ -323,8 +334,14 @@ fn parse_bitbucket_event(remote: String, event_name: &str, payload: &Value) -> V
                     continue;
                 };
                 let before = opt_sha(&change["old"]["target"]["hash"]);
-                let after =
-                    opt_sha(&change["new"]["target"]["hash"]).unwrap_or_else(|| "0".repeat(40));
+                let after = if deleted {
+                    opt_sha(&change["new"]["target"]["hash"]).unwrap_or_else(|| "0".repeat(40))
+                } else {
+                    let Some(sha) = opt_sha(&change["new"]["target"]["hash"]) else {
+                        continue;
+                    };
+                    sha
+                };
                 let commits = parse_commits(&change["commits"], "hash");
                 let truncated = change["truncated"].as_bool().unwrap_or(false);
                 out.push(ForgeEvent::Push {
@@ -381,7 +398,11 @@ fn parse_git_push(remote: String, payload: &Value, is_gitlab: bool) -> Option<Fo
         .or_else(|| payload["checkout_sha"].as_str())
         .unwrap_or_default();
     let deleted = payload["deleted"].as_bool().unwrap_or(false) || is_zero_sha(after_raw);
-    let after = opt_sha_str(after_raw).unwrap_or_else(|| "0".repeat(40));
+    let after = if deleted {
+        opt_sha_str(after_raw).unwrap_or_else(|| "0".repeat(40))
+    } else {
+        opt_sha_str(after_raw)?
+    };
     let before = opt_sha(&payload["before"]);
     let commits = parse_commits(&payload["commits"], "id");
     let truncated = if is_gitlab {
@@ -588,7 +609,7 @@ mod tests {
             &fj_body,
         )
         .unwrap();
-        assert_eq!(fj_parsed.forge_tag, "gitea");
+        assert_eq!(fj_parsed.forge_tag, "forgejo");
         assert!(matches!(
             fj_parsed.events.as_slice(),
             [ForgeEvent::CheckUpdated { .. }]
@@ -621,5 +642,32 @@ mod tests {
             bb_parsed.events.as_slice(),
             [ForgeEvent::Push { branch, .. }] if branch == "main"
         ));
+
+        let bb_missing_hash = serde_json::to_vec(&json!({
+            "repository": { "links": { "html": { "href": "https://bitbucket.org/Team/Svc" } } },
+            "push": {
+                "changes": [{
+                    "old": { "type": "branch", "name": "main", "target": { "hash": "1".repeat(40) } },
+                    "new": { "type": "branch", "name": "main" }
+                }]
+            }
+        }))
+        .unwrap();
+        let bb_missing_sig = format!(
+            "sha256={}",
+            hex_lower(&hmac_sha256(b"bb-sec", &bb_missing_hash))
+        );
+        let bb_missing_parsed = verify_and_parse(
+            "bitbucket",
+            &secrets,
+            &[
+                ("X-Event-Key".into(), "repo:push".into()),
+                ("X-Request-UUID".into(), "bb-missing".into()),
+                ("X-Hub-Signature".into(), bb_missing_sig),
+            ],
+            &bb_missing_hash,
+        )
+        .unwrap();
+        assert_eq!(bb_missing_parsed.events, vec![ForgeEvent::Ignored]);
     }
 }

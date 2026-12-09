@@ -167,8 +167,7 @@ impl Board {
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut by_project: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         self.visit_check_bases(issues, caller, |base| {
-            if (base.repository.is_none() || caller.working_copy.repository.is_none())
-                && base.remote.is_some()
+            if base.remote.is_some()
                 && let Some(branch) = &base.branch
                 && let Some(node) = self.stacked.get(&base.on)
             {

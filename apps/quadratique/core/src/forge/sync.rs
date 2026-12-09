@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::future::BoxFuture;
+use futures::lock::Mutex as AsyncMutex;
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -9,7 +10,7 @@ use super::ForgeCommit;
 use super::api::{ForgeApi, ForgeCredentials, ForgeHttpClient};
 use super::webhook::{
     ForgeEvent, ForgeWebhookSecrets, MergedPullRequest, WebhookDeliveryResult, WebhookError,
-    is_zero_sha, record_webhook_delivery, verify_and_parse,
+    delete_webhook_delivery, is_zero_sha, record_webhook_delivery, verify_and_parse,
 };
 use crate::app::{
     AdvanceGitError, DeployedCommitHistory, GitRuntime, checks,
@@ -22,6 +23,7 @@ use crate::git::watch::{self, Candidate, Landed, Place};
 use crate::store::{AsOf, ClaimedWork, GitWatch, GitWork, Kind, Store, StoreError};
 
 const MAX_ANCESTRY_CACHE: usize = 2048;
+const MAX_TRACKED_BRANCHES: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +39,8 @@ pub struct ForgeService {
     secrets: ForgeWebhookSecrets,
     tree_cache: Mutex<HashMap<(String, String), bool>>,
     ancestry_cache: Mutex<HashMap<(String, String, String), bool>>,
+    base_tips: Mutex<HashMap<(String, String), String>>,
+    project_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
 }
 
 impl ForgeService {
@@ -52,6 +56,8 @@ impl ForgeService {
             secrets,
             tree_cache: Mutex::new(HashMap::new()),
             ancestry_cache: Mutex::new(HashMap::new()),
+            base_tips: Mutex::new(HashMap::new()),
+            project_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -59,6 +65,25 @@ impl ForgeService {
         Arc::new(ForgeGitRuntime {
             service: Arc::clone(self),
         })
+    }
+
+    fn project_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
+        let mut guard = self
+            .project_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            guard
+                .entry(key.to_owned())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    async fn watched_project(&self, project_key: &str) -> Result<Option<Watched>, String> {
+        let watched = landings::watched_remote(&self.store)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(watched.into_iter().find(|p| p.key == project_key))
     }
 
     pub async fn handle_webhook(
@@ -73,7 +98,11 @@ impl ForgeService {
         let now = Timestamp::now();
         let fresh = self
             .store
-            .unversioned_write(move |db| record_webhook_delivery(db, &forge_tag, &delivery_id, now))
+            .unversioned_write({
+                let forge_tag = forge_tag.clone();
+                let delivery_id = delivery_id.clone();
+                move |db| record_webhook_delivery(db, &forge_tag, &delivery_id, now)
+            })
             .await
             .map_err(|e| WebhookError::Internal(e.to_string()))?;
         if !fresh {
@@ -86,13 +115,37 @@ impl ForgeService {
             });
         }
 
+        match self.process_webhook_events(verified.events).await {
+            Ok((matched_project, landed_commits, checks_evaluated)) => Ok(WebhookDeliveryResult {
+                delivery_id: verified.delivery_id,
+                duplicate: false,
+                project: matched_project,
+                landed_commits,
+                checks_evaluated,
+            }),
+            Err(err) => {
+                let _ = self
+                    .store
+                    .unversioned_write(move |db| {
+                        delete_webhook_delivery(db, &forge_tag, &delivery_id)
+                    })
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn process_webhook_events(
+        &self,
+        events: Vec<ForgeEvent>,
+    ) -> Result<(Option<String>, usize, bool), WebhookError> {
         let mut watched: Option<Vec<Watched>> = None;
         let mut matched_project = None;
         let mut landed_commits = 0;
         let mut checks_evaluated = false;
 
-        for event in verified.events {
-            let Some(event_remote) = event_remote(&event) else {
+        for event in events {
+            let Some(event_remote) = event_remote(&event).map(str::to_owned) else {
                 continue;
             };
             let current_watched = match watched.take() {
@@ -101,15 +154,26 @@ impl ForgeService {
                     .await
                     .map_err(|e| WebhookError::Internal(format!("{e:?}")))?,
             };
-            let Some(project) = current_watched
+            let Some(project_key) = current_watched
                 .iter()
                 .find(|p| p.repository == event_remote)
+                .map(|p| p.key.clone())
             else {
                 watched = Some(current_watched);
                 continue;
             };
+
+            let lock = self.project_lock(&project_key);
+            let _guard = lock.lock().await;
+            let Some(project) = self
+                .watched_project(&project_key)
+                .await
+                .map_err(WebhookError::Internal)?
+                .filter(|p| p.repository == event_remote)
+            else {
+                continue;
+            };
             let Some(canonical) = parse_remote(&project.repository) else {
-                watched = Some(current_watched);
                 continue;
             };
             matched_project = Some(project.key.clone());
@@ -129,7 +193,7 @@ impl ForgeService {
                         if !deleted {
                             landed_commits += self
                                 .handle_default_push(
-                                    project,
+                                    &project,
                                     &canonical,
                                     before.as_deref(),
                                     &after,
@@ -143,7 +207,7 @@ impl ForgeService {
                             false
                         }
                     } else {
-                        self.update_branch_work(project, &canonical, &branch, &after, deleted)
+                        self.update_branch_work(&project, &canonical, &branch, &after, deleted)
                             .await
                             .map_err(WebhookError::Internal)?;
                         false
@@ -151,11 +215,10 @@ impl ForgeService {
                 }
                 ForgeEvent::PullRequestMerged(pr) => {
                     if pr.base_branch != project.default_branch {
-                        watched = Some(current_watched);
                         continue;
                     }
                     landed_commits += self
-                        .handle_pr_merged(project, &canonical, &pr)
+                        .handle_pr_merged(&project, &canonical, &pr)
                         .await
                         .map_err(WebhookError::Internal)?;
                     true
@@ -164,19 +227,13 @@ impl ForgeService {
             };
             if run_checks {
                 checks_evaluated |= self
-                    .evaluate_checks_for_project(project, &canonical)
+                    .evaluate_checks_for_project(&project, &canonical)
                     .await
                     .map_err(WebhookError::Internal)?;
             }
         }
 
-        Ok(WebhookDeliveryResult {
-            delivery_id: verified.delivery_id,
-            duplicate: false,
-            project: matched_project,
-            landed_commits,
-            checks_evaluated,
-        })
+        Ok((matched_project, landed_commits, checks_evaluated))
     }
 
     pub async fn reconcile_all(&self) -> Result<ReconcileReport, String> {
@@ -198,6 +255,11 @@ impl ForgeService {
     }
 
     pub async fn reconcile_project(&self, project: &Watched) -> Result<(), String> {
+        let lock = self.project_lock(&project.key);
+        let _guard = lock.lock().await;
+        let Some(project) = self.watched_project(&project.key).await? else {
+            return Ok(());
+        };
         let canonical = parse_remote(&project.repository)
             .ok_or_else(|| format!("invalid remote {}", project.repository))?;
         let Some(head_sha) = self
@@ -208,13 +270,18 @@ impl ForgeService {
         else {
             return Ok(());
         };
-        match known_watch(project) {
+        match known_watch(&project) {
             None => {
-                if let Some(watch) = self.ensure_watch(project, &canonical).await? {
-                    landings::save(&self.store, project, watch)
-                        .await
-                        .map_err(|e| format!("{e:?}"))?;
-                }
+                let watch = GitWatch {
+                    repository: project.repository.clone(),
+                    default_branch: project.default_branch.clone(),
+                    tip: head_sha,
+                    upstream: None,
+                    work: Vec::new(),
+                };
+                landings::save(&self.store, &project, watch)
+                    .await
+                    .map_err(|e| format!("{e:?}"))?;
             }
             Some(known) if !known.tip.eq_ignore_ascii_case(&head_sha) => {
                 let commits = self
@@ -223,7 +290,7 @@ impl ForgeService {
                     .await
                     .map_err(|e| e.to_string())?;
                 self.settle_default_commits(
-                    project,
+                    &project,
                     &canonical,
                     &head_sha,
                     known.work.clone(),
@@ -233,7 +300,7 @@ impl ForgeService {
             }
             Some(_) => {}
         }
-        self.evaluate_checks_for_project(project, &canonical)
+        self.evaluate_checks_for_project(&project, &canonical)
             .await?;
         Ok(())
     }
@@ -248,6 +315,21 @@ impl ForgeService {
         truncated: bool,
     ) -> Result<usize, String> {
         let known = known_watch(project);
+        if let Some(k) = known {
+            if k.tip.eq_ignore_ascii_case(after) {
+                return Ok(0);
+            }
+            if !before.is_some_and(|b| b.eq_ignore_ascii_case(&k.tip)) {
+                let late_check = self
+                    .api
+                    .is_ancestor(canonical, after, &k.tip)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if late_check.found && late_check.is_ancestor {
+                    return Ok(0);
+                }
+            }
+        }
         let known_work = known.map_or_else(Vec::new, |k| k.work.clone());
         let known_tip = known.map(|k| k.tip.as_str()).or(before);
         let commits = match known_tip {
@@ -295,25 +377,36 @@ impl ForgeService {
         let mut branches = Vec::new();
         let mut remaining_work = Vec::new();
         for work in known_work {
-            let landed_in_push = commits
+            let in_commits = commits
                 .iter()
-                .any(|c| c.sha.eq_ignore_ascii_case(&work.tip))
-                || self
-                    .api
-                    .is_ancestor(canonical, &work.tip, after)
-                    .await
-                    .map(|check| check.found && check.is_ancestor)
-                    .unwrap_or(false);
+                .any(|c| c.sha.eq_ignore_ascii_case(&work.tip));
+            let relevant = project.claims.iter().any(|c| c.branch == work.branch)
+                || !ids::in_branch_keys(&work.branch, &project.key, &project.old_keys).is_empty();
+            let (landed_in_push, dropped) = if in_commits {
+                (true, false)
+            } else if relevant {
+                match self.api.is_ancestor(canonical, &work.tip, after).await {
+                    Ok(check) if !check.found => (false, true),
+                    Ok(check) => (check.is_ancestor, false),
+                    Err(_) => (false, false),
+                }
+            } else {
+                (false, false)
+            };
             if landed_in_push {
+                self.remove_base_tip(&project.key, &work.branch);
                 branches.push(Candidate {
                     branch: work.branch,
                     tip: work.tip.clone(),
                     work: work.tip,
                 });
+            } else if dropped {
+                self.remove_base_tip(&project.key, &work.branch);
             } else {
                 remaining_work.push(work);
             }
         }
+        cap_work(&mut remaining_work);
         let mut landed = Vec::new();
         for candidate in branches {
             let since_claim = self
@@ -399,6 +492,7 @@ impl ForgeService {
                 .await
                 .map_err(|e| format!("{e:?}"))?;
         }
+        self.remove_base_tip(&project.key, &pr.head_branch);
         Ok(1)
     }
 
@@ -464,7 +558,20 @@ impl ForgeService {
             return Ok(());
         };
         let tip = (!deleted && !is_zero_sha(after)).then_some(after);
-        set_branch_work(&self.store, project, &mut watch, branch, tip).await
+        watch.work.retain(|w| w.branch != branch);
+        if let Some(tip) = tip {
+            self.cache_base_tip(&project.key, branch, tip);
+            watch.work.push(GitWork {
+                branch: branch.to_owned(),
+                tip: tip.to_owned(),
+            });
+            cap_work(&mut watch.work);
+        } else {
+            self.remove_base_tip(&project.key, branch);
+        }
+        landings::save(&self.store, project, watch)
+            .await
+            .map_err(|e| format!("{e:?}"))
     }
 
     pub async fn evaluate_checks_for_project(
@@ -545,54 +652,60 @@ impl ForgeService {
             .map_err(|e| e.to_string())
     }
 
-    async fn record_base_tip(&self, project_key: &str, branch: &str, tip: &str) {
-        let Ok(watched) = landings::watched_remote(&self.store).await else {
-            return;
-        };
-        let Some(project) = watched.into_iter().find(|p| p.key == project_key) else {
-            return;
-        };
-        let Some(canonical) = parse_remote(&project.repository) else {
-            return;
-        };
-        let Ok(Some(mut watch)) = self.ensure_watch(&project, &canonical).await else {
-            return;
-        };
-        if watch
-            .work
-            .iter()
-            .any(|w| w.branch == branch && w.tip == tip)
-        {
-            return;
+    fn cached_base_tip(&self, project_key: &str, branch: &str) -> Option<String> {
+        self.base_tips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(project_key.to_owned(), branch.to_owned()))
+            .cloned()
+    }
+
+    fn cache_base_tip(&self, project_key: &str, branch: &str, tip: &str) {
+        let mut guard = self
+            .base_tips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.len() >= MAX_ANCESTRY_CACHE {
+            guard.clear();
         }
-        let _ = set_branch_work(&self.store, &project, &mut watch, branch, Some(tip)).await;
+        guard.insert((project_key.to_owned(), branch.to_owned()), tip.to_owned());
+    }
+
+    fn remove_base_tip(&self, project_key: &str, branch: &str) {
+        self.base_tips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(project_key.to_owned(), branch.to_owned()));
     }
 
     fn cached_ancestry(&self, project_key: &str, base_tip: &str, head_sha: &str) -> Option<bool> {
-        self.ancestry_cache.lock().ok().and_then(|g| {
-            g.get(&(
+        self.ancestry_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(
                 project_key.to_owned(),
                 base_tip.to_owned(),
                 head_sha.to_owned(),
             ))
             .copied()
-        })
     }
 
     fn cache_ancestry(&self, project_key: &str, base_tip: &str, head_sha: &str, value: bool) {
-        if let Ok(mut guard) = self.ancestry_cache.lock() {
-            if guard.len() >= MAX_ANCESTRY_CACHE {
-                guard.clear();
-            }
-            guard.insert(
-                (
-                    project_key.to_owned(),
-                    base_tip.to_owned(),
-                    head_sha.to_owned(),
-                ),
-                value,
-            );
+        let mut guard = self
+            .ancestry_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.len() >= MAX_ANCESTRY_CACHE {
+            guard.clear();
         }
+        guard.insert(
+            (
+                project_key.to_owned(),
+                base_tip.to_owned(),
+                head_sha.to_owned(),
+            ),
+            value,
+        );
     }
 }
 
@@ -612,23 +725,11 @@ fn event_remote(event: &ForgeEvent) -> Option<&str> {
     }
 }
 
-async fn set_branch_work(
-    store: &Store,
-    project: &Watched,
-    watch: &mut GitWatch,
-    branch: &str,
-    tip: Option<&str>,
-) -> Result<(), String> {
-    watch.work.retain(|w| w.branch != branch);
-    if let Some(tip) = tip {
-        watch.work.push(GitWork {
-            branch: branch.to_owned(),
-            tip: tip.to_owned(),
-        });
+fn cap_work(work: &mut Vec<GitWork>) {
+    if work.len() > MAX_TRACKED_BRANCHES {
+        let excess = work.len() - MAX_TRACKED_BRANCHES;
+        work.drain(..excess);
     }
-    landings::save(store, project, watch.clone())
-        .await
-        .map_err(|e| format!("{e:?}"))
 }
 
 pub struct ForgeGitRuntime {
@@ -678,7 +779,9 @@ impl GitRuntime for ForgeGitRuntime {
             }
             let mut contained = BTreeSet::new();
             for base_branch in bases {
-                if let Some(base_tip) = tips.get(base_branch)
+                let persisted_tip = tips.get(base_branch).map(String::as_str);
+                let mem_tip = self.service.cached_base_tip(project_key, base_branch);
+                if let Some(base_tip) = persisted_tip.or(mem_tip.as_deref())
                     && let Some(hit) = self
                         .service
                         .cached_ancestry(project_key, base_tip, head_sha)
@@ -699,19 +802,19 @@ impl GitRuntime for ForgeGitRuntime {
                 if !check.found {
                     continue;
                 }
-                let base_tip = check
-                    .ancestor_sha
-                    .as_deref()
-                    .or_else(|| tips.get(base_branch).map(String::as_str));
-                if let Some(tip) = base_tip {
+                let cache_tip = if let Some(tip) = persisted_tip {
+                    tip.to_owned()
+                } else {
+                    let chosen = check
+                        .ancestor_sha
+                        .clone()
+                        .unwrap_or_else(|| format!("branch:{base_branch}"));
                     self.service
-                        .cache_ancestry(project_key, tip, head_sha, check.is_ancestor);
-                    if !tips.contains_key(base_branch) {
-                        self.service
-                            .record_base_tip(project_key, base_branch, tip)
-                            .await;
-                    }
-                }
+                        .cache_base_tip(project_key, base_branch, &chosen);
+                    chosen
+                };
+                self.service
+                    .cache_ancestry(project_key, &cache_tip, head_sha, check.is_ancestor);
                 if check.is_ancestor {
                     contained.insert(base_branch.clone());
                 }
@@ -772,6 +875,10 @@ impl GitRuntime for ForgeGitRuntime {
                 reachable,
             })
         })
+    }
+
+    fn is_remote(&self) -> bool {
+        true
     }
 
     fn has_watcher(&self) -> bool {

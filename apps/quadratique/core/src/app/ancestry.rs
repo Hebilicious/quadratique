@@ -44,7 +44,9 @@ pub(super) async fn verified(context: &Context, scope: Scope) -> Result<Caller, 
         })
         .await?;
 
-    if let (Some(repository), Some(branch)) = (copy.repository.as_deref(), copy.branch.as_deref())
+    if !context.git().is_remote()
+        && let (Some(repository), Some(branch)) =
+            (copy.repository.as_deref(), copy.branch.as_deref())
         && !local_bases.is_empty()
     {
         let contained = context

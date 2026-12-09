@@ -54,10 +54,8 @@ pub struct Base {
 
 impl Base {
     fn same_repo(&self, copy: &WorkingCopy) -> bool {
-        if self.repository.is_some() && copy.repository.is_some() {
-            return self.repository == copy.repository;
-        }
-        self.remote.is_some() && self.remote == copy.remote
+        (self.repository.is_some() && self.repository == copy.repository)
+            || (self.remote.is_some() && self.remote == copy.remote)
     }
 
     /// The caller works from the base's branch: the caller is in the repository that the

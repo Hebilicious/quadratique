@@ -476,16 +476,24 @@ impl ForgeApi {
                 ForgeKind::GitHub | ForgeKind::Forgejo => parse_github_commits_array(&json),
                 ForgeKind::GitLab => parse_flat_commits(&json, "id"),
                 ForgeKind::Bitbucket => {
-                    next_bitbucket = json["next"]
-                        .as_str()
-                        .filter(|next| url_matches_api_base(next, &cfg.api_base))
-                        .map(str::to_owned);
+                    next_bitbucket = match json["next"].as_str().filter(|s| !s.is_empty()) {
+                        Some(next) => {
+                            if !url_matches_api_base(next, &cfg.api_base) {
+                                return Err(ForgeError::InvalidResponse(
+                                    "off-origin pagination link".into(),
+                                ));
+                            }
+                            Some(next.to_owned())
+                        }
+                        None => None,
+                    };
                     parse_flat_commits(&json["values"], "hash")
                 }
             };
             if items.is_empty() {
                 break;
             }
+            let page_len = items.len();
             let mut hit_old = false;
             for item in items {
                 if item.sha.eq_ignore_ascii_case(old_sha) {
@@ -496,6 +504,14 @@ impl ForgeApi {
             }
             if hit_old || (cfg.forge == ForgeKind::Bitbucket && next_bitbucket.is_none()) {
                 break;
+            }
+            if page == MAX_COMMIT_PAGES
+                && ((cfg.forge == ForgeKind::Bitbucket && next_bitbucket.is_some())
+                    || (cfg.forge != ForgeKind::Bitbucket && page_len >= 100))
+            {
+                return Err(ForgeError::InvalidResponse(
+                    "commit history gap exceeded pagination limit".into(),
+                ));
             }
         }
         collected.reverse();
@@ -602,11 +618,14 @@ impl ForgeApi {
                 {
                     let pipes: Vec<Value> = serde_json::from_str(&pipe_resp.body)
                         .map_err(|e| ForgeError::InvalidResponse(e.to_string()))?;
-                    for (idx, p) in pipes.into_iter().enumerate() {
+                    if let Some(latest) = pipes.into_iter().max_by_key(|p| p["id"].as_u64().unwrap_or(0)) {
                         checks.push(Check {
-                            name: format!("pipeline-{}", p["id"].as_u64().unwrap_or(idx as u64)),
-                            state: parse_gitlab_state(p["status"].as_str().unwrap_or_default()),
-                            url: p["web_url"].as_str().filter(|u| !u.is_empty()).map(str::to_owned),
+                            name: format!("pipeline-{}", latest["id"].as_u64().unwrap_or(0)),
+                            state: parse_gitlab_state(latest["status"].as_str().unwrap_or_default()),
+                            url: latest["web_url"]
+                                .as_str()
+                                .filter(|u| !u.is_empty())
+                                .map(str::to_owned),
                             from_actions: false,
                         });
                     }
@@ -823,11 +842,18 @@ impl ForgeApi {
             let Some(resp) = self.get_ok(remote, &url).await? else {
                 return Ok(None);
             };
-            next = next_link_url(&resp.headers, expected_prefix);
+            match next_link_url(&resp.headers, expected_prefix) {
+                LinkPage::None => next = None,
+                LinkPage::Next(u) => next = Some(u),
+                LinkPage::Invalid => return Ok(None),
+            }
             pages.push(
                 parse_github_json::<T>(what, resp.body.as_bytes())
                     .map_err(ForgeError::InvalidResponse)?,
             );
+        }
+        if next.is_some() {
+            return Ok(None);
         }
         Ok(Some(pages))
     }
@@ -973,7 +999,13 @@ fn url_matches_api_base(url: &str, api_base: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('?'))
 }
 
-fn next_link_url(headers: &[(String, String)], expected_prefix: &str) -> Option<String> {
+enum LinkPage {
+    None,
+    Next(String),
+    Invalid,
+}
+
+fn next_link_url(headers: &[(String, String)], expected_prefix: &str) -> LinkPage {
     for (name, value) in headers {
         if !name.eq_ignore_ascii_case("link") {
             continue;
@@ -988,16 +1020,16 @@ fn next_link_url(headers: &[(String, String)], expected_prefix: &str) -> Option<
                 s == r#"rel="next""# || s == "rel=next"
             });
             if is_next
-                && let Some(url) = url_part
-                    .strip_prefix('<')
-                    .and_then(|s| s.strip_suffix('>'))
-                    .filter(|u| url_matches_api_base(u, expected_prefix))
+                && let Some(url) = url_part.strip_prefix('<').and_then(|s| s.strip_suffix('>'))
             {
-                return Some(url.to_owned());
+                if url_matches_api_base(url, expected_prefix) {
+                    return LinkPage::Next(url.to_owned());
+                }
+                return LinkPage::Invalid;
             }
         }
     }
-    None
+    LinkPage::None
 }
 
 #[cfg(test)]
@@ -1220,7 +1252,7 @@ mod tests {
 
         let checks =
             futures::executor::block_on(api.commit_checks(&gh_remote, "abc", "main")).unwrap();
-        assert!(matches!(checks, Found::Checks(ref list) if list.len() == 3));
+        assert_eq!(checks, Found::Unknown);
         assert!(
             !http
                 .take_requests()
@@ -1234,6 +1266,8 @@ mod tests {
             path: "team/app".into(),
             url: "https://bitbucket.org/team/app".into(),
         };
+        let bb_evil_next = Arc::new(Mutex::new(false));
+        let bb_evil_flag = Arc::clone(&bb_evil_next);
         let bb_http = StubHttp::new(move |req, _| {
             if !req.url.contains("cursor=") {
                 let page: Vec<Value> = (101..=260)
@@ -1252,13 +1286,15 @@ mod tests {
                 .rev()
                 .map(|i| json!({ "hash": format!("{i:040x}"), "message": format!("b{i}") }))
                 .collect();
-            json_resp(
-                200,
-                json!({
-                    "values": page,
-                    "next": "https://api.bitbucket.org.evil.com/2.0/repositories/team/app/commits/main"
-                }),
-            )
+            let next_val = if *bb_evil_flag.lock().unwrap() {
+                Value::String(
+                    "https://api.bitbucket.org.evil.com/2.0/repositories/team/app/commits/main"
+                        .into(),
+                )
+            } else {
+                Value::Null
+            };
+            json_resp(200, json!({ "values": page, "next": next_val }))
         });
         let bb_api = ForgeApi::new(
             bb_http.clone(),
@@ -1274,11 +1310,59 @@ mod tests {
                 .unwrap();
         assert_eq!(bb_commits.len(), 260);
         assert_eq!(bb_commits[0].sha, format!("{:040x}", 1));
+
+        *bb_evil_next.lock().unwrap() = true;
+        let off_origin_err =
+            futures::executor::block_on(bb_api.commits_between(&bb_remote, &old_sha, &new_sha))
+                .unwrap_err();
+        assert!(matches!(off_origin_err, ForgeError::InvalidResponse(_)));
         assert!(
             !bb_http
                 .take_requests()
                 .iter()
                 .any(|r| r.url.contains("evil.com"))
+        );
+
+        let gl_remote = CanonicalRemote {
+            forge: ForgeKind::GitLab,
+            host: "gitlab.com".into(),
+            path: "org/app".into(),
+            url: "https://gitlab.com/org/app".into(),
+        };
+        let gl_http = StubHttp::new(|req, _| {
+            if req.url.contains("/statuses") {
+                return json_resp(200, json!([]));
+            }
+            if req.url.contains("/pipelines") {
+                return json_resp(
+                    200,
+                    json!([
+                        { "id": 10, "status": "failed", "web_url": "https://gitlab.com/p/10" },
+                        { "id": 11, "status": "success", "web_url": "https://gitlab.com/p/11" }
+                    ]),
+                );
+            }
+            json_resp(404, json!({}))
+        });
+        let gl_api = ForgeApi::new(
+            gl_http,
+            ForgeCredentials::default().with_token(
+                "gitlab.com",
+                ForgeKind::GitLab,
+                "https://gitlab.com/api/v4",
+                "gltok",
+            ),
+        );
+        let gl_checks =
+            futures::executor::block_on(gl_api.commit_checks(&gl_remote, "abc", "main")).unwrap();
+        assert_eq!(
+            gl_checks,
+            Found::Checks(vec![Check {
+                name: "pipeline-11".into(),
+                state: State::Passed,
+                url: Some("https://gitlab.com/p/11".into()),
+                from_actions: false,
+            }])
         );
     }
 
