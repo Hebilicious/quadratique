@@ -4,17 +4,18 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use futures::lock::Mutex as AsyncMutex;
-use http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Uri, header};
+use http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, StatusCode, Uri, header};
 use quadratique_core::app::application;
 use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse};
 use quadratique_core::hosted::config::{
     parse_bool, parse_cf_access, parse_forge, parse_int, parse_oauth, parse_public_origin,
     validate_auth_modes,
 };
-use quadratique_core::hosted::web::{CONTENT_SECURITY_POLICY, WEB_BASE, WEBMCP_BASE, is_deep_link};
+use quadratique_core::hosted::web::{
+    STATIC_SECURITY_HEADERS, WEB_BASE, WEBMCP_BASE, is_deep_link, static_cache_control,
+};
 use quadratique_core::hosted::{
-    API_BASE, AUTH_BASE, CfAccessConfig, HttpJwksProvider, OAuthConfig, OAuthHttpClient,
-    WEBHOOKS_BASE,
+    API_BASE, AUTH_BASE, OAuthHttpClient, WEBHOOKS_BASE, is_ws_upgrade_parts, path_has_prefix,
 };
 use worker::send::{SendFuture, SendWrapper};
 use worker::*;
@@ -272,21 +273,10 @@ fn parse_worker_config(
         .unwrap_or(false);
 
     let fetch_client: Arc<WorkerFetchClient> = Arc::new(WorkerFetchClient);
-    let cf_access = parse_cf_access(&env_str)?.map(|cf| CfAccessConfig {
-        jwks: Arc::new(HttpJwksProvider::for_cf_access(
-            &cf.issuer,
-            cf.jwks_url.as_deref(),
-            Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>,
-        )),
-        issuer: cf.issuer,
-        audience: cf.audience,
-    });
-    let oauth = parse_oauth(&env_str, None)?.map(|oa| OAuthConfig {
-        provider: oa.provider,
-        admin_login: oa.admin_login,
-        http: Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>,
-        session_ttl_secs: oa.session_ttl_secs,
-    });
+    let cf_access = parse_cf_access(&env_str)?
+        .map(|cf| cf.into_config(Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>));
+    let oauth = parse_oauth(&env_str, None)?
+        .map(|oa| oa.into_config(Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>));
     validate_auth_modes(cf_access.is_some(), oauth.is_some(), allow_token_only)?;
 
     let reconcile_secs = env_str("QUADRATIQUE_RECONCILE_INTERVAL_SECS")?
@@ -379,13 +369,7 @@ impl DurableObject for WorkspaceDo {
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let (engine, _) = self.ensure_engine().await?;
         let parts = request_parts(&req)?;
-        let is_ws = req.method() == Method::Get
-            && req
-                .headers()
-                .get("upgrade")
-                .ok()
-                .flatten()
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("websocket"));
+        let is_ws = is_ws_upgrade_parts(&parts);
 
         if is_ws {
             let pair = WebSocketPair::new()?;
@@ -419,13 +403,12 @@ impl DurableObject for WorkspaceDo {
 
     async fn alarm(&self) -> Result<Response> {
         let (engine, interval) = self.ensure_engine().await?;
-        let run_result = engine.run_alarm().await;
         if let Some(d) = interval
             && !d.is_zero()
         {
             self.host.state.storage().set_alarm(d).await?;
         }
-        match run_result {
+        match engine.run_alarm().await {
             Ok(_) => Response::ok("ok"),
             Err(err) => Response::error(err, 500),
         }
@@ -506,7 +489,7 @@ fn is_do_path(path: &str) -> bool {
     path == "/health"
         || [AUTH_BASE, WEBHOOKS_BASE, API_BASE, WEB_BASE, WEBMCP_BASE]
             .iter()
-            .any(|base| path == *base || path.starts_with(&format!("{base}/")))
+            .any(|base| path_has_prefix(path, base))
 }
 
 fn with_security_headers(resp: Response, path: &str) -> Result<Response> {
@@ -514,20 +497,11 @@ fn with_security_headers(resp: Response, path: &str) -> Result<Response> {
     for (name, value) in resp.headers().entries() {
         let _ = headers.append(&name, &value);
     }
-    headers.set(
-        header::CONTENT_SECURITY_POLICY.as_str(),
-        CONTENT_SECURITY_POLICY,
-    )?;
-    headers.set(header::X_CONTENT_TYPE_OPTIONS.as_str(), "nosniff")?;
-    headers.set(header::REFERRER_POLICY.as_str(), "no-referrer")?;
-    let status = resp.status_code();
-    let cache = if status == 404 || status == 405 {
-        "no-store"
-    } else if path.starts_with("/assets/") {
-        "public, max-age=31536000, immutable"
-    } else {
-        "no-cache"
-    };
+    for (name, value) in STATIC_SECURITY_HEADERS {
+        headers.set(name, value)?;
+    }
+    let status = StatusCode::from_u16(resp.status_code()).unwrap_or(StatusCode::OK);
+    let cache = static_cache_control(status, path.starts_with("/assets/"));
     headers.set(header::CACHE_CONTROL.as_str(), cache)?;
     Ok(resp.with_headers(headers))
 }

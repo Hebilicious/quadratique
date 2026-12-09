@@ -4,11 +4,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use acid_cat_core::Application;
-use acid_cat_core::http::ws::is_ws_upgrade;
 use acid_cat_core::http::{HttpOptions, HttpSurface};
 use acid_cat_core::remote::{Handler, Refusal, RequestBody, ResponseBody, Routes};
 use bytes::Bytes;
 use futures::future::BoxFuture;
+use http::header::HeaderName;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full};
 
@@ -23,6 +23,8 @@ use crate::store::Store;
 pub use quadratique_core::hosted::web::{
     CONTENT_SECURITY_POLICY, WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET, is_deep_link,
 };
+use quadratique_core::hosted::web::{STATIC_SECURITY_HEADERS, static_cache_control};
+use quadratique_core::hosted::{is_ws_upgrade_parts, path_has_prefix};
 
 pub const APP_BASE: &str = "/";
 pub const APP_VARIABLE: &str = "QUADRATIQUE_WEB";
@@ -167,7 +169,7 @@ pub fn routes(
                         .or_else(|| admit_bearer_header(&pairing_for_ctx, &parts.headers))
                         .ok_or_else(|| Refusal::new(401, NOT_PAIRED))?;
 
-                    let is_ws = is_ws_upgrade(&Request::from_parts(parts.clone(), ()));
+                    let is_ws = is_ws_upgrade_parts(parts);
                     if is_ws
                         && let Some(revoker) = parts.extensions.get::<ConnectionRevoker>().cloned()
                     {
@@ -323,7 +325,7 @@ impl Handler for Files {
 fn answers_only_on_the_socket(path: &str) -> bool {
     [crate::server::BASE, crate::server::IDENTITY]
         .iter()
-        .any(|base| path == *base || path.starts_with(&format!("{base}/")))
+        .any(|base| path_has_prefix(path, base))
 }
 
 fn not_found() -> Response<ResponseBody> {
@@ -405,6 +407,7 @@ fn inside(directory: &Path, relative: &Path) -> Option<PathBuf> {
 
 fn file_response(file: AppFile, immutable: bool) -> Response<ResponseBody> {
     let mut response = Response::new(Full::new(file.bytes).boxed_unsync());
+    let status = response.status();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -412,29 +415,19 @@ fn file_response(file: AppFile, immutable: bool) -> Response<ResponseBody> {
     );
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(if immutable {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        }),
+        HeaderValue::from_static(static_cache_control(status, immutable)),
     );
     secure(headers);
     response
 }
 
 fn secure(headers: &mut http::HeaderMap) {
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    for (name, value) in STATIC_SECURITY_HEADERS {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
 }
 
 fn text(status: StatusCode, message: &str) -> Response<ResponseBody> {
@@ -445,7 +438,10 @@ fn text(status: StatusCode, message: &str) -> Response<ResponseBody> {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(static_cache_control(status, false)),
+    );
     secure(headers);
     response
 }

@@ -14,23 +14,22 @@ use hyper_util::rt::TokioIo;
 use quadratique_core::app::{Context, CredentialCreateError, GitRuntime};
 use quadratique_core::auth::csrf::{Origin, parse_https_or_loopback_uri};
 use quadratique_core::auth::store::{AuthError, RevocationEffect};
-use quadratique_core::domain::{Binding, FIXED_ACTOR_NAMES};
+use quadratique_core::domain::FIXED_ACTOR_NAMES;
 use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse, ForgeService};
-use quadratique_core::hosted::web::{WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET};
 pub use quadratique_core::hosted::{
     API_BASE, API_TARGET, AUTH_BASE, AuthOutcome, AuthenticatedIdentity, CfAccessConfig,
     DEFAULT_SESSION_TTL_SECS, HostedCore, HostedCoreConfig, HostedResponse, HttpJwksProvider,
-    JwksProvider, OAuthConfig, OAuthHttpClient, RevocationSink, StaticJwks, TokenFileCreator,
-    TokenFileHold, WEBHOOK_MAX_BYTES, WEBHOOKS_BASE, check_origin_header, has_session_cookie,
-    header_pairs, query_param,
+    JwksProvider, OAuthConfig, OAuthHttpClient, RevocationSink, SURFACE_TARGETS, StaticJwks,
+    SurfaceTarget, TokenFileCreator, TokenFileHold, WEBHOOK_MAX_BYTES, WEBHOOKS_BASE,
+    check_origin_header, has_session_cookie, header_pairs, is_ws_upgrade_parts, query_param,
 };
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{create_token_file, validate_token_file};
 use crate::pairing::{
-    BodyError, answer as text_response, ends_when_replaced, is_event_stream, no_store_response,
-    read_bounded, read_bounded_checked, unauthorized_message as unauthorized_response,
+    BodyError, answer as text_response, ends_when_replaced, is_event_stream, read_bounded,
+    read_bounded_checked,
 };
 use crate::serve::{ConnectionRevoker, on_end};
 use crate::store::Store;
@@ -473,24 +472,13 @@ impl HostedAuth {
 
     pub fn routes(&self, extra_public: Routes) -> Routes {
         let shared = Arc::new(self.clone());
-        let mut routes: Routes = vec![
-            (
-                AUTH_BASE.into(),
-                Arc::new(AuthRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
-            ),
-            (
-                WEB_BASE.into(),
-                shared.protected_surface(WEB_TARGET, WEB_BASE, Some(Binding::Web), false),
-            ),
-            (
-                WEBMCP_BASE.into(),
-                shared.protected_surface(WEBMCP_TARGET, WEBMCP_BASE, Some(Binding::WebMcp), false),
-            ),
-            (
-                API_BASE.into(),
-                shared.protected_surface(API_TARGET, API_BASE, None, true),
-            ),
-        ];
+        let mut routes: Routes = vec![(
+            AUTH_BASE.into(),
+            Arc::new(AuthRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
+        )];
+        for surface in &SURFACE_TARGETS {
+            routes.push((surface.base.into(), shared.protected_surface(surface)));
+        }
         if shared.core.config().forge.is_some() {
             routes.push((
                 WEBHOOKS_BASE.into(),
@@ -501,14 +489,10 @@ impl HostedAuth {
         routes
     }
 
-    fn protected_surface(
-        self: &Arc<Self>,
-        target: &'static str,
-        base: &'static str,
-        default_binding: Option<Binding>,
-        expose_credentials: bool,
-    ) -> Arc<dyn Handler> {
+    fn protected_surface(self: &Arc<Self>, target: &SurfaceTarget) -> Arc<dyn Handler> {
         let core = Arc::clone(&self.core);
+        let default_binding = target.default_binding;
+        let expose_credentials = target.expose_credentials;
         let surface = HttpSurface::with_request_context(
             Arc::clone(self.core.app()),
             move |parts: &http::request::Parts| {
@@ -529,8 +513,8 @@ impl HostedAuth {
                 std::future::ready(outcome)
             },
             HttpOptions {
-                target: target.into(),
-                base: base.into(),
+                target: target.target.into(),
+                base: target.base.into(),
                 ..HttpOptions::default()
             },
         );
@@ -547,38 +531,17 @@ struct HostedGuard {
 }
 
 impl Handler for HostedGuard {
-    fn handle(
-        &self,
-        mut request: Request<RequestBody>,
-    ) -> BoxFuture<'static, Response<ResponseBody>> {
+    fn handle(&self, request: Request<RequestBody>) -> BoxFuture<'static, Response<ResponseBody>> {
         let auth = Arc::clone(&self.auth);
         let surface = Arc::clone(&self.surface);
         Box::pin(async move {
-            let expected = match auth.core.expected_origin() {
-                Ok(origin) => origin.clone(),
-                Err(response) => return into_http_response(*response),
-            };
-            let is_ws = acid_cat_core::http::ws::is_ws_upgrade(&request);
-            let is_unsafe = !matches!(
-                *request.method(),
-                Method::GET | Method::HEAD | Method::OPTIONS
-            );
-            let has_cookie = has_session_cookie(request.headers());
-            let has_ticket = is_ws && query_param(request.uri(), "ticket").is_some();
-            let require_origin = (has_cookie && is_unsafe) || (is_ws && (has_cookie || has_ticket));
-
-            if let Err(response) = check_origin_header(request.headers(), &expected, require_origin)
-            {
-                return into_http_response(*response);
-            }
-            request.headers_mut().remove(header::ORIGIN);
-
             let (mut parts, body) = request.into_parts();
-            let (identity, tags) = match auth.core.authenticate(&parts, is_ws).await {
-                Ok(AuthOutcome::Authenticated { identity, tags }) => (identity, tags),
-                Ok(AuthOutcome::Unauthenticated(msg)) => return unauthorized_response(&msg),
+            let is_ws = is_ws_upgrade_parts(&parts);
+            let identity = match auth.core.authorize_surface_request(&mut parts, is_ws).await {
+                Ok(identity) => identity,
                 Err(response) => return into_http_response(*response),
             };
+            let tags = identity.tags();
 
             let conn_revoker = parts.extensions.get::<ConnectionRevoker>().cloned();
             let cancel_token = if is_ws && let Some(revoker) = &conn_revoker {
@@ -588,9 +551,6 @@ impl Handler for HostedGuard {
             };
             let guard = auth.revocations.register(&tags, cancel_token.clone());
 
-            parts.headers.remove(header::AUTHORIZATION);
-            parts.headers.remove(header::COOKIE);
-            parts.headers.remove("cf-access-jwt-assertion");
             parts.extensions.insert(RequestExtensionIdentity {
                 identity,
                 cancel_token: cancel_token.clone(),
@@ -645,21 +605,10 @@ impl Handler for WebhookRoutes {
         let core = Arc::clone(&self.0.core);
         Box::pin(async move {
             let (parts, body) = request.into_parts();
-            if parts.method != Method::POST {
-                return text_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-            }
-            let path_ok = parts
-                .uri
-                .path()
-                .strip_prefix(WEBHOOKS_BASE)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-            if !path_ok {
-                return text_response(StatusCode::NOT_FOUND, "unknown webhook route");
-            }
-            if core.config().forge.is_none() {
-                return text_response(StatusCode::NOT_FOUND, "webhooks are not configured");
-            }
+            let forge_name = match core.preflight_webhook(&parts) {
+                Ok(name) => name,
+                Err(response) => return into_http_response(response),
+            };
             let bytes = match read_bounded_checked(body, WEBHOOK_MAX_BYTES).await {
                 Ok(bytes) => bytes,
                 Err(BodyError::TooLarge) => {
@@ -672,15 +621,17 @@ impl Handler for WebhookRoutes {
                     return text_response(StatusCode::BAD_REQUEST, "invalid webhook body");
                 }
             };
-            let response = core.handle_webhook_request(&parts, &bytes).await;
+            let response = core.dispatch_webhook(&forge_name, &parts, &bytes).await;
             into_http_response(response)
         })
     }
 }
 
 fn into_http_response(hosted: HostedResponse) -> Response<ResponseBody> {
-    let mut response = no_store_response(hosted.status, hosted.content_type, hosted.body);
-    for (name, value) in hosted.headers {
+    let std_headers = hosted.standard_headers();
+    let mut response = Response::new(Full::new(Bytes::from(hosted.body)).boxed_unsync());
+    *response.status_mut() = hosted.status;
+    for (name, value) in std_headers {
         if let Ok(hv) = HeaderValue::from_str(&value) {
             response.headers_mut().append(name, hv);
         }

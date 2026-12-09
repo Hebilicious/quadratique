@@ -284,6 +284,27 @@ pub fn project_changed_payload(
     }))
 }
 
+pub fn project_filtered_changed(
+    prepared: &PreparedDelta,
+    entry: &DeltaEntry,
+    after: &BoardSnapshotState,
+    caller: &Caller,
+    filter: &mut ChangedFilter,
+    max_age_ms: Option<u64>,
+    after_gap: &mut bool,
+) -> Result<Option<Emitted<Payload>>, Refused> {
+    if is_too_old(max_age_ms, &entry.at) {
+        *after_gap = true;
+        return Ok(None);
+    }
+    filter.resolve_targets(after);
+    let Some(payload) = project_changed_payload(prepared, entry, after, caller, filter)? else {
+        return Ok(None);
+    };
+    let truncated = std::mem::take(after_gap);
+    Ok(Some(emit_changed(entry, payload, truncated)))
+}
+
 pub fn emit_changed(entry: &DeltaEntry, payload: Payload, truncated: bool) -> Emitted<Payload> {
     let emitted = Emitted::new(payload)
         .event_id(&entry.hash)
@@ -424,19 +445,8 @@ impl Follower {
                     if commit.seq <= self.state_seq {
                         continue;
                     }
-                    if commit.seq == self.state_seq + 1
-                        && let Some(delta) = commit.delta
-                    {
-                        let delta = Arc::try_unwrap(delta).unwrap_or_else(|d| (*d).clone());
-                        return Ok(Some(DeltaEntry {
-                            seq: commit.seq,
-                            hash: commit.hash,
-                            at: commit.at,
-                            author: commit.author,
-                            operation: commit.operation,
-                            reason: commit.reason,
-                            delta: Some(delta),
-                        }));
+                    if commit.seq == self.state_seq + 1 && commit.delta.is_some() {
+                        return Ok(Some(DeltaEntry::from_commit(commit)));
                     }
                     self.continuity = Continuity::AfterGap;
                     if let Some(entry) = self.resync().await? {
@@ -488,28 +498,24 @@ impl Follower {
         after.apply_forward(delta);
         self.set_state(entry.seq, after);
 
-        if is_too_old(self.max_age_ms, &entry.at) {
-            self.continuity = Continuity::AfterGap;
-            return Ok(None);
-        }
-
         let after_ref = self.state.as_ref().expect("state just stored");
         let prepared = prepare_changed_delta(delta, &before, after_ref)?;
-        let Some(payload) = project_changed_payload(
+        let mut after_gap = matches!(self.continuity, Continuity::AfterGap);
+        let result = project_filtered_changed(
             &prepared,
             &entry,
             after_ref,
             &self.context.caller,
-            &self.filter,
-        )?
-        else {
-            return Ok(None);
-        };
-        let truncated = matches!(
-            std::mem::replace(&mut self.continuity, Continuity::Unbroken),
+            &mut self.filter,
+            self.max_age_ms,
+            &mut after_gap,
+        )?;
+        self.continuity = if after_gap {
             Continuity::AfterGap
-        );
-        Ok(Some(emit_changed(&entry, payload, truncated)))
+        } else {
+            Continuity::Unbroken
+        };
+        Ok(result)
     }
 
     fn set_state(&mut self, seq: i64, state: BoardSnapshotState) {

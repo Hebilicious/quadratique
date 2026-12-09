@@ -1,10 +1,13 @@
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::Uri;
 
-use super::DEFAULT_SESSION_TTL_SECS;
+use super::{
+    CfAccessConfig, DEFAULT_SESSION_TTL_SECS, HttpJwksProvider, OAuthConfig, OAuthHttpClient,
+};
 use crate::auth::csrf::{Origin, parse_https_or_loopback_uri};
 use crate::auth::oauth::{OAuthProviderConfig, OAuthProviderKind};
 use crate::forge::ForgeWebhookSecrets;
@@ -20,11 +23,37 @@ pub struct ParsedCfAccessOptions {
     pub jwks_url: Option<String>,
 }
 
+impl ParsedCfAccessOptions {
+    pub fn into_config(self, http: Arc<dyn OAuthHttpClient>) -> CfAccessConfig {
+        let jwks = Arc::new(HttpJwksProvider::for_cf_access(
+            &self.issuer,
+            self.jwks_url.as_deref(),
+            http,
+        ));
+        CfAccessConfig {
+            issuer: self.issuer,
+            audience: self.audience,
+            jwks,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ParsedOAuthOptions {
     pub provider: OAuthProviderConfig,
     pub admin_login: Option<String>,
     pub session_ttl_secs: i64,
+}
+
+impl ParsedOAuthOptions {
+    pub fn into_config(self, http: Arc<dyn OAuthHttpClient>) -> OAuthConfig {
+        OAuthConfig {
+            provider: self.provider,
+            admin_login: self.admin_login,
+            http,
+            session_ttl_secs: self.session_ttl_secs,
+        }
+    }
 }
 
 impl fmt::Debug for ParsedOAuthOptions {

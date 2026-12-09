@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -6,8 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use acid_cat_core::Application;
 use acid_cat_core::http::ws::{
     ACK, ClientMessage, PONG, SubscribeRequest, close_codes, close_reason, error_frame,
-    is_ws_upgrade, merge_init_headers, next_frame, parse_client_message, selected_subprotocol,
-    subscribed_frame,
+    merge_init_headers, next_frame, parse_client_message, selected_subprotocol, subscribed_frame,
 };
 use acid_cat_core::http::{HttpOptions, HttpSurface};
 use acid_cat_core::remote::{RequestBody, ResponseBody};
@@ -15,26 +13,23 @@ use acid_cat_core::{CallFailure, DEFAULT_BUFFER_LIMIT, Kind, Occurrence, Session
 use bytes::Bytes;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedSender};
-use http::{HeaderMap, Method, Request, Response, StatusCode, header};
+use http::{HeaderMap, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use jiff::Timestamp;
 use quadratique_core::app::{
-    ACTOR_HEADER, ChangedFilter, Context, GitRuntime, NoGit, Refused, caller_of, emit_changed,
-    is_too_old, is_view_operation, load_initial_deltas, prepare_changed_delta,
-    project_changed_payload, project_view_changed,
+    ACTOR_HEADER, ChangedFilter, Context, GitRuntime, NoGit, Refused, caller_of, is_view_operation,
+    load_initial_deltas, prepare_changed_delta, project_filtered_changed, project_view_changed,
 };
 use quadratique_core::auth::csrf::Origin;
 use quadratique_core::catalog::IssueChangedInput;
-use quadratique_core::domain::Binding;
 use quadratique_core::forge::api::ForgeCredentials;
 use quadratique_core::forge::{
     ForgeHttpClient, ForgeService, ForgeWebhookSecrets, ReconcileReport,
 };
-use quadratique_core::hosted::web::{WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET};
 use quadratique_core::hosted::{
-    API_BASE, API_TARGET, AUTH_BASE, AuthOutcome, CfAccessConfig, HostedCore, HostedCoreConfig,
-    HostedResponse, OAuthConfig, WEBHOOK_MAX_BYTES, WEBHOOKS_BASE, check_origin_header,
-    has_session_cookie, query_param,
+    AUTH_BASE, CfAccessConfig, HostedCore, HostedCoreConfig, HostedResponse, OAuthConfig,
+    SURFACE_TARGETS, SurfaceTarget, WEBHOOKS_BASE, is_event_stream_headers, is_ws_upgrade_parts,
+    path_has_prefix,
 };
 use quadratique_core::store::backend::{BackendWork, ReadWork, WriteWork};
 use quadratique_core::store::migrate::MIGRATIONS;
@@ -72,28 +67,16 @@ pub struct RawHttpResponse {
 
 impl RawHttpResponse {
     pub fn from_hosted(resp: HostedResponse) -> Self {
-        let mut headers = Vec::with_capacity(resp.headers.len() + 3);
-        headers.push((
-            header::CONTENT_TYPE.as_str().into(),
-            resp.content_type.into(),
-        ));
-        headers.push((header::CACHE_CONTROL.as_str().into(), "no-store".into()));
-        headers.push((
-            header::REFERRER_POLICY.as_str().into(),
-            "no-referrer".into(),
-        ));
-        for (name, value) in resp.headers {
-            headers.push((name.as_str().into(), value));
-        }
+        let headers = resp
+            .standard_headers()
+            .into_iter()
+            .map(|(name, value)| (name.as_str().into(), value))
+            .collect();
         Self {
             status: resp.status,
             headers,
             body: resp.body,
         }
-    }
-
-    pub fn unauthorized(msg: &str) -> Self {
-        Self::from_hosted(HostedResponse::unauthorized(msg))
     }
 }
 
@@ -235,34 +218,6 @@ pub struct WorkspaceEngine<B> {
     board_state: Mutex<Option<BoardSnapshotState>>,
 }
 
-struct SurfaceTarget {
-    target: &'static str,
-    base: &'static str,
-    default_binding: Option<Binding>,
-    expose_credentials: bool,
-}
-
-const SURFACE_TARGETS: [SurfaceTarget; 3] = [
-    SurfaceTarget {
-        target: WEB_TARGET,
-        base: WEB_BASE,
-        default_binding: Some(Binding::Web),
-        expose_credentials: false,
-    },
-    SurfaceTarget {
-        target: WEBMCP_TARGET,
-        base: WEBMCP_BASE,
-        default_binding: Some(Binding::WebMcp),
-        expose_credentials: false,
-    },
-    SurfaceTarget {
-        target: API_TARGET,
-        base: API_BASE,
-        default_binding: None,
-        expose_credentials: true,
-    },
-];
-
 impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
     pub fn open(
         backend: B,
@@ -378,16 +333,17 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             )));
         }
 
-        if path == AUTH_BASE || path.starts_with(&format!("{AUTH_BASE}/")) {
-            if let Some(limit) = HostedCore::auth_body_limit(&parts.method, &path)
-                && body.len() > limit
-            {
-                return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
-                    StatusCode::BAD_REQUEST,
-                    "invalid request body",
-                )));
-            }
-            let body_opt = HostedCore::auth_body_limit(&parts.method, &path).map(|_| body);
+        if path_has_prefix(&path, AUTH_BASE) {
+            let body_opt = match HostedCore::auth_body_limit(&parts.method, &path) {
+                Some(limit) if body.len() > limit => {
+                    return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
+                        StatusCode::BAD_REQUEST,
+                        "invalid request body",
+                    )));
+                }
+                Some(_) => Some(body),
+                None => None,
+            };
             let resp = self
                 .core
                 .handle_auth_request(&parts, body_opt.as_deref())
@@ -395,13 +351,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             return HttpOut::Response(RawHttpResponse::from_hosted(resp));
         }
 
-        if path == WEBHOOKS_BASE || path.starts_with(&format!("{WEBHOOKS_BASE}/")) {
-            if body.len() > WEBHOOK_MAX_BYTES {
-                return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "webhook payload too large",
-                )));
-            }
+        if path_has_prefix(&path, WEBHOOKS_BASE) {
             let resp = self.core.handle_webhook_request(&parts, &body).await;
             self.flush_broadcasts();
             return HttpOut::Response(RawHttpResponse::from_hosted(resp));
@@ -409,7 +359,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
 
         let Some(target) = SURFACE_TARGETS
             .iter()
-            .find(|t| path == t.base || path.starts_with(&format!("{}/", t.base)))
+            .find(|t| path_has_prefix(&path, t.base))
         else {
             return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
                 StatusCode::NOT_FOUND,
@@ -417,26 +367,18 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             )));
         };
 
-        let expected = match self.core.expected_origin() {
-            Ok(origin) => origin.clone(),
-            Err(resp) => return HttpOut::Response(RawHttpResponse::from_hosted(*resp)),
-        };
-
         let sub_path = path.strip_prefix(target.base).unwrap_or("");
-        if is_ws_request(&parts) {
+        if is_ws_upgrade_parts(&parts) {
             if sub_path != "/events" {
                 return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
                     StatusCode::NOT_FOUND,
                     "unknown event route",
                 )));
             }
-            return self
-                .handle_ws_upgrade(parts, target, &expected, ws_pair)
-                .await;
+            return self.handle_ws_upgrade(parts, target, ws_pair).await;
         }
 
-        self.handle_surface_http(parts, body, target, &expected)
-            .await
+        self.handle_surface_http(parts, body, target).await
     }
 
     async fn handle_surface_http(
@@ -444,26 +386,11 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
         mut parts: http::request::Parts,
         body: Vec<u8>,
         target: &SurfaceTarget,
-        expected: &Origin,
     ) -> HttpOut {
-        let is_unsafe = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
-        let has_cookie = has_session_cookie(&parts.headers);
-        if let Err(resp) = check_origin_header(&parts.headers, expected, has_cookie && is_unsafe) {
-            return HttpOut::Response(RawHttpResponse::from_hosted(*resp));
-        }
-        parts.headers.remove(header::ORIGIN);
-
-        let identity = match self.core.authenticate(&parts, false).await {
-            Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
-            Ok(AuthOutcome::Unauthenticated(msg)) => {
-                return HttpOut::Response(RawHttpResponse::unauthorized(&msg));
-            }
+        let identity = match self.core.authorize_surface_request(&mut parts, false).await {
+            Ok(identity) => identity,
             Err(resp) => return HttpOut::Response(RawHttpResponse::from_hosted(*resp)),
         };
-
-        parts.headers.remove(header::AUTHORIZATION);
-        parts.headers.remove(header::COOKIE);
-        parts.headers.remove("cf-access-jwt-assertion");
 
         let ctx = match self.core.context_for_identity(
             &parts,
@@ -498,7 +425,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
         let resp = surface.handle(req).await;
         self.flush_broadcasts();
 
-        if is_event_stream_response(&resp) {
+        if is_event_stream_headers(resp.headers()) {
             return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
                 StatusCode::NOT_IMPLEMENTED,
                 "SSE streams are unsupported on Worker HTTP responses; use WebSocket transport",
@@ -518,23 +445,13 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
         &self,
         mut parts: http::request::Parts,
         target: &SurfaceTarget,
-        expected: &Origin,
         ws_pair: Option<Box<dyn WsSocket>>,
     ) -> HttpOut {
-        let has_cookie = has_session_cookie(&parts.headers);
-        let has_ticket = query_param(&parts.uri, "ticket").is_some();
-        if let Err(resp) = check_origin_header(&parts.headers, expected, has_cookie || has_ticket) {
-            return HttpOut::Response(RawHttpResponse::from_hosted(*resp));
-        }
-        parts.headers.remove(header::ORIGIN);
-
-        let (identity, tags) = match self.core.authenticate(&parts, true).await {
-            Ok(AuthOutcome::Authenticated { identity, tags }) => (identity, tags),
-            Ok(AuthOutcome::Unauthenticated(msg)) => {
-                return HttpOut::Response(RawHttpResponse::unauthorized(&msg));
-            }
+        let identity = match self.core.authorize_surface_request(&mut parts, true).await {
+            Ok(identity) => identity,
             Err(resp) => return HttpOut::Response(RawHttpResponse::from_hosted(*resp)),
         };
+        let tags = identity.tags();
 
         let caller = match HostedCore::caller_for_parts(
             &parts,
@@ -763,7 +680,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
                         && last.id == sub.id
                     {
                         last.after_gap = true;
-                        let _ = socket.set_attachment(att);
+                        let _ = persist_attachment(socket, att);
                     }
                 }
                 Err(failure) => {
@@ -818,22 +735,20 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             let before = state.clone();
             state.apply_forward(delta);
             state.seq = entry.seq;
-            if is_too_old(sub.max_age_ms, &entry.at) {
-                after_gap = true;
-                continue;
-            }
-            filter.resolve_targets(&state);
             let prepared = prepare_changed_delta(delta, &before, &state)
                 .map_err(|r| call_failure_from_refused(Kind::Internal, r))?;
-            if let Some(payload) =
-                project_changed_payload(&prepared, &entry, &state, &att.caller, &filter)
-                    .map_err(|r| call_failure_from_refused(Kind::Internal, r))?
+            if let Some(emitted) = project_filtered_changed(
+                &prepared,
+                &entry,
+                &state,
+                &att.caller,
+                &mut filter,
+                sub.max_age_ms,
+                &mut after_gap,
+            )
+            .map_err(|r| call_failure_from_refused(Kind::Internal, r))?
             {
-                let truncated = std::mem::take(&mut after_gap);
-                let occ = occurrence_from_emitted(
-                    "issue.changed",
-                    emit_changed(&entry, payload, truncated),
-                )?;
+                let occ = occurrence_from_emitted("issue.changed", emitted)?;
                 let _ = socket.send_text(&next_frame(&sub.id, &occ));
             }
         }
@@ -984,7 +899,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
                     }
                 }
                 if touched {
-                    let _ = socket.set_attachment(att);
+                    let _ = persist_attachment(&**socket, att);
                 }
             }
             return;
@@ -1022,28 +937,14 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             (after_state, prepared)
         };
 
-        let entry = DeltaEntry {
-            seq: commit.seq,
-            hash: commit.hash.clone(),
-            at: commit.at.clone(),
-            author: commit.author.clone(),
-            operation: commit.operation.clone(),
-            reason: commit.reason.clone(),
-            delta: commit.delta.as_deref().cloned(),
-        };
+        let entry = DeltaEntry::from_commit_ref(commit);
 
         for (socket, att) in &mut active {
             let caller = att.caller.clone();
             let mut attachment_dirty = false;
+            let mut queued = Vec::new();
             for sub in &mut att.filter {
                 if sub.event != "issue.changed" {
-                    continue;
-                }
-                if is_too_old(sub.max_age_ms, &entry.at) {
-                    if !sub.after_gap {
-                        sub.after_gap = true;
-                        attachment_dirty = true;
-                    }
                     continue;
                 }
                 let mut filter = ChangedFilter {
@@ -1052,27 +953,28 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
                     target_issue_id: None,
                     target_project_id: None,
                 };
-                filter.resolve_targets(&after);
-                if let Ok(Some(payload)) =
-                    project_changed_payload(&prepared, &entry, &after, &caller, &filter)
+                let was_after_gap = sub.after_gap;
+                if let Ok(Some(emitted)) = project_filtered_changed(
+                    &prepared,
+                    &entry,
+                    &after,
+                    &caller,
+                    &mut filter,
+                    sub.max_age_ms,
+                    &mut sub.after_gap,
+                ) && let Ok(occ) = occurrence_from_emitted("issue.changed", emitted)
                 {
-                    let truncated = if sub.after_gap {
-                        sub.after_gap = false;
-                        attachment_dirty = true;
-                        true
-                    } else {
-                        false
-                    };
-                    if let Ok(occ) = occurrence_from_emitted(
-                        "issue.changed",
-                        emit_changed(&entry, payload, truncated),
-                    ) {
-                        let _ = socket.send_text(&next_frame(&sub.id, &occ));
-                    }
+                    queued.push(next_frame(&sub.id, &occ));
+                }
+                if sub.after_gap != was_after_gap {
+                    attachment_dirty = true;
                 }
             }
-            if attachment_dirty {
-                let _ = socket.set_attachment(att);
+            if attachment_dirty && !persist_attachment(&**socket, att) {
+                continue;
+            }
+            for frame in queued {
+                let _ = socket.send_text(&frame);
             }
         }
     }
@@ -1125,22 +1027,17 @@ fn occurrence_from_emitted<P: serde::Serialize>(
     })
 }
 
+fn persist_attachment(socket: &dyn WsSocket, att: &WsAttachment) -> bool {
+    if socket.set_attachment(att).is_err() {
+        let _ = close_socket(socket, 1011, "attachment limit exceeded");
+        return false;
+    }
+    true
+}
+
 fn close_socket(socket: &dyn WsSocket, code: u16, reason: &str) -> Result<(), String> {
     let safe_reason = close_reason(reason);
     socket.close(code, &safe_reason)
-}
-
-fn is_ws_request(parts: &http::request::Parts) -> bool {
-    let req = Request::from_parts(parts.clone(), ());
-    is_ws_upgrade(&req)
-}
-
-fn is_event_stream_response(response: &Response<ResponseBody>) -> bool {
-    response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"))
 }
 
 async fn collect_response(resp: Response<ResponseBody>) -> Result<RawHttpResponse, String> {
@@ -1151,8 +1048,6 @@ async fn collect_response(resp: Response<ResponseBody>) -> Result<RawHttpRespons
         .map_err(|never| -> String { match never {} })?;
     let bytes = collected.to_bytes().to_vec();
     let mut headers = Vec::new();
-    let seen: BTreeSet<&'static str> = BTreeSet::new();
-    let _ = seen;
     for (name, value) in &parts.headers {
         let val = String::from_utf8_lossy(value.as_bytes()).into_owned();
         headers.push((name.as_str().to_owned(), val));

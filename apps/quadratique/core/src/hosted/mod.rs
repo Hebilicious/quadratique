@@ -42,6 +42,34 @@ pub const API_BASE: &str = "/api";
 pub const API_TARGET: &str = "socket";
 pub const AUTH_BASE: &str = "/auth";
 pub const WEBHOOKS_BASE: &str = "/webhooks";
+
+pub struct SurfaceTarget {
+    pub target: &'static str,
+    pub base: &'static str,
+    pub default_binding: Option<Binding>,
+    pub expose_credentials: bool,
+}
+
+pub const SURFACE_TARGETS: [SurfaceTarget; 3] = [
+    SurfaceTarget {
+        target: web::WEB_TARGET,
+        base: web::WEB_BASE,
+        default_binding: Some(Binding::Web),
+        expose_credentials: false,
+    },
+    SurfaceTarget {
+        target: web::WEBMCP_TARGET,
+        base: web::WEBMCP_BASE,
+        default_binding: Some(Binding::WebMcp),
+        expose_credentials: false,
+    },
+    SurfaceTarget {
+        target: API_TARGET,
+        base: API_BASE,
+        default_binding: None,
+        expose_credentials: true,
+    },
+];
 pub const WEBHOOK_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const DEVICE_START_MAX_BYTES: usize = 4096;
 pub const DEVICE_APPROVE_MAX_BYTES: usize = 16 * 1024;
@@ -280,6 +308,15 @@ impl HostedResponse {
             body: Vec::new(),
         }
     }
+
+    pub fn standard_headers(&self) -> Vec<(HeaderName, String)> {
+        let mut out = Vec::with_capacity(self.headers.len() + 3);
+        out.push((header::CONTENT_TYPE, self.content_type.to_owned()));
+        out.push((header::CACHE_CONTROL, "no-store".to_owned()));
+        out.push((header::REFERRER_POLICY, "no-referrer".to_owned()));
+        out.extend(self.headers.iter().cloned());
+        out
+    }
 }
 
 pub type HostedResult<T> = Result<T, Box<HostedResponse>>;
@@ -295,11 +332,24 @@ pub struct AuthenticatedIdentity {
     pub auth_exp: Option<i64>,
 }
 
+impl AuthenticatedIdentity {
+    pub fn tags(&self) -> Vec<String> {
+        let mut tags = vec![self.principal.tag()];
+        if let Some(tid) = &self.token_id {
+            let tag = format!("token:{tid}");
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        if let Some(sid) = &self.session_id {
+            tags.push(format!("session:{sid}"));
+        }
+        tags
+    }
+}
+
 pub enum AuthOutcome {
-    Authenticated {
-        identity: AuthenticatedIdentity,
-        tags: Vec<String>,
-    },
+    Authenticated(AuthenticatedIdentity),
     Unauthenticated(String),
 }
 
@@ -473,19 +523,15 @@ impl HostedCore {
                     let principal = Principal::Token {
                         id: common_name.clone(),
                     };
-                    let tags = vec![principal.tag()];
-                    Ok(AuthOutcome::Authenticated {
-                        identity: AuthenticatedIdentity {
-                            principal,
-                            user_id: None,
-                            login: Some(common_name),
-                            role: Some(Role::Member),
-                            session_id: None,
-                            token_id: None,
-                            auth_exp,
-                        },
-                        tags,
-                    })
+                    Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
+                        principal,
+                        user_id: None,
+                        login: Some(common_name),
+                        role: Some(Role::Member),
+                        session_id: None,
+                        token_id: None,
+                        auth_exp,
+                    }))
                 }
                 CfAccessIdentity::User {
                     email,
@@ -518,19 +564,15 @@ impl HostedCore {
                     let principal = Principal::User {
                         id: user.id.clone(),
                     };
-                    let tags = vec![principal.tag()];
-                    Ok(AuthOutcome::Authenticated {
-                        identity: AuthenticatedIdentity {
-                            principal,
-                            user_id: Some(user.id),
-                            login: Some(user.login),
-                            role: Some(user.role),
-                            session_id: None,
-                            token_id: None,
-                            auth_exp,
-                        },
-                        tags,
-                    })
+                    Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
+                        principal,
+                        user_id: Some(user.id),
+                        login: Some(user.login),
+                        role: Some(user.role),
+                        session_id: None,
+                        token_id: None,
+                        auth_exp,
+                    }))
                 }
             };
         }
@@ -551,28 +593,20 @@ impl HostedCore {
                 Ok(None) => return Ok(AuthOutcome::Unauthenticated("invalid token".into())),
                 Err(error) => return Ok(AuthOutcome::Unauthenticated(error.to_string())),
             };
-            let token_id = verified.token.id.clone();
-            let mut tags = vec![format!("token:{token_id}")];
-            if let Some(uid) = &verified.token.user_id {
-                tags.push(format!("user:{uid}"));
-            }
             let auth_exp = verified
                 .token
                 .expires_at
                 .as_deref()
                 .and_then(parse_exp_secs);
-            return Ok(AuthOutcome::Authenticated {
-                identity: AuthenticatedIdentity {
-                    principal: verified.principal,
-                    user_id: verified.token.user_id,
-                    login: verified.user.as_ref().map(|u| u.login.clone()),
-                    role: verified.user.map(|u| u.role),
-                    session_id: None,
-                    token_id: Some(token_id),
-                    auth_exp,
-                },
-                tags,
-            });
+            return Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
+                principal: verified.principal,
+                user_id: verified.token.user_id,
+                login: verified.user.as_ref().map(|u| u.login.clone()),
+                role: verified.user.map(|u| u.role),
+                session_id: None,
+                token_id: Some(verified.token.id),
+                auth_exp,
+            }));
         }
 
         if allow_ws_ticket && let Some(raw_ticket) = query_param(&parts.uri, "ticket") {
@@ -585,30 +619,17 @@ impl HostedCore {
                 Ok(None) => return Ok(AuthOutcome::Unauthenticated("invalid ticket".into())),
                 Err(error) => return Ok(AuthOutcome::Unauthenticated(error.to_string())),
             };
-            let mut tags = vec![verified.principal.tag()];
             let user_id = verified.principal.user_id().map(str::to_owned);
-            if let Some(tid) = &verified.token_id {
-                let tag = format!("token:{tid}");
-                if !tags.contains(&tag) {
-                    tags.push(tag);
-                }
-            }
-            if let Some(sid) = &verified.session_id {
-                tags.push(format!("session:{sid}"));
-            }
             let auth_exp = verified.auth_expires_at.as_deref().and_then(parse_exp_secs);
-            return Ok(AuthOutcome::Authenticated {
-                identity: AuthenticatedIdentity {
-                    principal: verified.principal,
-                    user_id,
-                    login: Some(verified.actor_name),
-                    role: verified.role,
-                    session_id: verified.session_id,
-                    token_id: verified.token_id,
-                    auth_exp,
-                },
-                tags,
-            });
+            return Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
+                principal: verified.principal,
+                user_id,
+                login: Some(verified.actor_name),
+                role: verified.role,
+                session_id: verified.session_id,
+                token_id: verified.token_id,
+                auth_exp,
+            }));
         }
 
         if let Some(cookie) = single_header(&parts.headers, header::COOKIE.as_str())?
@@ -635,26 +656,54 @@ impl HostedCore {
             let principal = Principal::User {
                 id: session.user.id.clone(),
             };
-            let sid = session.session_id.clone();
-            let tags = vec![format!("session:{sid}"), principal.tag()];
             let auth_exp = parse_exp_secs(&session.expires_at);
-            return Ok(AuthOutcome::Authenticated {
-                identity: AuthenticatedIdentity {
-                    principal,
-                    user_id: Some(session.user.id),
-                    login: Some(session.user.login),
-                    role: Some(session.user.role),
-                    session_id: Some(sid),
-                    token_id: None,
-                    auth_exp,
-                },
-                tags,
-            });
+            return Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
+                principal,
+                user_id: Some(session.user.id),
+                login: Some(session.user.login),
+                role: Some(session.user.role),
+                session_id: Some(session.session_id),
+                token_id: None,
+                auth_exp,
+            }));
         }
 
         Ok(AuthOutcome::Unauthenticated(
             "authentication required".into(),
         ))
+    }
+
+    async fn authenticate_with_origin(
+        &self,
+        parts: &http::request::Parts,
+        require_origin: bool,
+        allow_ws_ticket: bool,
+    ) -> HostedResult<AuthenticatedIdentity> {
+        let expected = self.expected_origin()?;
+        check_origin_header(&parts.headers, expected, require_origin)?;
+        match self.authenticate(parts, allow_ws_ticket).await? {
+            AuthOutcome::Authenticated(identity) => Ok(identity),
+            AuthOutcome::Unauthenticated(msg) => Err(Box::new(HostedResponse::unauthorized(&msg))),
+        }
+    }
+
+    pub async fn authorize_surface_request(
+        &self,
+        parts: &mut http::request::Parts,
+        is_ws: bool,
+    ) -> HostedResult<AuthenticatedIdentity> {
+        let is_unsafe = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        let has_cookie = has_session_cookie(&parts.headers);
+        let has_ticket = is_ws && query_param(&parts.uri, "ticket").is_some();
+        let require_origin = (has_cookie && is_unsafe) || (is_ws && (has_cookie || has_ticket));
+        let identity = self
+            .authenticate_with_origin(parts, require_origin, is_ws)
+            .await?;
+        parts.headers.remove(header::ORIGIN);
+        parts.headers.remove(header::AUTHORIZATION);
+        parts.headers.remove(header::COOKIE);
+        parts.headers.remove("cf-access-jwt-assertion");
+        Ok(identity)
     }
 
     pub fn auth_body_limit(method: &Method, path: &str) -> Option<usize> {
@@ -676,51 +725,50 @@ impl HostedCore {
     ) -> HostedResponse {
         let path = parts.uri.path();
         let suffix = path.strip_prefix(AUTH_BASE).unwrap_or("");
+        let require_body = || {
+            body.ok_or_else(|| {
+                HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body")
+            })
+        };
         match (&parts.method, suffix) {
             (&Method::GET, "/login") => self.handle_oauth_login(parts).await,
             (&Method::GET, "/callback") => self.handle_oauth_callback(parts).await,
             (&Method::POST, "/logout") => self.handle_logout(parts).await,
             (&Method::POST, "/ws-ticket") => self.handle_ws_ticket(parts).await,
-            (&Method::POST, "/device") => {
-                let Some(bytes) = body else {
-                    return HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body");
-                };
-                self.handle_device_start(bytes).await
-            }
+            (&Method::POST, "/device") => match require_body() {
+                Ok(bytes) => self.handle_device_start(bytes).await,
+                Err(resp) => resp,
+            },
             (&Method::GET, "/device") => self.handle_device_page(parts).await,
-            (&Method::POST, "/device/approve") => {
-                let Some(bytes) = body else {
-                    return HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body");
-                };
-                self.handle_device_approve(parts, bytes).await
-            }
-            (&Method::POST, "/device/token") => {
-                let Some(bytes) = body else {
-                    return HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body");
-                };
-                self.handle_device_token(bytes).await
-            }
+            (&Method::POST, "/device/approve") => match require_body() {
+                Ok(bytes) => self.handle_device_approve(parts, bytes).await,
+                Err(resp) => resp,
+            },
+            (&Method::POST, "/device/token") => match require_body() {
+                Ok(bytes) => self.handle_device_token(bytes).await,
+                Err(resp) => resp,
+            },
             (&Method::GET, "/allowlist") => self.handle_allowlist_list(parts).await,
-            (&Method::POST, "/allowlist") => {
-                let Some(bytes) = body else {
-                    return HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body");
-                };
-                self.handle_allowlist_add(parts, bytes).await
-            }
-            (&Method::DELETE, rest) if rest == "/allowlist" || rest.starts_with("/allowlist/") => {
+            (&Method::POST, "/allowlist") => match require_body() {
+                Ok(bytes) => self.handle_allowlist_add(parts, bytes).await,
+                Err(resp) => resp,
+            },
+            (&Method::DELETE, rest) if path_has_prefix(rest, "/allowlist") => {
                 self.handle_allowlist_remove(parts, rest).await
             }
             _ => HostedResponse::text(StatusCode::NOT_FOUND, "unknown auth route"),
         }
     }
 
-    pub async fn handle_webhook_request(
+    pub fn preflight_webhook(
         &self,
         parts: &http::request::Parts,
-        bytes: &[u8],
-    ) -> HostedResponse {
+    ) -> Result<String, HostedResponse> {
         if parts.method != Method::POST {
-            return HostedResponse::text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+            return Err(HostedResponse::text(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method not allowed",
+            ));
         }
         let Some(forge_name) = parts
             .uri
@@ -730,13 +778,37 @@ impl HostedCore {
             .filter(|name| !name.is_empty() && !name.contains('/'))
             .map(str::to_owned)
         else {
-            return HostedResponse::text(StatusCode::NOT_FOUND, "unknown webhook route");
+            return Err(HostedResponse::text(
+                StatusCode::NOT_FOUND,
+                "unknown webhook route",
+            ));
         };
+        if self.config.forge.is_none() {
+            return Err(HostedResponse::text(
+                StatusCode::NOT_FOUND,
+                "webhooks are not configured",
+            ));
+        }
+        Ok(forge_name)
+    }
+
+    pub async fn dispatch_webhook(
+        &self,
+        forge_name: &str,
+        parts: &http::request::Parts,
+        bytes: &[u8],
+    ) -> HostedResponse {
+        if bytes.len() > WEBHOOK_MAX_BYTES {
+            return HostedResponse::text(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "webhook payload too large",
+            );
+        }
         let Some(forge) = self.config.forge.as_ref() else {
             return HostedResponse::text(StatusCode::NOT_FOUND, "webhooks are not configured");
         };
         let headers = header_pairs(&parts.headers);
-        match forge.handle_webhook(&forge_name, &headers, bytes).await {
+        match forge.handle_webhook(forge_name, &headers, bytes).await {
             Ok(report) => HostedResponse::json(StatusCode::OK, &json!(report)),
             Err(WebhookError::UnknownForge(_) | WebhookError::Unconfigured(_)) => {
                 HostedResponse::text(
@@ -755,6 +827,18 @@ impl HostedCore {
                 "webhook processing failed",
             ),
         }
+    }
+
+    pub async fn handle_webhook_request(
+        &self,
+        parts: &http::request::Parts,
+        bytes: &[u8],
+    ) -> HostedResponse {
+        let forge_name = match self.preflight_webhook(parts) {
+            Ok(name) => name,
+            Err(response) => return response,
+        };
+        self.dispatch_webhook(&forge_name, parts, bytes).await
     }
 
     async fn handle_oauth_login(&self, parts: &http::request::Parts) -> HostedResponse {
@@ -967,17 +1051,11 @@ impl HostedCore {
     }
 
     async fn handle_ws_ticket(&self, parts: &http::request::Parts) -> HostedResponse {
-        let expected = match self.expected_origin() {
-            Ok(origin) => origin.clone(),
-            Err(response) => return *response,
-        };
-        let require_origin = has_session_cookie(&parts.headers);
-        if let Err(response) = check_origin_header(&parts.headers, &expected, require_origin) {
-            return *response;
-        }
-        let identity = match self.authenticate(parts, false).await {
-            Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
-            Ok(AuthOutcome::Unauthenticated(msg)) => return HostedResponse::unauthorized(&msg),
+        let identity = match self
+            .authenticate_with_origin(parts, has_session_cookie(&parts.headers), false)
+            .await
+        {
+            Ok(identity) => identity,
             Err(response) => return *response,
         };
 
@@ -1121,7 +1199,7 @@ impl HostedCore {
         let normalized_code = raw_code.as_deref().and_then(normalize_user_code);
         let wants_json = accepts_json(&parts.headers);
         let identity = match self.authenticate(parts, false).await {
-            Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
+            Ok(AuthOutcome::Authenticated(identity)) => identity,
             Ok(AuthOutcome::Unauthenticated(msg)) => {
                 if !wants_json && self.config.oauth.is_some() {
                     let next = match &normalized_code {
@@ -1198,17 +1276,11 @@ impl HostedCore {
         parts: &http::request::Parts,
         bytes: &[u8],
     ) -> HostedResponse {
-        let expected = match self.expected_origin() {
-            Ok(origin) => origin.clone(),
-            Err(response) => return *response,
-        };
-        let require_origin = has_session_cookie(&parts.headers);
-        if let Err(response) = check_origin_header(&parts.headers, &expected, require_origin) {
-            return *response;
-        }
-        let identity = match self.authenticate(parts, false).await {
-            Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
-            Ok(AuthOutcome::Unauthenticated(msg)) => return HostedResponse::unauthorized(&msg),
+        let identity = match self
+            .authenticate_with_origin(parts, has_session_cookie(&parts.headers), false)
+            .await
+        {
+            Ok(identity) => identity,
             Err(response) => return *response,
         };
         let Some(user_id) = identity.user_id else {
@@ -1369,17 +1441,16 @@ impl HostedCore {
         parts: &http::request::Parts,
         require_origin: bool,
     ) -> HostedResult<AuthenticatedIdentity> {
-        let expected = self.expected_origin()?.clone();
-        check_origin_header(&parts.headers, &expected, require_origin)?;
-        match self.authenticate(parts, false).await? {
-            AuthOutcome::Authenticated { identity, .. } if identity.role == Some(Role::Admin) => {
-                Ok(identity)
-            }
-            AuthOutcome::Authenticated { .. } => Err(Box::new(HostedResponse::text(
+        let identity = self
+            .authenticate_with_origin(parts, require_origin, false)
+            .await?;
+        if identity.role == Some(Role::Admin) {
+            Ok(identity)
+        } else {
+            Err(Box::new(HostedResponse::text(
                 StatusCode::FORBIDDEN,
                 "admin role required",
-            ))),
-            AuthOutcome::Unauthenticated(msg) => Err(Box::new(HostedResponse::unauthorized(&msg))),
+            )))
         }
     }
 
@@ -1675,6 +1746,29 @@ impl CredentialStore for HostedCredentials {
             }
         })
     }
+}
+
+pub fn path_has_prefix(path: &str, base: &str) -> bool {
+    path == base
+        || path
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+pub fn is_ws_upgrade_parts(parts: &http::request::Parts) -> bool {
+    parts.method == Method::GET
+        && parts
+            .headers
+            .get(header::UPGRADE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+}
+
+pub fn is_event_stream_headers(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"))
 }
 
 pub fn check_origin_header(

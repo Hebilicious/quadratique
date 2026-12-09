@@ -1107,6 +1107,84 @@ fn do_alarm_forge_reconciliation_settles_and_broadcasts() {
 }
 
 #[test]
+fn gap_attachment_persistence_failure_closes_socket() {
+    futures::executor::block_on(async {
+        let (engine, _host) = make_engine(None);
+        engine.bootstrap().await.expect("bootstrap");
+
+        let now = Timestamp::now();
+        let future = Timestamp::from_second(now.as_second() + 3600).unwrap();
+        engine
+            .core()
+            .store()
+            .unversioned_write(move |db| {
+                AuthStore::create_token(db, "tok_a", None, "a", "qdt_a", now, Some(future))?;
+                Ok::<_, quadratique_core::auth::store::AuthError>(())
+            })
+            .await
+            .expect("seed token");
+
+        let (st, _) = call_cap(
+            &engine,
+            "project.create",
+            "qdt_a",
+            "alice",
+            json!({ "key": "GAP", "name": "Gap" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let ws = connect_ws(
+            &engine,
+            "/api/events",
+            &[("authorization", "Bearer qdt_a")],
+            None,
+        )
+        .await;
+        engine
+            .on_ws_message(
+                &ws,
+                WsIncoming::Text(
+                    json!({
+                        "type": "subscribe",
+                        "id": "sub-gap",
+                        "event": "issue.changed",
+                        "input": {},
+                        "maxAgeMs": 0
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+        let _ = ws.drain_sent();
+
+        let mut att = ws.get_attachment().unwrap().unwrap();
+        att.target = "X".repeat(1600);
+        let base_len = att.to_compact_json().unwrap().len();
+        assert!(base_len <= MAX_WS_ATTACHMENT_BYTES);
+        let excess = MAX_WS_ATTACHMENT_BYTES - base_len;
+        att.target.push_str(&"X".repeat(excess));
+        assert_eq!(
+            att.to_compact_json().unwrap().len(),
+            MAX_WS_ATTACHMENT_BYTES
+        );
+        ws.set_attachment(&att).unwrap();
+
+        let (st, created) = call_cap(
+            &engine,
+            "issue.create",
+            "qdt_a",
+            "alice",
+            json!({ "project": "GAP", "title": "Exceeds cap on gap", "acceptance": "Closes 1011" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{created}");
+        assert_eq!(ws.closed().map(|(code, _)| code), Some(1011));
+        assert!(ws.drain_sent().is_empty());
+    });
+}
+
+#[test]
 fn now_and_all_sql_row_budget_on_1000_issue_store() {
     futures::executor::block_on(async {
         let (engine, _host) = make_engine(None);

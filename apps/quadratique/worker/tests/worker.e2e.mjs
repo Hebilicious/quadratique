@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -155,6 +155,14 @@ function openWs(url, origin) {
 }
 
 async function main() {
+  const webIndex = path.join(REPO_ROOT, "apps", "quadratique", "web", "dist", "index.html");
+  if (!fs.existsSync(webIndex)) {
+    throw new Error(`Missing built web app at ${webIndex}; run \`moon run quadratique-web:build\` first.`);
+  }
+  if (process.env.QUADRATIQUE_WORKER_SKIP_BUILD !== "1") {
+    execFileSync("worker-build", ["--release"], { cwd: WORKER_DIR, stdio: "inherit" });
+  }
+
   fs.rmSync(TMP_DIR, { recursive: true, force: true });
   fs.mkdirSync(TMP_DIR, { recursive: true });
 

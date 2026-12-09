@@ -503,11 +503,7 @@ impl Handler for BearerGuard {
 }
 
 pub(crate) fn is_event_stream(response: &Response<ResponseBody>) -> bool {
-    response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"))
+    quadratique_core::hosted::is_event_stream_headers(response.headers())
 }
 
 /// An event stream ends when `replaced` is cancelled; an answer whose body is already whole is left as it is.
@@ -565,11 +561,15 @@ fn unauthorized() -> Response<ResponseBody> {
 }
 
 pub(crate) fn unauthorized_message(message: &str) -> Response<ResponseBody> {
-    let body = serde_json::json!({ "kind": "unavailable", "message": message }).to_string();
-    let mut response = no_store_response(StatusCode::UNAUTHORIZED, "application/json", body);
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    let hosted = quadratique_core::hosted::HostedResponse::unauthorized(message);
+    let headers = hosted.standard_headers();
+    let mut response = Response::new(Full::new(Bytes::from(hosted.body)).boxed_unsync());
+    *response.status_mut() = hosted.status;
+    for (name, value) in headers {
+        if let Ok(hv) = HeaderValue::from_str(&value) {
+            response.headers_mut().append(name, hv);
+        }
+    }
     response
 }
 

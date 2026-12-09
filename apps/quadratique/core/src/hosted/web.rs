@@ -1,3 +1,5 @@
+use http::StatusCode;
+
 pub const WEB_TARGET: &str = "web";
 pub const WEB_BASE: &str = "/web";
 pub const WEBMCP_TARGET: &str = "webmcp";
@@ -5,6 +7,26 @@ pub const WEBMCP_BASE: &str = "/webmcp";
 
 pub const CONTENT_SECURITY_POLICY: &str =
     "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+pub const STATIC_SECURITY_HEADERS: [(&str, &str); 3] = [
+    ("content-security-policy", CONTENT_SECURITY_POLICY),
+    ("x-content-type-options", "nosniff"),
+    ("referrer-policy", "no-referrer"),
+];
+
+pub fn static_cache_control(status: StatusCode, is_asset: bool) -> &'static str {
+    if matches!(
+        status,
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+    ) || status.is_server_error()
+    {
+        "no-store"
+    } else if is_asset {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
 
 pub fn is_deep_link(path: &str) -> bool {
     if path.contains("//") {

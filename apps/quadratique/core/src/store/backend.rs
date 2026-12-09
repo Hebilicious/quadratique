@@ -329,12 +329,7 @@ impl Store {
         E: From<StoreError> + Send + 'static,
         F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
     {
-        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&outcome);
-        let erased = Box::new(move |db: &dyn SqlBackend| {
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(db));
-            Ok(())
-        });
+        let (outcome, erased) = capture_backend(work);
         take_outcome(&outcome, self.driver.unversioned_read_erased(erased).await)
     }
 
@@ -344,12 +339,7 @@ impl Store {
         E: From<StoreError> + Send + 'static,
         F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
     {
-        let outcome: Arc<Mutex<Option<Result<T, E>>>> = Arc::new(Mutex::new(None));
-        let slot = Arc::clone(&outcome);
-        let erased = Box::new(move |db: &dyn SqlBackend| {
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(db));
-            Ok(())
-        });
+        let (outcome, erased) = capture_backend(work);
         take_outcome(&outcome, self.driver.unversioned_write_erased(erased).await)
     }
 
@@ -364,6 +354,23 @@ impl Store {
     pub fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
         self.driver.history_store()
     }
+}
+
+type OutcomeSlot<T, E> = Arc<Mutex<Option<Result<T, E>>>>;
+
+fn capture_backend<T, E, F>(work: F) -> (OutcomeSlot<T, E>, BackendWork)
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    F: FnOnce(&dyn SqlBackend) -> Result<T, E> + Send + 'static,
+{
+    let outcome = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&outcome);
+    let erased = Box::new(move |db: &dyn SqlBackend| {
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(work(db));
+        Ok(())
+    });
+    (outcome, erased)
 }
 
 fn take_outcome<T, E: From<StoreError>>(

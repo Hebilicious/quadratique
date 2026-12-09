@@ -1,21 +1,35 @@
+use quadratique_core::store::StoreError;
+
+pub const MAX_SAFE_JS_INT: i64 = (1_i64 << 53) - 1;
+
+pub fn check_safe_js_int(n: i64) -> Result<i64, StoreError> {
+    if (-MAX_SAFE_JS_INT..=MAX_SAFE_JS_INT).contains(&n) {
+        Ok(n)
+    } else {
+        Err(StoreError::Engine(format!(
+            "integer {n} exceeds Durable Object SQLite safe 53-bit integer range"
+        )))
+    }
+}
+
 pub fn split_sql_statements(sql: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let mut current = String::new();
     let bytes = sql.as_bytes();
     let mut i = 0;
-    let mut in_single_quote = false;
+    let mut quote: Option<u8> = None;
 
     while i < bytes.len() {
-        if in_single_quote {
+        if let Some(q) = quote {
             let ch = sql[i..].chars().next().expect("valid utf8");
             current.push(ch);
             i += ch.len_utf8();
-            if ch == '\'' {
-                if bytes.get(i) == Some(&b'\'') {
-                    current.push('\'');
+            if bytes[i - ch.len_utf8()] == q {
+                if bytes.get(i) == Some(&q) {
+                    current.push(ch);
                     i += 1;
                 } else {
-                    in_single_quote = false;
+                    quote = None;
                 }
             }
             continue;
@@ -32,6 +46,20 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             continue;
         }
 
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                i += 1;
+            }
+            if i + 1 < bytes.len() {
+                i += 2;
+            }
+            if !current.is_empty() && !current.ends_with(char::is_whitespace) {
+                current.push(' ');
+            }
+            continue;
+        }
+
         let ch = sql[i..].chars().next().expect("valid utf8");
         i += ch.len_utf8();
         if ch == ';' {
@@ -41,8 +69,8 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
             }
             current.clear();
         } else {
-            if ch == '\'' {
-                in_single_quote = true;
+            if ch == '\'' || ch == '"' {
+                quote = Some(ch as u8);
             }
             current.push(ch);
         }
@@ -82,7 +110,12 @@ mod do_backend {
             let bindings = if params.is_empty() {
                 None
             } else {
-                Some(params.iter().map(param_to_do).collect::<Vec<_>>())
+                Some(
+                    params
+                        .iter()
+                        .map(param_to_do)
+                        .collect::<Result<Vec<_>, _>>()?,
+                )
             };
             self.sql
                 .exec(sql, bindings)
@@ -90,14 +123,14 @@ mod do_backend {
         }
     }
 
-    fn param_to_do(value: &SqlValue) -> SqlStorageValue {
-        match value {
+    fn param_to_do(value: &SqlValue) -> Result<SqlStorageValue, StoreError> {
+        Ok(match value {
             SqlValue::Null => SqlStorageValue::Null,
-            SqlValue::Integer(n) => SqlStorageValue::Integer(*n),
+            SqlValue::Integer(n) => SqlStorageValue::Integer(super::check_safe_js_int(*n)?),
             SqlValue::Real(r) => SqlStorageValue::Float(*r),
             SqlValue::Text(s) => SqlStorageValue::String(s.clone()),
             SqlValue::Blob(b) => SqlStorageValue::Blob(b.clone()),
-        }
+        })
     }
 
     fn do_to_value(value: SqlStorageValue) -> SqlValue {
@@ -180,3 +213,38 @@ mod do_backend {
 
 #[cfg(target_arch = "wasm32")]
 pub use do_backend::DoSqlBackend;
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_SAFE_JS_INT, check_safe_js_int, split_sql_statements};
+
+    #[test]
+    fn check_safe_js_int_enforces_53_bit_bounds() {
+        assert_eq!(check_safe_js_int(0).unwrap(), 0);
+        assert_eq!(check_safe_js_int(MAX_SAFE_JS_INT).unwrap(), MAX_SAFE_JS_INT);
+        assert_eq!(
+            check_safe_js_int(-MAX_SAFE_JS_INT).unwrap(),
+            -MAX_SAFE_JS_INT
+        );
+        assert!(check_safe_js_int(MAX_SAFE_JS_INT + 1).is_err());
+        assert!(check_safe_js_int(-MAX_SAFE_JS_INT - 1).is_err());
+        assert!(check_safe_js_int(i64::MAX).is_err());
+        assert!(check_safe_js_int(i64::MIN).is_err());
+    }
+
+    #[test]
+    fn split_sql_statements_handles_quoted_identifiers_and_block_comments() {
+        assert_eq!(
+            split_sql_statements(r#"CREATE TABLE "a;b" (x TEXT); SELECT 1"#),
+            vec![r#"CREATE TABLE "a;b" (x TEXT)"#, "SELECT 1"]
+        );
+        assert_eq!(
+            split_sql_statements(r#"SELECT "a""b;c", 'x''y;z'; SELECT 2"#),
+            vec![r#"SELECT "a""b;c", 'x''y;z'"#, "SELECT 2"]
+        );
+        assert_eq!(
+            split_sql_statements("/* ; */ SELECT 1; SELECT/* ; */2"),
+            vec!["SELECT 1", "SELECT 2"]
+        );
+    }
+}

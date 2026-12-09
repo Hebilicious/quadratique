@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +8,7 @@ use super::bundle::{ClaimRow, Patch, ProjectPatch, ProjectRow, SlimIssue, read_r
 use super::error::StoreError;
 use super::saved_views::SavedViewList;
 use super::snapshot::BoardSnapshot;
-use super::types::{Claim, Project};
+use super::types::{Claim, Commit, Project};
 use super::view::{View, parse_issue_key_number};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,6 +168,34 @@ pub struct DeltaEntry {
     pub operation: String,
     pub reason: Option<String>,
     pub delta: Option<ChangedDelta>,
+}
+
+impl DeltaEntry {
+    pub fn from_commit(commit: Commit) -> Self {
+        Self {
+            seq: commit.seq,
+            hash: commit.hash,
+            at: commit.at,
+            author: commit.author,
+            operation: commit.operation,
+            reason: commit.reason,
+            delta: commit
+                .delta
+                .map(|delta| Arc::try_unwrap(delta).unwrap_or_else(|d| (*d).clone())),
+        }
+    }
+
+    pub fn from_commit_ref(commit: &Commit) -> Self {
+        Self {
+            seq: commit.seq,
+            hash: commit.hash.clone(),
+            at: commit.at.clone(),
+            author: commit.author.clone(),
+            operation: commit.operation.clone(),
+            reason: commit.reason.clone(),
+            delta: commit.delta.as_deref().cloned(),
+        }
+    }
 }
 
 pub(crate) fn assemble_changed_delta<'a>(

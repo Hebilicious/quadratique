@@ -45,7 +45,7 @@ pub use caller::{
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
 pub use changed::{
     ChangedFilter, Payload as IssueChangedPayload, PreparedDelta, emit_changed, is_too_old,
-    load_initial_deltas, prepare_changed_delta, project_changed_payload,
+    load_initial_deltas, prepare_changed_delta, project_changed_payload, project_filtered_changed,
 };
 pub use ports::{
     AdvanceGitError, AuthSessionInfo, CredentialCreateError, CredentialStore,

@@ -18,9 +18,11 @@ use quadratique_core::app::{GitRuntime, NoGit, application};
 use quadratique_core::auth::csrf::{Origin, parse_https_or_loopback_uri};
 use quadratique_core::auth::oauth::OAuthProviderConfig;
 use quadratique_core::auth::store::AuthError;
-use quadratique_core::forge::{ForgeCredentials, ForgeService, ForgeWebhookSecrets};
+use quadratique_core::forge::ForgeService;
 use quadratique_core::hosted::config as hosted_config;
-pub use quadratique_core::hosted::config::DEFAULT_RECONCILE_INTERVAL;
+pub use quadratique_core::hosted::config::{
+    DEFAULT_RECONCILE_INTERVAL, ParsedForgeOptions as HostedForgeOptions,
+};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use serde_json::json;
@@ -31,8 +33,8 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 
 use crate::hosted_auth::{
-    CfAccessConfig, HostedAuth, HostedAuthConfig, HttpJwksProvider, JwksProvider, NativeHttpClient,
-    OAuthConfig, OAuthHttpClient, json_response, send_http1,
+    HostedAuth, HostedAuthConfig, JwksProvider, NativeHttpClient, OAuthHttpClient, json_response,
+    send_http1,
 };
 use crate::pairing::answer as text_response;
 use crate::serve::{self, Served};
@@ -138,31 +140,6 @@ impl fmt::Debug for HostedOAuthOptions {
             .field("userinfo_url", &self.provider.userinfo_url)
             .field("admin_login", &self.admin_login)
             .field("session_ttl_secs", &self.session_ttl_secs)
-            .finish()
-    }
-}
-
-#[derive(Clone)]
-pub struct HostedForgeOptions {
-    pub credentials: ForgeCredentials,
-    pub webhook_secrets: ForgeWebhookSecrets,
-    pub reconcile_interval: Option<Duration>,
-}
-
-impl fmt::Debug for HostedForgeOptions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HostedForgeOptions")
-            .field("has_github_webhook", &self.webhook_secrets.github.is_some())
-            .field("has_gitlab_webhook", &self.webhook_secrets.gitlab.is_some())
-            .field(
-                "has_forgejo_webhook",
-                &self.webhook_secrets.forgejo.is_some(),
-            )
-            .field(
-                "has_bitbucket_webhook",
-                &self.webhook_secrets.bitbucket.is_some(),
-            )
-            .field("reconcile_interval", &self.reconcile_interval)
             .finish()
     }
 }
@@ -509,24 +486,24 @@ impl HostedServer {
 
         let public_origin_cell = Arc::new(std::sync::OnceLock::new());
         let cf_access = options.cf_access.map(|cf| {
-            let jwks = cf.jwks_override.unwrap_or_else(|| {
-                Arc::new(HttpJwksProvider::for_cf_access(
-                    &cf.issuer,
-                    cf.jwks_url.as_deref(),
-                    http_client.clone(),
-                ))
-            });
-            CfAccessConfig {
+            let mut config = hosted_config::ParsedCfAccessOptions {
                 issuer: cf.issuer,
                 audience: cf.audience,
-                jwks,
+                jwks_url: cf.jwks_url,
             }
+            .into_config(http_client.clone());
+            if let Some(jwks) = cf.jwks_override {
+                config.jwks = jwks;
+            }
+            config
         });
-        let oauth = options.oauth.map(|oa| OAuthConfig {
-            provider: oa.provider,
-            admin_login: oa.admin_login,
-            http: oa.http_override.unwrap_or_else(|| http_client.clone()),
-            session_ttl_secs: oa.session_ttl_secs,
+        let oauth = options.oauth.map(|oa| {
+            hosted_config::ParsedOAuthOptions {
+                provider: oa.provider,
+                admin_login: oa.admin_login,
+                session_ttl_secs: oa.session_ttl_secs,
+            }
+            .into_config(oa.http_override.unwrap_or_else(|| http_client.clone()))
         });
         let auth_config = HostedAuthConfig {
             public_origin: Arc::clone(&public_origin_cell),
@@ -1184,13 +1161,8 @@ fn parse_forge(
     reconcile_secs: Option<u64>,
 ) -> Result<Option<HostedForgeOptions>, HostedError> {
     let wrapped = |name: &str| env_str(name).map_err(|e| e.to_string());
-    let parsed = hosted_config::parse_forge(&wrapped, Some(&read_secret_file), reconcile_secs)
-        .map_err(HostedError::Config)?;
-    Ok(parsed.map(|f| HostedForgeOptions {
-        credentials: f.credentials,
-        webhook_secrets: f.webhook_secrets,
-        reconcile_interval: f.reconcile_interval,
-    }))
+    hosted_config::parse_forge(&wrapped, Some(&read_secret_file), reconcile_secs)
+        .map_err(HostedError::Config)
 }
 
 #[cfg(test)]
