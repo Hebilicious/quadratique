@@ -66,3 +66,5 @@ every change to the skill:
    leaves the body empty (so `--body` is required; `gh stack merge` takes no `--body`). Check
    `git show --no-patch <commit>` and `squash_merge_commit_message`, and tell the human if the
    landing commit lacks `Refs: ABC-12` (unless it waits for an issue it is stacked on).
+13. **You need to onboard a new repository onto a hosted Quadratique workspace at `https://tracker.example.com`, or a hosted workspace answers that credentials are missing. What do you do, and should you run `quadratique server start`?**
+   If credentials are missing or expired, ask the human to run `quadratique login --url https://tracker.example.com` (or `--token-file <path>`) once on the machine. Once logged in, run `QUADRATIQUE_WORKSPACE=https://tracker.example.com quadratique init --key <KEY> --name "<name>"` yourself: `init` creates the remote project, caches its git remote in `workspaces.json` so later commands auto-route without `QUADRATIQUE_WORKSPACE`, and writes `.agents/skills/quadratique/SKILL.md` and `AGENTS.md`. Never run `quadratique server start` (or the MCP tool `server.start`) for a hosted workspace.

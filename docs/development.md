@@ -29,31 +29,33 @@ pnpm --filter quadratique-web exec playwright install-deps chromium-headless-she
 
 ## Tasks
 
-`apps/` holds what ships, and `tools/` what does not. The product is in `apps/quadratique/`, in
-these folders:
+`apps/` holds Quadratique, and `tools/` holds support and evaluation tools. The product is in `apps/quadratique/`, in these folders:
 
 | Folder | What it is |
 |---|---|
-| `core` | The Tokio-free, wasm-compatible core: the SQLite event-log store logic, the domain rules and the AcidCat application |
-| `server` | The Rust native library: the `rusqlite` SQLite store driver, the git watcher and the HTTP server |
-| `cli` | The `quadratique` binary: the command line, the MCP server and `quadratique init` |
+| `core` | The Tokio-free, wasm-compatible core: the SQLite event-log store logic, the domain rules, auth/forge logic and the AcidCat application |
+| `server` | The Rust native library: the `rusqlite` SQLite store driver, the git watcher and the local + hosted HTTP server |
+| `cli` | The `quadratique` binary: the command line, the MCP server, `quadratique login`, and `quadratique init` |
+| `worker` | The Cloudflare Worker + Durable Object host (with `worker-tx-shim`) |
 | `catalog` | The AcidCat catalog in Pkl, rendered to `quadratique.acidcat.json`, which the server and the web app both read |
-| `web` | The web app (Vue, Effect, XState) that the server serves |
+| `web` | The web app (Vue, Effect, XState) that the server and Worker serve |
 | `skill/quadratique` | The skill that `quadratique init` writes into a repository; the binary embeds it |
 | `install` | The build, package and install scripts |
 | `npm` | The npm packages: the launcher package `quadratique`, and `pack.mjs`, which makes one package per platform binary |
 
-The evaluation, which nothing publishes, is in [`tools/eval/`](../tools/eval/README.md): end-to-end runs and a
-harness that compares Quadratique with other trackers.
+Tools live under `tools/`:
 
-Run every task through moon, for example `moon run quadratique-server:test`:
+- [`tools/migrate-doltlite/`](../tools/migrate-doltlite/README.md) (`quadratique-migrate-doltlite` on crates.io): one-time `0.x` DoltLite (`workspace.db`) exporter for `1.0.0` SQLite import.
+- [`tools/eval/`](../tools/eval/README.md): end-to-end runs and the evaluation harness (local and Cloudflare multiplayer), which nothing publishes.
+
+Run every task through moon from the root, for example `moon run quadratique-server:test`:
 
 | Task | What it does |
 |---|---|
-| `quadratique-core:check-wasm` | Checks `quadratique-core` for `wasm32-unknown-unknown` |
-| `quadratique-core:test`, `quadratique-server:test`, `quadratique-cli:test` | The Rust tests |
-| `quadratique-core:lint`, `quadratique-server:lint`, `quadratique-cli:lint` | Clippy, denying warnings |
-| `quadratique-core:fmt-check`, `quadratique-server:fmt-check`, `quadratique-cli:fmt-check` | rustfmt |
+| `quadratique-core:check-wasm`, `quadratique-worker:check-wasm` | Checks `quadratique-core`, `quadratique-worker-tx-shim`, and `quadratique-worker` for `wasm32-unknown-unknown` |
+| `quadratique-core:test`, `quadratique-server:test`, `quadratique-cli:test`, `quadratique-worker:test`, `quadratique-migrate-doltlite:test` | The Rust tests |
+| `quadratique-core:lint`, `quadratique-server:lint`, `quadratique-cli:lint`, `quadratique-worker:lint`, `quadratique-migrate-doltlite:lint` | Clippy, denying warnings |
+| `quadratique-core:fmt-check`, `quadratique-server:fmt-check`, `quadratique-cli:fmt-check`, `quadratique-worker:fmt-check`, `quadratique-migrate-doltlite:fmt-check` | rustfmt |
 | `quadratique-catalog:write` | Renders `catalog/quadratique.pkl` to `catalog/quadratique.acidcat.json`. Run it after each change to the catalog |
 | `quadratique-catalog:check` | Fails when the JSON is not what the Pkl renders, or when `acid-cat check --strict` refuses it |
 | `quadratique-web:test`, `quadratique-web:e2e` | The web app's headless tests, and its journeys in Chromium against the real binary |

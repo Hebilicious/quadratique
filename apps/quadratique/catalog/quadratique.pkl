@@ -1,11 +1,11 @@
 amends "@acidcat/Catalog.pkl"
 
 title = "Quadratique"
-description = "An issue tracker for one person working with many AI agents: ready work, atomic claims, full history, and the statuses of the work after the merge."
+description = "An issue tracker for one human and many AI agents (local server or shared hosted workspace): ready work, atomic claims, full history, and the statuses of the work after the merge."
 
 targets {
   ["cli"] {
-    description = "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.*`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does."
+    description = "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.*`, `auth.login`, `program.upgrade`, `mcp.serve`) in its process, and calls the local server socket or a configured hosted workspace for each other capability and event. It never starts a server: `server.start` does."
     surfaces { "cli" }
     cli {
       aliases {
@@ -1629,7 +1629,7 @@ capabilities {
   }
 
   ["workspace.init"] {
-    description = "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run."
+    description = "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). For a hosted workspace, set `QUADRATIQUE_WORKSPACE=<url>` on first setup after `quadratique login`: init creates the project remotely and caches its canonical remotes in `workspaces.json` so later commands auto-route without `QUADRATIQUE_WORKSPACE`; otherwise init talks to the local server (`server.start`, except with `dry-run`). Never run `server.start` for a hosted workspace. A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run."
     audience = commandLine
     input {
       type = "object"
