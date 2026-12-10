@@ -40,13 +40,14 @@ def start(sb: Sandbox, repo: Path) -> None:
     q(sb, repo, "server", "start")
 
 
-def seed(sb: Sandbox, repo: Path) -> dict[str, str]:
+def seed(sb: Sandbox, repo: Path, human_user: str | None = None) -> dict[str, str]:
     ids = {}
     for spec in tally.ISSUES:
         args = ["create", "--title", spec.title, "--priority", str(spec.priority), "--description", spec.description,
                 "--acceptance", spec.acceptance]
         if isinstance(spec.assignee, tally.Human):
-            args += ["--assignee", '{"kind":"human"}']
+            assignee = {"kind": "human", "user": human_user} if human_user else {"kind": "human"}
+            args += ["--assignee", json.dumps(assignee)]
         elif isinstance(spec.assignee, tally.Role):
             args += ["--assignee", json.dumps({"kind": "agent", "role": spec.assignee.name})]
         ids[spec.key] = qj(sb, repo, *args)["issue"]["id"]

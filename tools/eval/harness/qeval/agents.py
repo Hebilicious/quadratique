@@ -641,27 +641,32 @@ def test_verdict(code: int, report: str, enables: tuple[str, ...]) -> dict:
             "passed": code == 0 and ran > len(skipped) and not still_skipped and not not_passed}
 
 
-def completed(adapter: Adapter, p, agent: str, worktree: Path, base: str, calls: list[dict],
-              board: list[dict]) -> dict:
-    env = p.sb.env()
+def verify_completion(adapter: Adapter, sb: sandbox.Sandbox, repo: Path, branch: str, base: str,
+                      calls: list[dict], board: list[dict], check_name: str) -> dict:
+    env = sb.env()
     finished_ids = sorted({issue for _, issue in issues_by(calls, adapter.NAME, "finish")})
-    tracker_ok = [i for i in finished_ids if adapter.finished(p.sb, p.repo, i)]
-    changed = tally.git(p.repo, "diff", "--name-only", base, agent, env=env).splitlines()
-    kept = tally.git(p.repo, "diff", "--name-only", "--diff-filter=d", base, agent, env=env).splitlines()
+    tracker_ok = [i for i in finished_ids if adapter.finished(sb, repo, i)]
+    changed = tally.git(repo, "diff", "--name-only", base, branch, env=env).splitlines()
+    kept = tally.git(repo, "diff", "--name-only", "--diff-filter=d", base, branch, env=env).splitlines()
     about = code_about(tracker_ok, board, changed, kept)
     candidates = list(about)
     tests = None
     if candidates:
-        check = p.sb.root / f"check-{agent}"
-        tally.git(p.repo, "worktree", "add", "--detach", "-q", str(check), agent, env=env)
+        check = sb.root / f"check-{check_name}"
+        tally.git(repo, "worktree", "add", "--detach", "-q", str(check), branch, env=env)
         try:
             run = processes.run(["python3", "-m", "unittest", "-v"], cwd=check, env=env, timeout=600)
             tests = test_verdict(run.returncode, run.stderr, task_of(candidates[0], board).enables)
         finally:
-            tally.git(p.repo, "worktree", "remove", "--force", str(check), env=env)
+            tally.git(repo, "worktree", "remove", "--force", str(check), env=env)
     task = candidates[0] if tests and tests["passed"] else None
     return {"finished_in_tracker": tracker_ok, "finish_calls": finished_ids, "changed": changed,
             "about": about, "tests": tests, "task": task, "completed": task is not None}
+
+
+def completed(adapter: Adapter, p, agent: str, worktree: Path, base: str, calls: list[dict],
+              board: list[dict]) -> dict:
+    return verify_completion(adapter, p.sb, p.repo, agent, base, calls, board, check_name=agent)
 
 
 def double_claims(record: list[dict], sessions: list[str]) -> dict:

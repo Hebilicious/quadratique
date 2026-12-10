@@ -72,6 +72,7 @@ __all__ = [
     "new_issue",
     "prepare_repo",
     "release",
+    "reset_workspace",
     "rewrite",
     "rewritten",
     "seed",
@@ -129,19 +130,31 @@ def prepare_repo(sb: Sandbox, repo: Path) -> None:
     tally.git(repo, "remote", "add", "origin", f"https://github.com/qeval/{slug}.git", env=sb.env())
 
 
-def setup(sb: Sandbox, repo: Path) -> None:
-    url, token_file, _ = _cf_env()
-    quadratique.q(sb, repo, "login", "--url", url, "--token-file", str(token_file), record=True)
+def reset_workspace(
+    sb: Sandbox,
+    cwd: Path,
+    url: str,
+    token_file: Path,
+    *,
+    record: bool = False,
+) -> None:
+    quadratique.q(sb, cwd, "login", "--url", url, "--token-file", str(token_file), record=record)
     ws_env = {"QUADRATIQUE_WORKSPACE": url}
-    verify = quadratique.qj(sb, repo, "store", "verify", env=ws_env)
+    verify = quadratique.qj(sb, cwd, "store", "verify", env=ws_env)
     schema_version = int(verify["schemaVersion"])
     sb.run(
         ["quadratique", "store", "import", "--force", "--input", "-"],
-        cwd=repo,
+        cwd=cwd,
         extra=ws_env,
         stdin=empty_bundle_jsonl(schema_version),
         record=False,
     )
+
+
+def setup(sb: Sandbox, repo: Path) -> None:
+    url, token_file, _ = _cf_env()
+    reset_workspace(sb, repo, url, token_file, record=True)
+    ws_env = {"QUADRATIQUE_WORKSPACE": url}
     quadratique.q(sb, repo, "init", "--key", "TAL", "--name", "tally", env=ws_env, record=True)
 
 
@@ -180,11 +193,8 @@ def build_push_payload(repo: Path, env: dict[str, str]) -> dict:
     }
 
 
-def after_merge(sb: Sandbox, repo: Path) -> None:
-    url, _, webhook_secret_file = _cf_env()
-    payload = build_push_payload(repo, sb.env())
+def deliver_github_webhook(url: str, secret: bytes, payload: dict) -> dict:
     body = json.dumps(payload).encode("utf-8")
-    secret = webhook_secret_file.read_text(encoding="utf-8").strip().encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "X-GitHub-Event": "push",
@@ -197,7 +207,15 @@ def after_merge(sb: Sandbox, repo: Path) -> None:
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 200:
                 raise RuntimeError(f"webhook delivery returned HTTP {response.status}")
-            response.read()
+            raw = response.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"webhook delivery failed with HTTP {error.code}: {detail}") from None
+
+
+def after_merge(sb: Sandbox, repo: Path) -> None:
+    url, _, webhook_secret_file = _cf_env()
+    payload = build_push_payload(repo, sb.env())
+    secret = webhook_secret_file.read_text(encoding="utf-8").strip().encode("utf-8")
+    deliver_github_webhook(url, secret, payload)

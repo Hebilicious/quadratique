@@ -20,7 +20,7 @@ Quadratique is evaluated in two ways:
   `pyproject.toml` asks for Python `>=3.14,<3.15`, and uv uses only a Python of the system); and
   network access to GitHub, to download those releases, and to the Python package index, from
   which `uv tool run` fetches the `beads-mcp` package for the MCP rows.
-- `git`, `python3`, `uv` and, for the agent sessions, a signed-in `claude` or `muse`, on the `PATH` that
+- `git`, `python3`, `uv`, `node` (for `multiplayer`), and, for the agent sessions, a signed-in `claude` or `muse`, on the `PATH` that
   starts the harness. Each tracker command and each session runs with a narrow `PATH`: the
   wrappers of the trackers, the folders where those commands were found, then
   `/usr/local/bin`, `/usr/bin` and `/bin`. A missing `uv` stops the MCP rows with a message that
@@ -81,6 +81,14 @@ moon run quadratique-eval:report -- --run "$run"                # results.json -
 ```
 
 To compare local SQLite (`quadratique`) against a deployed Cloudflare Worker (`quadratique-cf`), set `QEVAL_CF_URL`, `QEVAL_CF_TOKEN_FILE`, and `QEVAL_CF_WEBHOOK_SECRET_FILE` and pass `--tools quadratique,quadratique-cf`.
+
+To test multi-user hosted and Cloudflare Worker isolation (three principals, permission boundaries, live WebSocket revocation, and two autonomous waves), use `multiplayer`:
+
+```sh
+moon run quadratique-eval:multiplayer -- --local --skip-agents --rounds 5
+```
+
+For a full deployed Cloudflare Worker run, also set `QEVAL_CF_ACCESS_ISSUER`, `QEVAL_CF_ACCESS_AUDIENCE`, `QEVAL_CF_JWKS_KEY_FILE` (and optional `QEVAL_CF_JWKS_KID`) and omit `--local --skip-agents`.
 
 The run folders are in `~/.cache/quadratique-eval/runs/`, or in the folder that `QEVAL_RUNS` names.
 While a sandbox runs, its Quadratique data folder is apart from its run folder: a private folder

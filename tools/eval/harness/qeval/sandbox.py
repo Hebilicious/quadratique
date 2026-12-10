@@ -85,10 +85,21 @@ def fetch(name: str) -> Path:
     return binary
 
 
-def build_quadratique() -> Path:
-    subprocess.run(["cargo", "build", "--profile", "qeval", "-p", "quadratique"],
+def stage_binary(src: Path, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dest)
+    dest.chmod(0o755)
+    return dest
+
+
+def build_binary(package: str, binary: str | None = None) -> Path:
+    subprocess.run(["cargo", "build", "--profile", "qeval", "-p", package],
                    cwd=QUADRATIQUE_SRC, check=True)
-    return QUADRATIQUE_SRC / "target" / "qeval" / "quadratique"
+    return QUADRATIQUE_SRC / "target" / "qeval" / (binary or package)
+
+
+def build_quadratique() -> Path:
+    return build_binary("quadratique")
 
 
 # The PATH of the process that started the harness, before any sandbox narrows it.
@@ -177,8 +188,9 @@ class Sandbox:
                              f"{SOCKET_PATH_LIMIT}: set TMPDIR to a shorter folder.")
         exports = " ".join(f'{k}="{v}"' for k, v in self.tool_env().items())
         for name, real in self.binaries.items():
+            staged = stage_binary(real, self.bin / f".{name}-bin")
             wrapper = self.bin / name
-            wrapper.write_text(f'#!/bin/sh\nexec env {exports} "{real}" "$@"\n')
+            wrapper.write_text(f'#!/bin/sh\nexec env {exports} "{staged}" "$@"\n')
             wrapper.chmod(0o755)
         return self
 

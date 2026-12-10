@@ -11,9 +11,10 @@ From the root of the repository:
 moon run quadratique-eval:test                                  # the harness's own guards
 moon run quadratique-eval:scripted -- --rounds 50 --repeats 3   # no model; prints the run folder
 run="<the run folder that scripted printed>"
-moon run quadratique-eval:agents -- --run "$run"                # nine paid Claude Code sessions
+moon run quadratique-eval:agents -- --run "$run"                # three sessions per tracker (--driver claude|muse)
 moon run quadratique-eval:report -- --run "$run"                # results.json -> results.md
 moon run quadratique-eval:check-home                            # none of the trackers' known paths exists in the real home
+moon run quadratique-eval:multiplayer -- --local --skip-agents  # three-user hosted checks against local quadratique-server
 ```
 
 The runs live in `~/.cache/quadratique-eval/runs/` (or `$QEVAL_RUNS`), outside every repository.
@@ -46,6 +47,7 @@ agent in both (another issue blocks it at the start, in all three).
 | `qeval/scripted.py` | The measures without a model |
 | `qeval/written.py` | Which files the setup wrote into the repository, and how many count |
 | `qeval/agents.py` | The agent driver (`claude` or `muse`) and what the transcripts show |
+| `qeval/multiplayer.py` | Multi-user hosted and Cloudflare Worker multiplayer evaluation |
 | `qeval/report.py` | The table |
 
 ## Safety
