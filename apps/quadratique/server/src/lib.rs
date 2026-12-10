@@ -4,6 +4,7 @@ pub use quadratique_core::auth;
 pub use quadratique_core::catalog;
 pub mod credentials;
 pub use quadratique_core::domain;
+pub use quadratique_core::forge;
 pub mod git;
 pub mod home;
 pub mod hosted_auth;

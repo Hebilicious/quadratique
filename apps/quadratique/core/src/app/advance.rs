@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
@@ -39,17 +39,32 @@ pub(super) fn advance() -> CapabilityDefinition<Context> {
 async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, Refused> {
     let caller = context.caller.clone();
     let (project, status) = (input.project.clone(), input.status.clone());
-    let key = context
+    let (key, candidates) = context
         .read(AsOf::Now, move |view| {
             let project = caller_project(view, project.as_deref(), &caller)?;
-            model::workflow(&project.workflow)?.after_merge(&status)?;
-            Ok(project.repository.is_some().then_some(project.key))
+            let workflow = model::workflow(&project.workflow)?;
+            workflow.after_merge(&status)?;
+            if project.repository.is_none() && project.remote.is_none() {
+                return Ok((None, BTreeSet::new()));
+            }
+            let board = Board::load(view)?;
+            let mut candidates = BTreeSet::new();
+            for landing in view.git_landings(&project.key)? {
+                let record = board::issue(view, &landing.issue)?;
+                let issue = board.issue(&record)?;
+                if !issue.category.is_resolved() && workflow.is_before(&issue.status, &status) {
+                    candidates.insert(landing.git_commit);
+                }
+            }
+            Ok((Some(project.key), candidates))
         })
-        .await?
-        .ok_or_else(|| not_in_repository(&input.commit))?;
+        .await?;
+    let Some(key) = key else {
+        return Err(not_in_repository(&input.commit));
+    };
     let confirmed = context
         .git()
-        .confirm_deployed(&key, &input.commit)
+        .confirm_deployed(&key, &input.commit, &candidates)
         .await
         .map_err(advance_git_error)?;
     let reason = reason(&input);
@@ -57,7 +72,8 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
     let written = context
         .write(OPERATION, Some(reason), move |tx| {
             let project = board::project(tx, &key)?;
-            if project.repository.as_deref() != Some(confirmed.repository.as_str())
+            if (project.repository.as_deref() != Some(confirmed.binding.as_str())
+                && project.remote.as_deref() != Some(confirmed.binding.as_str()))
                 || project.default_branch != confirmed.default_branch
             {
                 return Err(Refused::Failure(

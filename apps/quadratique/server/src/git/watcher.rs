@@ -524,7 +524,6 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
     let mut seen_commits: BTreeSet<String> = BTreeSet::new();
     let mut first_problem = None;
     for issue in waiting {
-        let mut passed = Vec::new();
         let mut judged = BTreeSet::new();
         let mut settled = true;
         for landed in &issue.landed {
@@ -587,28 +586,10 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                     }
                 }
             }
-            match verdicts[&commit].clone() {
-                Verdict::Passed {
-                    commit,
-                    checks: runs,
-                } => passed.push((commit, runs)),
-                Verdict::Failed {
-                    commit,
-                    checks: failed,
-                } => {
-                    settled = false;
-                    checks::failed(&core, project, &issue.issue, &commit, &failed)
-                        .await
-                        .map_err(refused)?;
-                }
-                Verdict::Waiting { .. } => settled = false,
-            }
         }
-        if settled {
-            checks::passed(&core, project, &issue.issue, &passed)
-                .await
-                .map_err(refused)?;
-        }
+        checks::settle_issue(&core, project, &issue.issue, &judged, &verdicts, settled)
+            .await
+            .map_err(refused)?;
     }
     memory
         .commit_checks

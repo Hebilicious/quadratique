@@ -110,6 +110,7 @@ impl GitRuntime for LocalGitRuntime {
         &'a self,
         project_key: &'a str,
         commit: &'a str,
+        _candidates: &'a BTreeSet<String>,
     ) -> BoxFuture<'a, Result<DeployedCommitHistory, AdvanceGitError>> {
         Box::pin(async move {
             let looks = self.looks.as_ref().ok_or(AdvanceGitError::NoWatcher)?;
@@ -139,7 +140,7 @@ impl GitRuntime for LocalGitRuntime {
             }
             let reachable = git.reachable_from(commit).await.map_err(git_failed)?;
             Ok(DeployedCommitHistory {
-                repository: confirmed.repository,
+                binding: confirmed.repository,
                 default_branch: confirmed.default_branch,
                 reachable,
             })

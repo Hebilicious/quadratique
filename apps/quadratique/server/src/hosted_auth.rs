@@ -33,6 +33,9 @@ use quadratique_core::auth::{format_utc_seconds, plus_seconds};
 use quadratique_core::domain::{
     Actor, Binding, Caller, FIXED_ACTOR_NAMES, Principal, WorkingCopy, is_valid_token_label,
 };
+use quadratique_core::forge::{
+    ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse, ForgeService, WebhookError,
+};
 use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
@@ -41,8 +44,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credentials::{create_token_file, validate_token_file};
 use crate::pairing::{
-    answer as text_response, ends_when_replaced, is_event_stream, no_store_response, read_bounded,
-    unauthorized_message as unauthorized_response,
+    BodyError, answer as text_response, ends_when_replaced, is_event_stream, no_store_response,
+    read_bounded, read_bounded_checked, unauthorized_message as unauthorized_response,
 };
 use crate::serve::{ConnectionRevoker, on_end};
 use crate::store::Store;
@@ -51,6 +54,8 @@ use crate::web::{WEB_BASE, WEB_TARGET, WEBMCP_BASE, WEBMCP_TARGET};
 pub const API_BASE: &str = "/api";
 pub const API_TARGET: &str = "socket";
 pub const AUTH_BASE: &str = "/auth";
+pub const WEBHOOKS_BASE: &str = "/webhooks";
+const WEBHOOK_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 const OAUTH_STATE_TTL_SECS: i64 = 600;
 const DEVICE_CODE_TTL_SECS: i64 = 600;
@@ -212,12 +217,16 @@ impl NativeHttpClient {
         json_body: &str,
     ) -> Result<(StatusCode, String), String> {
         let body = json_body.to_owned();
-        tokio::time::timeout(
-            HTTP_CLIENT_TIMEOUT,
-            self.send_raw(Method::POST, url, Some(("application/json", body)), None),
-        )
-        .await
-        .map_err(|_| format!("{url} timed out"))?
+        let (status, _, text) = self
+            .send_raw(
+                Method::POST,
+                url,
+                Some(("application/json", body)),
+                None,
+                &[],
+            )
+            .await?;
+        Ok((status, text))
     }
 
     async fn send_request(
@@ -228,7 +237,7 @@ impl NativeHttpClient {
         bearer: Option<&str>,
     ) -> Result<String, String> {
         let content = body.map(|form| ("application/x-www-form-urlencoded", form));
-        let (status, text) = self.send_raw(method, url, content, bearer).await?;
+        let (status, _, text) = self.send_raw(method, url, content, bearer, &[]).await?;
         if !status.is_success() {
             return Err(format!("{url} answered {status}"));
         }
@@ -241,57 +250,101 @@ impl NativeHttpClient {
         url: &str,
         body: Option<(&str, String)>,
         bearer: Option<&str>,
-    ) -> Result<(StatusCode, String), String> {
-        let uri: Uri = url
-            .parse()
-            .map_err(|error| format!("invalid URL {url}: {error}"))?;
-        let (secure, host, port) = parse_https_or_loopback_uri(&uri)?;
-        let stream = TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|error| format!("connecting to {host}:{port} failed: {error}"))?;
-        let path = uri.path_and_query().map_or("/", |pq| pq.as_str());
-        let mut builder = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, uri.authority().map_or("", |a| a.as_str()))
-            .header(header::ACCEPT, "application/json")
-            .header(
-                header::USER_AGENT,
-                concat!("quadratique/", env!("CARGO_PKG_VERSION")),
-            )
-            .header(header::CONNECTION, "close");
-        if let Some(token) = bearer {
-            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-        }
-        let payload = if let Some((content_type, raw_body)) = body {
-            builder = builder.header(header::CONTENT_TYPE, content_type);
-            Full::new(Bytes::from(raw_body))
-        } else {
-            Full::new(Bytes::new())
-        };
-        let request = builder.body(payload).map_err(|e| e.to_string())?;
-
-        let response = if !secure {
-            send_http1(TokioIo::new(stream), request, &uri).await?
-        } else {
-            let name = rustls::pki_types::ServerName::try_from(host.clone())
-                .map_err(|error| format!("invalid TLS host {host}: {error}"))?;
-            let tls = tokio_rustls::TlsConnector::from(Arc::clone(&self.tls))
-                .connect(name, stream)
+        extra_headers: &[(&str, &str)],
+    ) -> Result<(StatusCode, Vec<(String, String)>, String), String> {
+        let owned_headers: Vec<(String, String)> = extra_headers
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let url_owned = url.to_owned();
+        let bearer_owned = bearer.map(str::to_owned);
+        tokio::time::timeout(HTTP_CLIENT_TIMEOUT, async move {
+            let uri: Uri = url_owned
+                .parse()
+                .map_err(|error| format!("invalid URL {url_owned}: {error}"))?;
+            let (secure, host, port) = parse_https_or_loopback_uri(&uri)?;
+            let stream = TcpStream::connect((host.as_str(), port))
                 .await
-                .map_err(|error| format!("TLS with {host} failed: {error}"))?;
-            send_http1(TokioIo::new(tls), request, &uri).await?
-        };
-        let status = response.status();
-        let bytes = Limited::new(response.into_body(), HTTP_CLIENT_MAX_BYTES)
-            .collect()
-            .await
-            .map_err(|error| format!("reading response from {uri} failed: {error}"))?
-            .to_bytes();
-        let text = String::from_utf8(bytes.to_vec())
-            .map_err(|_| format!("{uri} returned non-UTF-8 response"))?;
-        Ok((status, text))
+                .map_err(|error| format!("connecting to {host}:{port} failed: {error}"))?;
+            let path = uri.path_and_query().map_or("/", |pq| pq.as_str());
+            let has_header = |target: &str| {
+                owned_headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(target))
+            };
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, uri.authority().map_or("", |a| a.as_str()))
+                .header(header::CONNECTION, "close");
+            if !has_header("accept") {
+                builder = builder.header(header::ACCEPT, "application/json");
+            }
+            if !has_header("user-agent") {
+                builder = builder.header(
+                    header::USER_AGENT,
+                    concat!("quadratique/", env!("CARGO_PKG_VERSION")),
+                );
+            }
+            if let Some(token) = bearer_owned {
+                builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            for (k, v) in &owned_headers {
+                if k.eq_ignore_ascii_case("host")
+                    || k.eq_ignore_ascii_case("connection")
+                    || (body.is_some() && k.eq_ignore_ascii_case("content-length"))
+                {
+                    continue;
+                }
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            let payload = if let Some((content_type, raw_body)) = body {
+                if !has_header("content-type") {
+                    builder = builder.header(header::CONTENT_TYPE, content_type);
+                }
+                Full::new(Bytes::from(raw_body))
+            } else {
+                Full::new(Bytes::new())
+            };
+            let request = builder.body(payload).map_err(|e| e.to_string())?;
+
+            let response = if !secure {
+                send_http1(TokioIo::new(stream), request, &uri).await?
+            } else {
+                let name = rustls::pki_types::ServerName::try_from(host.clone())
+                    .map_err(|error| format!("invalid TLS host {host}: {error}"))?;
+                let tls = tokio_rustls::TlsConnector::from(Arc::clone(&self.tls))
+                    .connect(name, stream)
+                    .await
+                    .map_err(|error| format!("TLS with {host} failed: {error}"))?;
+                send_http1(TokioIo::new(tls), request, &uri).await?
+            };
+            let status = response.status();
+            let resp_headers = header_pairs(response.headers());
+            let bytes = Limited::new(response.into_body(), HTTP_CLIENT_MAX_BYTES)
+                .collect()
+                .await
+                .map_err(|error| format!("reading response from {uri} failed: {error}"))?
+                .to_bytes();
+            let text = String::from_utf8(bytes.to_vec())
+                .map_err(|_| format!("{uri} returned non-UTF-8 response"))?;
+            Ok((status, resp_headers, text))
+        })
+        .await
+        .map_err(|_| format!("{url} timed out"))?
     }
+}
+
+fn header_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
 }
 
 async fn send_http1<IO>(
@@ -317,14 +370,7 @@ impl OAuthHttpClient for NativeHttpClient {
         form_body: &'a str,
     ) -> BoxFuture<'a, Result<String, String>> {
         let form = form_body.to_owned();
-        Box::pin(async move {
-            tokio::time::timeout(
-                HTTP_CLIENT_TIMEOUT,
-                self.send_request(Method::POST, url, Some(form), None),
-            )
-            .await
-            .map_err(|_| format!("{url} timed out"))?
-        })
+        Box::pin(async move { self.send_request(Method::POST, url, Some(form), None).await })
     }
 
     fn get_json<'a>(
@@ -333,12 +379,32 @@ impl OAuthHttpClient for NativeHttpClient {
         bearer_token: Option<&'a str>,
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            tokio::time::timeout(
-                HTTP_CLIENT_TIMEOUT,
-                self.send_request(Method::GET, url, None, bearer_token),
-            )
-            .await
-            .map_err(|_| format!("{url} timed out"))?
+            self.send_request(Method::GET, url, None, bearer_token)
+                .await
+        })
+    }
+}
+
+impl ForgeHttpClient for NativeHttpClient {
+    fn send<'a>(
+        &'a self,
+        request: ForgeHttpRequest,
+    ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>> {
+        Box::pin(async move {
+            let header_refs: Vec<(&str, &str)> = request
+                .headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let body = request.body.map(|b| ("application/json", b));
+            let (status, headers, body) = self
+                .send_raw(request.method, &request.url, body, None, &header_refs)
+                .await?;
+            Ok(ForgeHttpResponse {
+                status: status.as_u16(),
+                headers,
+                body,
+            })
         })
     }
 }
@@ -365,6 +431,7 @@ pub struct HostedAuthConfig {
     pub oauth: Option<OAuthConfig>,
     pub data_folder: Option<PathBuf>,
     pub device_poll_interval_secs: Option<i64>,
+    pub forge: Option<Arc<ForgeService>>,
 }
 
 impl HostedAuthConfig {
@@ -465,6 +532,12 @@ impl HostedAuth {
                 shared.protected_surface(API_TARGET, API_BASE, None, true),
             ),
         ];
+        if shared.config.forge.is_some() {
+            routes.push((
+                WEBHOOKS_BASE.into(),
+                Arc::new(WebhookRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
+            ));
+        }
         routes.extend(extra_public);
         routes
     }
@@ -875,6 +948,63 @@ impl Handler for AuthRoutes {
                 _ => text_response(StatusCode::NOT_FOUND, "unknown auth route"),
             }
         })
+    }
+}
+
+struct WebhookRoutes(Arc<HostedAuth>);
+
+impl Handler for WebhookRoutes {
+    fn handle(&self, request: Request<RequestBody>) -> BoxFuture<'static, Response<ResponseBody>> {
+        let auth = Arc::clone(&self.0);
+        Box::pin(handle_webhook_route(auth, request))
+    }
+}
+
+async fn handle_webhook_route(
+    auth: Arc<HostedAuth>,
+    request: Request<RequestBody>,
+) -> Response<ResponseBody> {
+    let (parts, body) = request.into_parts();
+    if parts.method != Method::POST {
+        return text_response(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    let Some(forge_name) = parts
+        .uri
+        .path()
+        .strip_prefix(WEBHOOKS_BASE)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .map(str::to_owned)
+    else {
+        return text_response(StatusCode::NOT_FOUND, "unknown webhook route");
+    };
+    let Some(forge) = auth.config.forge.clone() else {
+        return text_response(StatusCode::NOT_FOUND, "webhooks are not configured");
+    };
+    let headers = header_pairs(&parts.headers);
+    let bytes = match read_bounded_checked(body, WEBHOOK_MAX_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(BodyError::TooLarge) => {
+            return text_response(StatusCode::PAYLOAD_TOO_LARGE, "webhook payload too large");
+        }
+        Err(BodyError::Invalid) => {
+            return text_response(StatusCode::BAD_REQUEST, "invalid webhook body");
+        }
+    };
+    match forge.handle_webhook(&forge_name, &headers, &bytes).await {
+        Ok(report) => json_response(StatusCode::OK, &json!(report)),
+        Err(WebhookError::UnknownForge(_) | WebhookError::Unconfigured(_)) => text_response(
+            StatusCode::NOT_FOUND,
+            "unknown or unconfigured webhook forge",
+        ),
+        Err(WebhookError::InvalidSignature) => {
+            text_response(StatusCode::UNAUTHORIZED, "invalid webhook signature")
+        }
+        Err(WebhookError::BadRequest(msg)) => text_response(StatusCode::BAD_REQUEST, &msg),
+        Err(WebhookError::Internal(_)) => text_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "webhook processing failed",
+        ),
     }
 }
 

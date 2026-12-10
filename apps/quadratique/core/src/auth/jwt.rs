@@ -339,14 +339,18 @@ pub mod test_support {
         BoxedUint::from_be_slice_vartime(&bytes)
     }
 
-    pub fn sign_rs256(header: &serde_json::Value, claims: &serde_json::Value) -> String {
-        let private_key = PrivateKey::from_components(
+    pub fn rsa_private_key() -> PrivateKey {
+        PrivateKey::from_components(
             decode_uint(RSA_N),
             decode_uint(RSA_E),
             decode_uint(RSA_D),
             vec![decode_uint(RSA_P), decode_uint(RSA_Q)],
         )
-        .expect("valid test RSA private key");
+        .expect("valid test RSA private key")
+    }
+
+    pub fn sign_rs256(header: &serde_json::Value, claims: &serde_json::Value) -> String {
+        let private_key = rsa_private_key();
         let h = URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).unwrap());
         let c = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap());
         let signing_input = format!("{h}.{c}");

@@ -4,7 +4,7 @@ use super::advance::advance_issue;
 use super::board::{self, Board};
 use super::landings::{Watched, server, still_bound};
 use super::{Refused, at_most, model};
-use crate::git::checks::Check;
+use crate::git::checks::{Check, Verdict};
 use crate::store::{AsOf, IssueFields, Store, View};
 
 const PASSED: &str = "git.checks";
@@ -97,6 +97,31 @@ pub async fn passed(
             Ok(())
         })
         .await?;
+    Ok(())
+}
+
+pub async fn settle_issue<'a>(
+    store: &Store,
+    project: &Watched,
+    issue: &str,
+    commits: impl IntoIterator<Item = &'a String>,
+    verdicts: &BTreeMap<String, Verdict>,
+    mut settled: bool,
+) -> Result<(), Refused> {
+    let mut all_passed = Vec::new();
+    for commit in commits {
+        match verdicts.get(commit).cloned() {
+            Some(Verdict::Passed { commit, checks }) => all_passed.push((commit, checks)),
+            Some(Verdict::Failed { commit, checks }) => {
+                settled = false;
+                failed(store, project, issue, &commit, &checks).await?;
+            }
+            Some(Verdict::Waiting { .. }) | None => settled = false,
+        }
+    }
+    if settled {
+        passed(store, project, issue, &all_passed).await?;
+    }
     Ok(())
 }
 

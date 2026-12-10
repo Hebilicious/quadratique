@@ -4,7 +4,7 @@
 //! states them.
 
 use super::failure::Failure;
-use super::issue::{Caller, Issue, IssueId};
+use super::issue::{Caller, Issue, IssueId, WorkingCopy};
 use super::workflow::{Category, Workflow};
 
 pub const STACKED_ON: &str = "stacked-on";
@@ -49,30 +49,32 @@ pub struct Base {
     pub branch: Option<String>,
     /// The repository that the base's project is bound to.
     pub repository: Option<String>,
+    pub remote: Option<String>,
 }
 
 impl Base {
-    /// The caller works from the base's branch: the caller is in the repository that the
-    /// base's project is bound to, and git verified there that the caller's branch is the base's
-    /// branch or contains its tip. A base with no claim or no repository, or a caller whose
+    fn same_repo(&self, copy: &WorkingCopy) -> bool {
+        copy.matches_binding(self.repository.as_deref(), self.remote.as_deref())
+    }
+
+    /// The caller works from the base's branch: the caller is in the repository or remote that
+    /// the base's project is bound to, and git verified there that the caller's branch is the
+    /// base's branch or contains its tip. A base with no claim or no repository, or a caller whose
     /// branch was not verified, never counts as such.
     pub fn starts(&self, caller: &Caller) -> bool {
         let copy = &caller.working_copy;
-        let (Some(branch), Some(repository), Some(contained)) =
-            (&self.branch, &self.repository, &copy.contains)
-        else {
+        let (Some(branch), Some(contained)) = (&self.branch, &copy.contains) else {
             return false;
         };
-        copy.repository.as_ref() == Some(repository) && contained.contains(branch)
+        self.same_repo(copy) && contained.contains(branch)
     }
 
     /// Whether `caller` can start the issue only once git confirms its branch: the base is in
-    /// review, has a branch, and its project's repository is the caller's.
+    /// review, has a branch, and its project's repository or remote is the caller's.
     pub fn asks_git(&self, caller: &Caller) -> bool {
         self.stage == Stage::InReview
             && self.branch.is_some()
-            && self.repository.is_some()
-            && self.repository == caller.working_copy.repository
+            && self.same_repo(&caller.working_copy)
     }
 
     /// Whether this base keeps `issue` from being ready, or, for an issue already held, whether

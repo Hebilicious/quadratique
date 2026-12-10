@@ -21,8 +21,11 @@ struct Node {
     stage: Stage,
     branch: Option<String>,
     repository: Option<String>,
+    remote: Option<String>,
     open: bool,
 }
+
+type ProjectWorkflows = BTreeMap<String, (Workflow, Option<String>, Option<String>)>;
 
 thread_local! {
     static LOADS: Cell<usize> = const { Cell::new(0) };
@@ -44,12 +47,15 @@ fn stacked_ends(stored: &store::Graph) -> BTreeSet<&str> {
 
 fn project_workflows<'a>(
     projects: impl IntoIterator<Item = &'a store::Project>,
-) -> Result<BTreeMap<String, (Workflow, Option<String>)>, Refused> {
+) -> Result<ProjectWorkflows, Refused> {
     projects
         .into_iter()
         .map(|project| {
             let workflow = model::workflow(&project.workflow)?;
-            Ok((project.key.clone(), (workflow, project.repository.clone())))
+            Ok((
+                project.key.clone(),
+                (workflow, project.repository.clone(), project.remote.clone()),
+            ))
         })
         .collect()
 }
@@ -83,7 +89,7 @@ impl Board {
     fn build(
         stored: &store::Graph,
         ends: &BTreeSet<&str>,
-        projects: BTreeMap<String, (Workflow, Option<String>)>,
+        projects: ProjectWorkflows,
     ) -> Result<Board, Refused> {
         let mut graph = WaitGraph::default();
         let mut stacked = BTreeMap::new();
@@ -96,12 +102,13 @@ impl Board {
             }
             let category = node.category.as_deref().and_then(model::category);
             if ends.contains(node.id.as_str()) {
-                let (stage, repository) = match projects.get(&node.project) {
-                    Some((workflow, repository)) => (
+                let (stage, repository, remote) = match projects.get(&node.project) {
+                    Some((workflow, repository, remote)) => (
                         Stage::of(workflow, &node.status, category),
                         repository.clone(),
+                        remote.clone(),
                     ),
-                    None => (Stage::BeforeReview, None),
+                    None => (Stage::BeforeReview, None, None),
                 };
                 let branch = match &node.claim_branch {
                     Some(branch) => Some(branch.clone()),
@@ -117,6 +124,7 @@ impl Board {
                         stage,
                         branch,
                         repository,
+                        remote,
                         open: node.claim_branch.is_none()
                             && !category.is_some_and(domain::Category::is_resolved),
                     },
@@ -141,20 +149,54 @@ impl Board {
         caller: &Caller,
     ) -> BTreeSet<String> {
         let mut branches = BTreeSet::new();
+        self.visit_check_bases(issues, caller, |base| {
+            if base.repository.is_some()
+                && caller.working_copy.repository.is_some()
+                && let Some(branch) = &base.branch
+            {
+                branches.insert(branch.clone());
+            }
+        });
+        branches
+    }
+
+    pub(crate) fn remote_branches_to_check(
+        &self,
+        issues: Option<&[IssueId]>,
+        caller: &Caller,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut by_project: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        self.visit_check_bases(issues, caller, |base| {
+            if base.remote.is_some()
+                && let Some(branch) = &base.branch
+                && let Some(node) = self.stacked.get(&base.on)
+            {
+                by_project
+                    .entry(node.project.clone())
+                    .or_default()
+                    .insert(branch.clone());
+            }
+        });
+        by_project
+    }
+
+    fn visit_check_bases(
+        &self,
+        issues: Option<&[IssueId]>,
+        caller: &Caller,
+        mut visit: impl FnMut(&Base),
+    ) {
         for (id, node) in &self.stacked {
             let wanted = issues.is_none_or(|issues| issues.contains(id));
             if !wanted || !node.open {
                 continue;
             }
             for base in self.bases(id) {
-                if base.asks_git(caller)
-                    && let Some(branch) = base.branch
-                {
-                    branches.insert(branch);
+                if base.asks_git(caller) {
+                    visit(&base);
                 }
             }
         }
-        branches
     }
 
     /// The pairs (issue, base) with an end in `project` where the issue is at the `merge`
@@ -196,6 +238,7 @@ impl Board {
                     stage: node.stage,
                     branch: node.branch.clone(),
                     repository: node.repository.clone(),
+                    remote: node.remote.clone(),
                     on,
                 },
                 None => Base {
@@ -203,6 +246,7 @@ impl Board {
                     stage: Stage::BeforeReview,
                     branch: None,
                     repository: None,
+                    remote: None,
                 },
             })
             .collect()

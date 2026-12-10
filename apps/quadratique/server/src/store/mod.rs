@@ -258,6 +258,13 @@ impl StoreDriver for Store {
     fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
         Some(Arc::new(self.history_store()))
     }
+
+    fn unversioned_write_erased<'a>(
+        &'a self,
+        work: quadratique_core::store::BackendWork,
+    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+        Box::pin(self.auth_write(work))
+    }
 }
 
 #[cfg(test)]

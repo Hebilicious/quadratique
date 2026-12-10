@@ -13,7 +13,7 @@ pub enum AdvanceGitError {
 
 #[derive(Debug, Clone)]
 pub struct DeployedCommitHistory {
-    pub repository: String,
+    pub binding: String,
     pub default_branch: String,
     pub reachable: BTreeSet<String>,
 }
@@ -48,20 +48,37 @@ pub trait GitRuntime: Send + Sync {
         bases: &'a [String],
     ) -> BoxFuture<'a, Result<BTreeSet<String>, String>>;
 
+    fn contained_remote_branches<'a>(
+        &'a self,
+        _project_key: &'a str,
+        _remote: &'a str,
+        _head_sha: &'a str,
+        _bases: &'a [String],
+    ) -> BoxFuture<'a, Result<BTreeSet<String>, String>> {
+        Box::pin(std::future::ready(Ok(BTreeSet::new())))
+    }
+
     fn confirm_deployed<'a>(
         &'a self,
         project_key: &'a str,
         commit: &'a str,
+        candidates: &'a BTreeSet<String>,
     ) -> BoxFuture<'a, Result<DeployedCommitHistory, AdvanceGitError>>;
 
     fn work_links<'a>(
         &'a self,
-        repository: &'a str,
-        remote: Option<&'a str>,
-        default_branch: &'a str,
-        pull_request_branch: Option<&'a str>,
-        commits: &'a [String],
-    ) -> BoxFuture<'a, GitWorkLinks>;
+        _repository: &'a str,
+        _remote: Option<&'a str>,
+        _default_branch: &'a str,
+        _pull_request_branch: Option<&'a str>,
+        _commits: &'a [String],
+    ) -> BoxFuture<'a, GitWorkLinks> {
+        Box::pin(std::future::ready(GitWorkLinks::default()))
+    }
+
+    fn is_remote(&self) -> bool {
+        false
+    }
 
     fn has_watcher(&self) -> bool {
         false
@@ -101,19 +118,9 @@ impl GitRuntime for NoGit {
         &'a self,
         _project_key: &'a str,
         _commit: &'a str,
+        _candidates: &'a BTreeSet<String>,
     ) -> BoxFuture<'a, Result<DeployedCommitHistory, AdvanceGitError>> {
         Box::pin(std::future::ready(Err(AdvanceGitError::NoWatcher)))
-    }
-
-    fn work_links<'a>(
-        &'a self,
-        _repository: &'a str,
-        _remote: Option<&'a str>,
-        _default_branch: &'a str,
-        _pull_request_branch: Option<&'a str>,
-        _commits: &'a [String],
-    ) -> BoxFuture<'a, GitWorkLinks> {
-        Box::pin(std::future::ready(GitWorkLinks::default()))
     }
 }
 

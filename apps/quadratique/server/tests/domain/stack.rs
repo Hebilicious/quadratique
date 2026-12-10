@@ -14,6 +14,7 @@ fn base(stage: Stage, branch: Option<&str>) -> Base {
         stage,
         branch: branch.map(Into::into),
         repository: Some(DEMO_REPOSITORY.into()),
+        remote: None,
     }
 }
 
@@ -191,6 +192,7 @@ fn an_issue_stacked_on_two_issues_waits_for_both() {
             stage: Stage::BeforeReview,
             branch: None,
             repository: Some(DEMO_REPOSITORY.into()),
+            remote: None,
         },
     ];
     let issue = stacked(board.issue("todo"), bases);
@@ -201,6 +203,35 @@ fn an_issue_stacked_on_two_issues_waits_for_both() {
             reasons: vec![NotReadyReason::Stacked],
             blockers: vec!["DEM-2".into()],
         }
+    );
+}
+
+#[test]
+fn hosted_remote_base_matches_caller_remote_without_repository() {
+    let board = Board::default_workflow();
+    let remote_base = Base {
+        on: "DEM-1".into(),
+        stage: Stage::InReview,
+        branch: Some("feat".into()),
+        repository: None,
+        remote: Some("https://github.com/Org/Repo".into()),
+    };
+    let issue = stacked(board.issue("todo"), vec![remote_base.clone()]);
+
+    let mut remote_caller = agent();
+    remote_caller.working_copy.repository = None;
+    remote_caller.working_copy.remote = Some("https://github.com/Org/Repo".into());
+    assert!(remote_base.asks_git(&remote_caller));
+    assert_eq!(readiness(&issue, &[], &remote_caller), held_back_by_dem_1());
+
+    let verified = containing(remote_caller.clone(), &["feat"]);
+    assert_eq!(readiness(&issue, &[], &verified), Readiness::Ready);
+
+    remote_caller.working_copy.remote = Some("https://github.com/Org/Other".into());
+    assert!(!remote_base.asks_git(&remote_caller));
+    assert_eq!(
+        readiness(&issue, &[], &containing(remote_caller, &["feat"])),
+        held_back_by_dem_1()
     );
 }
 

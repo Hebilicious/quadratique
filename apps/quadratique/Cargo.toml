@@ -33,7 +33,7 @@ jsonschema = { version = "0.58", default-features = false }
 jiff = "0.2"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
 proptest = "1.7"
-rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15", "encoding"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 rustix = { version = "1", features = ["process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

@@ -347,7 +347,7 @@ impl InGit {
             .filter(|branch| branch.of_this_repository && branch.name != self.default_branch)
             .map(|branch| branch.name.as_str());
         let links = match (&self.repository, &self.remote) {
-            (Some(repository), remote) => {
+            (Some(repository), remote) if !context.git().is_remote() => {
                 context
                     .git()
                     .work_links(
@@ -359,12 +359,12 @@ impl InGit {
                     )
                     .await
             }
-            (None, Some(remote)) => crate::git::remote::parse_remote(remote)
+            (_, Some(remote)) => crate::git::remote::parse_remote(remote)
                 .map(|canonical| {
                     canonical.work_links(&self.default_branch, pr_branch, &self.commits)
                 })
                 .unwrap_or_default(),
-            (None, None) => super::ports::GitWorkLinks::default(),
+            _ => super::ports::GitWorkLinks::default(),
         };
         Some(Work {
             pull_request: links.pull_request,

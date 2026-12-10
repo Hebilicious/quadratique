@@ -7,4 +7,4 @@ pub mod repository;
 pub mod runtime;
 pub use quadratique_core::git::watch;
 pub mod watcher;
-pub mod workflows;
+pub use quadratique_core::git::workflows;

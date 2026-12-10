@@ -5,6 +5,7 @@ pub mod auth;
 #[path = "catalog.generated.rs"]
 pub mod catalog;
 pub mod domain;
+pub mod forge;
 pub mod git;
 pub mod store;
 
