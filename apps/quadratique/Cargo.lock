@@ -1563,6 +1563,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jiff",
  "quadratique-server",
  "rustix",
  "rustls",

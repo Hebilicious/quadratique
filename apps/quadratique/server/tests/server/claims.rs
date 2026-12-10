@@ -378,6 +378,7 @@ mod in_process {
                 machine: None,
                 worktree: text(code.join(worktree)),
                 branch: Some(worktree.into()),
+                head: None,
                 contains: None,
             },
         }

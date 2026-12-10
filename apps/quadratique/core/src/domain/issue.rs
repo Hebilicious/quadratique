@@ -84,6 +84,7 @@ pub struct WorkingCopy {
     pub remote: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
+    pub head: Option<String>,
     pub machine: Option<String>,
     /// The base branches that git verified `branch` contains, in `repository`; `None` when no
     /// decision asked git.

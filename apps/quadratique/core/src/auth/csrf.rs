@@ -151,6 +151,32 @@ pub fn clear_cookie(name: &str, secure: bool, path: &str) -> String {
     )
 }
 
+pub fn parse_https_or_loopback_uri(uri: &http::Uri) -> Result<(bool, String, u16), String> {
+    let authority = uri
+        .authority()
+        .ok_or_else(|| format!("{uri} is missing a host"))?;
+    if authority.as_str().contains('@') {
+        return Err(format!("{uri} must not embed credentials"));
+    }
+    let raw_host = uri
+        .host()
+        .ok_or_else(|| format!("{uri} is missing a host"))?;
+    let host = raw_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    let secure = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") => false,
+        Some(scheme) => {
+            return Err(format!("refusing non-HTTPS URL with scheme {scheme:?}"));
+        }
+        None => return Err(format!("URL {uri} is missing a scheme")),
+    };
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    Ok((secure, host, port))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,6 +21,7 @@ targets {
         ["issues close"] { capability = "issues.finish" }
         ["init"] { capability = "workspace.init" }
         ["init print"] { capability = "workspace.init-text"; arguments { "file" } }
+        ["login"] { capability = "auth.login" }
         ["store export"] { capability = "workspace.export"; arguments { "output" } }
         ["store import"] { capability = "workspace.import"; arguments { "input" } }
         ["store verify"] { capability = "workspace.verify" }
@@ -1742,6 +1743,46 @@ capabilities {
   ["mcp.serve"] {
     description = "Serve the MCP tools of agents over standard input and output, as a client of the server."
     audience = commandLine
+  }
+
+  ["auth.login"] {
+    description = "Authenticate this machine with a hosted Quadratique workspace using OAuth device-code flow (or `--token-file`), save the credential and cached canonical remotes under `$XDG_CONFIG_HOME/quadratique/` (`0700`/`0600`), and record a stable machine ID. Never writes into a repository."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "AuthLoginInput"
+      additionalProperties = false
+      properties {
+        url = string(2048, "Hosted Quadratique workspace URL (HTTPS, or loopback HTTP for local testing).")
+        label = token(32, "Optional label for the personal access token minted for this machine.")
+        ["no-open"] {
+          type = "boolean"
+          ["default"] = false
+          description = "Print the verification URL and user code without opening a browser."
+        }
+        ["token-file"] = string(4096, "Save an existing personal or workspace token from this file instead of running device-code login.")
+      }
+      required { "url" }
+    }
+    output = commandLineAnswer("AuthLogin")
+  }
+
+  ["project.rebind"] {
+    description = "Rebind a project to the caller's current git repository and canonical remote (or an explicit `--remote`), preserving `projects.bound_since` so existing claims and landings remain attributed."
+    audience = commandLine
+    input {
+      type = "object"
+      title = "ProjectRebindInput"
+      additionalProperties = false
+      properties {
+        project = module.ref("ProjectKey")
+        remote = string(512, "Canonical or raw Git remote URL override (default: detected from the repository).")
+        reason = reasonSchema
+      }
+      required { "project" }
+    }
+    output = module.ref("Project")
+    failures { ...failures(new Listing { "NotFound"; "NoWorkingCopy"; "RepositoryBound"; "InvalidRemote"; "HumanOnly"; "ClaimsHeld" }) }
   }
 }
 

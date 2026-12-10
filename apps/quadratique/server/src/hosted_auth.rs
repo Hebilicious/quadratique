@@ -18,19 +18,21 @@ use quadratique_core::app::{
 };
 use quadratique_core::auth::csrf::{
     OAUTH_STATE_COOKIE_NAME, Origin, SESSION_COOKIE_NAME, clear_cookie, cookie_value,
-    format_cookie, validate_origin,
+    format_cookie, parse_https_or_loopback_uri, validate_origin,
 };
 use quadratique_core::auth::jwt::{CfAccessIdentity, verify_cf_access_jwt};
 use quadratique_core::auth::oauth::{
     OAuthProviderConfig, build_authorize_url, parse_token_response, parse_userinfo,
-    sanitize_redirect_to, token_exchange_body,
+    percent_encode_component, sanitize_redirect_to, token_exchange_body,
 };
 use quadratique_core::auth::store::{
-    AllowlistEntry, AuthError, AuthStore, NewWsTicket, OAuthLogin, RevocationEffect, Role,
-    TokenScope,
+    AllowlistEntry, AuthError, AuthStore, DevicePollOutcome, NewDeviceCode, NewWsTicket,
+    OAuthLogin, RevocationEffect, Role, TokenScope, normalize_user_code,
 };
 use quadratique_core::auth::{format_utc_seconds, plus_seconds};
-use quadratique_core::domain::{Actor, Binding, Caller, FIXED_ACTOR_NAMES, Principal, WorkingCopy};
+use quadratique_core::domain::{
+    Actor, Binding, Caller, FIXED_ACTOR_NAMES, Principal, WorkingCopy, is_valid_token_label,
+};
 use serde::Deserialize;
 use serde_json::json;
 use subtle::ConstantTimeEq as _;
@@ -51,10 +53,13 @@ pub const API_TARGET: &str = "socket";
 pub const AUTH_BASE: &str = "/auth";
 
 const OAUTH_STATE_TTL_SECS: i64 = 600;
+const DEVICE_CODE_TTL_SECS: i64 = 600;
+const DEFAULT_DEVICE_POLL_INTERVAL_SECS: i64 = 5;
 const DEFAULT_SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
 const WS_TICKET_TTL_SECS: i64 = 60;
 const HTTP_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_CLIENT_MAX_BYTES: usize = 1024 * 1024;
+const USER_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 #[derive(Default)]
 struct RegistryState {
@@ -201,6 +206,20 @@ impl Default for NativeHttpClient {
 }
 
 impl NativeHttpClient {
+    pub async fn post_json(
+        &self,
+        url: &str,
+        json_body: &str,
+    ) -> Result<(StatusCode, String), String> {
+        let body = json_body.to_owned();
+        tokio::time::timeout(
+            HTTP_CLIENT_TIMEOUT,
+            self.send_raw(Method::POST, url, Some(("application/json", body)), None),
+        )
+        .await
+        .map_err(|_| format!("{url} timed out"))?
+    }
+
     async fn send_request(
         &self,
         method: Method,
@@ -208,26 +227,25 @@ impl NativeHttpClient {
         body: Option<String>,
         bearer: Option<&str>,
     ) -> Result<String, String> {
+        let content = body.map(|form| ("application/x-www-form-urlencoded", form));
+        let (status, text) = self.send_raw(method, url, content, bearer).await?;
+        if !status.is_success() {
+            return Err(format!("{url} answered {status}"));
+        }
+        Ok(text)
+    }
+
+    async fn send_raw(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<(&str, String)>,
+        bearer: Option<&str>,
+    ) -> Result<(StatusCode, String), String> {
         let uri: Uri = url
             .parse()
             .map_err(|error| format!("invalid URL {url}: {error}"))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| format!("{url} has no host"))?
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase();
-        let secure = match uri.scheme_str() {
-            Some("https") => true,
-            Some("http") if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") => false,
-            Some(scheme) => {
-                return Err(format!(
-                    "refusing non-HTTPS OAuth URL with scheme {scheme:?}"
-                ));
-            }
-            None => return Err(format!("OAuth URL {url} missing scheme")),
-        };
-        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+        let (secure, host, port) = parse_https_or_loopback_uri(&uri)?;
         let stream = TcpStream::connect((host.as_str(), port))
             .await
             .map_err(|error| format!("connecting to {host}:{port} failed: {error}"))?;
@@ -245,22 +263,16 @@ impl NativeHttpClient {
         if let Some(token) = bearer {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }
-        let payload = if let Some(form) = body {
-            builder = builder.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
-            Full::new(Bytes::from(form)).boxed_unsync()
+        let payload = if let Some((content_type, raw_body)) = body {
+            builder = builder.header(header::CONTENT_TYPE, content_type);
+            Full::new(Bytes::from(raw_body))
         } else {
-            Full::new(Bytes::new()).boxed_unsync()
+            Full::new(Bytes::new())
         };
         let request = builder.body(payload).map_err(|e| e.to_string())?;
-        let failed = |error: hyper::Error| format!("requesting {uri} failed: {error}");
 
         let response = if !secure {
-            let (mut sender, connection) =
-                hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                    .await
-                    .map_err(failed)?;
-            tokio::spawn(connection);
-            sender.send_request(request).await.map_err(failed)?
+            send_http1(TokioIo::new(stream), request, &uri).await?
         } else {
             let name = rustls::pki_types::ServerName::try_from(host.clone())
                 .map_err(|error| format!("invalid TLS host {host}: {error}"))?;
@@ -268,11 +280,7 @@ impl NativeHttpClient {
                 .connect(name, stream)
                 .await
                 .map_err(|error| format!("TLS with {host} failed: {error}"))?;
-            let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
-                .await
-                .map_err(failed)?;
-            tokio::spawn(connection);
-            sender.send_request(request).await.map_err(failed)?
+            send_http1(TokioIo::new(tls), request, &uri).await?
         };
         let status = response.status();
         let bytes = Limited::new(response.into_body(), HTTP_CLIENT_MAX_BYTES)
@@ -280,11 +288,26 @@ impl NativeHttpClient {
             .await
             .map_err(|error| format!("reading response from {uri} failed: {error}"))?
             .to_bytes();
-        if !status.is_success() {
-            return Err(format!("{uri} answered {status}"));
-        }
-        String::from_utf8(bytes.to_vec()).map_err(|_| format!("{uri} returned non-UTF-8 response"))
+        let text = String::from_utf8(bytes.to_vec())
+            .map_err(|_| format!("{uri} returned non-UTF-8 response"))?;
+        Ok((status, text))
     }
+}
+
+async fn send_http1<IO>(
+    io: IO,
+    request: Request<Full<Bytes>>,
+    uri: &Uri,
+) -> Result<Response<hyper::body::Incoming>, String>
+where
+    IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let failed = |error: hyper::Error| format!("requesting {uri} failed: {error}");
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(failed)?;
+    tokio::spawn(connection);
+    sender.send_request(request).await.map_err(failed)
 }
 
 impl OAuthHttpClient for NativeHttpClient {
@@ -341,6 +364,7 @@ pub struct HostedAuthConfig {
     pub cf_access: Option<CfAccessConfig>,
     pub oauth: Option<OAuthConfig>,
     pub data_folder: Option<PathBuf>,
+    pub device_poll_interval_secs: Option<i64>,
 }
 
 impl HostedAuthConfig {
@@ -831,6 +855,14 @@ impl Handler for AuthRoutes {
                 (&Method::GET, "/callback") => handle_oauth_callback(&auth, &parts).await,
                 (&Method::POST, "/logout") => handle_logout(&auth, &parts).await,
                 (&Method::POST, "/ws-ticket") => handle_ws_ticket(&auth, &parts).await,
+                (&Method::POST, "/device") => handle_device_start(Arc::clone(&auth), body).await,
+                (&Method::GET, "/device") => handle_device_page(&auth, &parts).await,
+                (&Method::POST, "/device/approve") => {
+                    handle_device_approve(Arc::clone(&auth), parts, body).await
+                }
+                (&Method::POST, "/device/token") => {
+                    handle_device_token(Arc::clone(&auth), body).await
+                }
                 (&Method::GET, "/allowlist") => handle_allowlist_list(&auth, &parts).await,
                 (&Method::POST, "/allowlist") => {
                     handle_allowlist_add(Arc::clone(&auth), parts, body).await
@@ -1114,6 +1146,404 @@ async fn handle_ws_ticket(
             "expiresAt": format_utc_seconds(exp),
         }),
     )
+}
+
+#[derive(Deserialize)]
+struct DeviceStartBody {
+    label: Option<String>,
+}
+
+async fn handle_device_start(auth: Arc<HostedAuth>, body: RequestBody) -> Response<ResponseBody> {
+    let expected = match auth.expected_origin() {
+        Ok(origin) => origin.clone(),
+        Err(response) => return *response,
+    };
+    let Some(bytes) = read_bounded(body, 4096).await else {
+        return text_response(StatusCode::BAD_REQUEST, "invalid request body");
+    };
+    let label = if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        None
+    } else {
+        let Ok(parsed) = serde_json::from_slice::<DeviceStartBody>(&bytes) else {
+            return text_response(StatusCode::BAD_REQUEST, "invalid JSON body");
+        };
+        if let Some(ref l) = parsed.label
+            && !is_valid_token_label(l)
+        {
+            return text_response(
+                StatusCode::BAD_REQUEST,
+                "token label must be a 1-32 char lowercase slug and not a reserved actor name",
+            );
+        }
+        parsed.label
+    };
+    let interval = auth
+        .config
+        .device_poll_interval_secs
+        .unwrap_or(DEFAULT_DEVICE_POLL_INTERVAL_SECS)
+        .max(0);
+    let raw_device_code = random_secret(32);
+    let now = Timestamp::now();
+    let exp = plus_seconds(now, DEVICE_CODE_TTL_SECS);
+    for _ in 0..5 {
+        let user_code = random_user_code();
+        let res = auth
+            .store
+            .auth_write({
+                let raw = raw_device_code.clone();
+                let uc = user_code.clone();
+                let lbl = label.clone();
+                move |db| {
+                    AuthStore::create_device_code(
+                        db,
+                        NewDeviceCode {
+                            raw_device_code: &raw,
+                            user_code: &uc,
+                            token_label: lbl.as_deref(),
+                            interval_secs: interval,
+                            now,
+                            expires_at: exp,
+                        },
+                    )
+                }
+            })
+            .await;
+        match res {
+            Ok(rec) => {
+                let verification_uri = format!("{expected}{AUTH_BASE}/device");
+                let verification_uri_complete =
+                    format!("{verification_uri}?user_code={}", rec.user_code);
+                return json_response(
+                    StatusCode::OK,
+                    &json!({
+                        "deviceCode": raw_device_code,
+                        "userCode": rec.user_code,
+                        "verificationUri": verification_uri,
+                        "verificationUriComplete": verification_uri_complete,
+                        "expiresIn": DEVICE_CODE_TTL_SECS,
+                        "interval": interval,
+                    }),
+                );
+            }
+            Err(AuthError::Conflict(_)) => continue,
+            Err(AuthError::TooManyRequests) => {
+                let mut response = text_response(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too many pending device logins; retry later",
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                return response;
+            }
+            Err(_) => {
+                return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error");
+            }
+        }
+    }
+    text_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "failed to allocate user code",
+    )
+}
+
+async fn handle_device_page(
+    auth: &HostedAuth,
+    parts: &http::request::Parts,
+) -> Response<ResponseBody> {
+    let raw_code = query_param(&parts.uri, "user_code");
+    let normalized_code = raw_code.as_deref().and_then(normalize_user_code);
+    let wants_json = accepts_json(&parts.headers);
+    let identity = match auth.authenticate(parts, false).await {
+        Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
+        Ok(AuthOutcome::Unauthenticated(msg)) => {
+            if !wants_json && auth.config.oauth.is_some() {
+                let next = match &normalized_code {
+                    Some(code) => format!("{AUTH_BASE}/device?user_code={code}"),
+                    None => format!("{AUTH_BASE}/device"),
+                };
+                let login = format!(
+                    "{AUTH_BASE}/login?redirect={}",
+                    percent_encode_component(&next)
+                );
+                return redirect_with_cookies(&login, &[]);
+            }
+            return unauthorized_response(&msg);
+        }
+        Err(response) => return *response,
+    };
+    if identity.user_id.is_none() {
+        return text_response(StatusCode::FORBIDDEN, "user authentication required");
+    }
+    let now = Timestamp::now();
+    let pending = if let Some(code) = normalized_code.clone() {
+        match auth
+            .store
+            .auth_read(move |db| AuthStore::find_pending_device_code(db, &code, now))
+            .await
+        {
+            Ok(found) => found,
+            Err(error) => {
+                return text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string());
+            }
+        }
+    } else {
+        None
+    };
+    if wants_json {
+        return json_response(
+            StatusCode::OK,
+            &json!({
+                "userCode": normalized_code,
+                "pending": pending.is_some(),
+                "login": identity.login,
+            }),
+        );
+    }
+    let escaped_code = html_escape(normalized_code.as_deref().unwrap_or(""));
+    let escaped_login = html_escape(identity.login.as_deref().unwrap_or("user"));
+    let note = match (&normalized_code, &pending) {
+        (Some(_), Some(_)) => "Confirm the code shown in your terminal:",
+        (Some(_), None) => "That code is invalid or expired. Check your terminal:",
+        (None, _) => "Enter the code shown in your terminal:",
+    };
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Quadratique Device Login</title>\
+         <style>body{{font-family:system-ui,sans-serif;max-width:440px;margin:4rem auto;padding:0 1rem}}\
+         input{{font:600 1.25rem monospace;padding:.5rem;width:100%;box-sizing:border-box;text-transform:uppercase}}\
+         .actions{{display:flex;gap:.75rem;margin-top:1rem}}button{{padding:.6rem 1.1rem;font-size:1rem;cursor:pointer}}</style></head>\
+         <body><h1>Approve CLI Login</h1><p>Signed in as <strong>{escaped_login}</strong>.</p><p>{note}</p>\
+         <form method=\"POST\" action=\"{AUTH_BASE}/device/approve\">\
+         <input name=\"user_code\" value=\"{escaped_code}\" placeholder=\"XXXX-XXXX\" required maxlength=\"16\" autocomplete=\"off\">\
+         <div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>\
+         <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></div></form></body></html>"
+    );
+    frame_deny_html_response(
+        html,
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    )
+}
+
+fn frame_deny_html_response(html: String, csp: &'static str) -> Response<ResponseBody> {
+    let mut response = no_store_response(StatusCode::OK, "text/html; charset=utf-8", html);
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(csp),
+    );
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceApproveBody {
+    #[serde(alias = "user_code")]
+    user_code: String,
+    #[serde(default)]
+    approve: Option<bool>,
+}
+
+async fn handle_device_approve(
+    auth: Arc<HostedAuth>,
+    parts: http::request::Parts,
+    body: RequestBody,
+) -> Response<ResponseBody> {
+    let expected = match auth.expected_origin() {
+        Ok(origin) => origin.clone(),
+        Err(response) => return *response,
+    };
+    let require_origin = has_session_cookie(&parts.headers);
+    if let Err(response) = check_origin_header(&parts.headers, &expected, require_origin) {
+        return *response;
+    }
+    let identity = match auth.authenticate(&parts, false).await {
+        Ok(AuthOutcome::Authenticated { identity, .. }) => identity,
+        Ok(AuthOutcome::Unauthenticated(msg)) => return unauthorized_response(&msg),
+        Err(response) => return *response,
+    };
+    let Some(user_id) = identity.user_id else {
+        return text_response(StatusCode::FORBIDDEN, "user authentication required");
+    };
+    if identity.token_id.is_some() {
+        return text_response(
+            StatusCode::FORBIDDEN,
+            "device login must be approved from an interactive browser session",
+        );
+    }
+    let Some(bytes) = read_bounded(body, 16 * 1024).await else {
+        return text_response(StatusCode::BAD_REQUEST, "invalid request body");
+    };
+    let is_json_ct = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("application/json"));
+    let (raw_code, approve) = if is_json_ct
+        || bytes
+            .iter()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|&b| b == b'{')
+    {
+        let Ok(parsed) = serde_json::from_slice::<DeviceApproveBody>(&bytes) else {
+            return text_response(StatusCode::BAD_REQUEST, "expected JSON with userCode");
+        };
+        (parsed.user_code, parsed.approve.unwrap_or(true))
+    } else {
+        let Ok(form) = std::str::from_utf8(&bytes) else {
+            return text_response(StatusCode::BAD_REQUEST, "invalid form body");
+        };
+        let Some(code) = form_param(form, "user_code") else {
+            return text_response(StatusCode::BAD_REQUEST, "missing user_code");
+        };
+        let approve = !matches!(form_param(form, "decision").as_deref(), Some("deny"));
+        (code, approve)
+    };
+    let Some(code) = normalize_user_code(&raw_code) else {
+        return text_response(StatusCode::BAD_REQUEST, "invalid user_code");
+    };
+    let now = Timestamp::now();
+    match auth
+        .store
+        .auth_write({
+            let code = code.clone();
+            move |db| AuthStore::decide_device_code(db, &code, &user_id, approve, now)
+        })
+        .await
+    {
+        Ok(true) => {
+            if is_json_ct || accepts_json(&parts.headers) {
+                json_response(
+                    StatusCode::OK,
+                    &json!({ "approved": approve, "userCode": code }),
+                )
+            } else {
+                let word = if approve { "approved" } else { "denied" };
+                let escaped_code = html_escape(&code);
+                let html = format!(
+                    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Quadratique Device Login</title></head>\
+                     <body><h1>Device {word}</h1><p>Code <code>{escaped_code}</code> has been {word}. You can return to your terminal.</p></body></html>"
+                );
+                frame_deny_html_response(html, "default-src 'none'; frame-ancestors 'none'")
+            }
+        }
+        Ok(false) => text_response(StatusCode::NOT_FOUND, "unknown or expired user code"),
+        Err(error) => text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceTokenBody {
+    #[serde(alias = "device_code")]
+    device_code: String,
+}
+
+async fn handle_device_token(auth: Arc<HostedAuth>, body: RequestBody) -> Response<ResponseBody> {
+    let Some(bytes) = read_bounded(body, 4096).await else {
+        return text_response(StatusCode::BAD_REQUEST, "invalid request body");
+    };
+    let Ok(parsed) = serde_json::from_slice::<DeviceTokenBody>(&bytes) else {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid_request" }),
+        );
+    };
+    if parsed.device_code.trim().is_empty() {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "invalid_request" }),
+        );
+    }
+    let raw_token = match crate::credentials::new_value() {
+        Ok(v) => v,
+        Err(error) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    };
+    let token_id = format!("tok_{}", random_secret(16));
+    let mut suffix = [0u8; 4];
+    getrandom::fill(&mut suffix).expect("OS CSPRNG available");
+    let default_label = format!("cli-{}", quadratique_core::auth::hex_lower(&suffix));
+    let now = Timestamp::now();
+    match auth
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                &parsed.device_code,
+                &token_id,
+                &raw_token,
+                &default_label,
+                now,
+            )
+            .map(|outcome| (outcome, raw_token))
+        })
+        .await
+    {
+        Ok((DevicePollOutcome::AuthorizationPending, _)) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "authorization_pending" }),
+        ),
+        Ok((DevicePollOutcome::SlowDown, _)) => {
+            json_response(StatusCode::BAD_REQUEST, &json!({ "error": "slow_down" }))
+        }
+        Ok((DevicePollOutcome::AccessDenied, _)) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "access_denied" }),
+        ),
+        Ok((DevicePollOutcome::ExpiredToken, _)) => json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "expired_token" }),
+        ),
+        Ok((DevicePollOutcome::Approved { token, user }, raw_token)) => json_response(
+            StatusCode::OK,
+            &json!({
+                "token": raw_token,
+                "tokenLabel": token.label,
+                "user": {
+                    "id": user.id,
+                    "login": user.login,
+                },
+            }),
+        ),
+        Err(error) => text_response(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+fn random_user_code() -> String {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG available");
+    let mut out = String::with_capacity(9);
+    for (i, b) in bytes.into_iter().enumerate() {
+        if i == 4 {
+            out.push('-');
+        }
+        out.push(char::from(USER_CODE_ALPHABET[(b & 31) as usize]));
+    }
+    out
+}
+
+fn accepts_json(headers: &http::HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("application/json"))
+}
+
+fn html_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 async fn require_admin(
@@ -1468,7 +1898,10 @@ fn single_header_with<'a>(
 }
 
 fn query_param(uri: &Uri, wanted: &str) -> Option<String> {
-    let query = uri.query()?;
+    form_param(uri.query()?, wanted)
+}
+
+fn form_param(query: &str, wanted: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         if k == wanted {

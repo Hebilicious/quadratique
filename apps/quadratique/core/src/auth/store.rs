@@ -3,7 +3,7 @@ use std::fmt;
 use jiff::Timestamp;
 
 use super::{format_utc_seconds, hash_secret, plus_seconds};
-use crate::domain::Principal;
+use crate::domain::{FIXED_ACTOR_NAMES, Principal};
 use crate::store::backend::{Cells, SqlBackend, SqlValue, in_transaction, text_param};
 use crate::store::error::StoreError;
 
@@ -129,6 +129,35 @@ pub struct NewWsTicket<'a> {
     pub expires_at: Timestamp,
 }
 
+#[derive(Clone, Debug)]
+pub struct NewDeviceCode<'a> {
+    pub raw_device_code: &'a str,
+    pub user_code: &'a str,
+    pub token_label: Option<&'a str>,
+    pub interval_secs: i64,
+    pub now: Timestamp,
+    pub expires_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceCodeRecord {
+    pub user_code: String,
+    pub status: String,
+    pub expires_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DevicePollOutcome {
+    AuthorizationPending,
+    SlowDown,
+    AccessDenied,
+    ExpiredToken,
+    Approved {
+        token: Box<AuthTokenRecord>,
+        user: Box<UserRecord>,
+    },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RevocationEffect {
     pub session_ids: Vec<String>,
@@ -161,12 +190,14 @@ pub enum AuthError {
     Conflict(String),
     Forbidden(String),
     BadInput(String),
+    TooManyRequests,
 }
 
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             AuthError::Store(e) => write!(f, "{e}"),
+            AuthError::TooManyRequests => f.write_str("too many pending requests"),
             AuthError::NotFound(m)
             | AuthError::Conflict(m)
             | AuthError::Forbidden(m)
@@ -185,6 +216,21 @@ impl From<StoreError> for AuthError {
 
 const SESSION_LAST_SEEN_STEP_SECS: i64 = 60;
 const MAX_PENDING_OAUTH_STATES: i64 = 1024;
+const MAX_PENDING_DEVICE_CODES: i64 = 1024;
+const MAX_TOKEN_LABEL_LEN: usize = 32;
+
+pub fn normalize_user_code(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '\t'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.len() != 8 || !cleaned.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(format!("{}-{}", &cleaned[..4], &cleaned[4..]))
+}
 
 pub struct AuthStore;
 
@@ -277,24 +323,13 @@ impl AuthStore {
         let now_str = format_utc_seconds(now);
         let exp_str = format_utc_seconds(expires_at);
         in_transaction(backend, |tx| {
-            tx.execute(
-                "DELETE FROM oauth_states WHERE expires_at <= ?1",
-                &[SqlValue::from(now_str.as_str())],
+            prune_expiring(
+                tx,
+                "oauth_states",
+                "state_hash",
+                &now_str,
+                MAX_PENDING_OAUTH_STATES,
             )?;
-            let pending = tx
-                .query_one("SELECT count(*) FROM oauth_states", &[])?
-                .map(|r| Cells(&r).int(0))
-                .unwrap_or(0);
-            let overflow = pending - MAX_PENDING_OAUTH_STATES + 1;
-            if overflow > 0 {
-                tx.execute(
-                    "DELETE FROM oauth_states
-                     WHERE state_hash IN (
-                         SELECT state_hash FROM oauth_states ORDER BY expires_at ASC LIMIT ?1
-                     )",
-                    &[SqlValue::from(overflow)],
-                )?;
-            }
             tx.execute(
                 "INSERT INTO oauth_states (state_hash, redirect_to, code_verifier, expires_at)
                  VALUES (?1, ?2, ?3, ?4)",
@@ -546,7 +581,6 @@ impl AuthStore {
         if label.is_empty() {
             return Err(AuthError::BadInput("token label cannot be blank".into()));
         }
-        let token_hash = hash_secret(raw_token);
         let now_str = format_utc_seconds(now);
         let exp_str = expires_at.map(format_utc_seconds);
         in_transaction(backend, |tx| {
@@ -565,26 +599,228 @@ impl AuthStore {
                     "an active token named {label:?} already exists"
                 )));
             }
+            insert_token_row(
+                tx,
+                id,
+                user_id,
+                label,
+                raw_token,
+                &now_str,
+                exp_str.as_deref(),
+            )
+        })
+    }
+
+    pub fn create_device_code(
+        backend: &dyn SqlBackend,
+        params: NewDeviceCode<'_>,
+    ) -> Result<DeviceCodeRecord, AuthError> {
+        let user_code = normalize_user_code(params.user_code)
+            .ok_or_else(|| AuthError::BadInput("invalid device user code".into()))?;
+        let code_hash = hash_secret(params.raw_device_code);
+        let now_str = format_utc_seconds(params.now);
+        let exp_str = format_utc_seconds(params.expires_at);
+        let interval = params.interval_secs.max(0);
+        in_transaction(backend, |tx| {
             tx.execute(
-                "INSERT INTO auth_tokens (id, user_id, label, token_hash, created_at, expires_at, revoked_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                "DELETE FROM device_codes WHERE expires_at <= ?1",
+                &[SqlValue::from(now_str.as_str())],
+            )?;
+            let pending = tx
+                .query_one("SELECT count(*) FROM device_codes", &[])?
+                .map(|r| Cells(&r).int(0))
+                .unwrap_or(0);
+            if pending >= MAX_PENDING_DEVICE_CODES {
+                return Err(AuthError::TooManyRequests);
+            }
+            let clash = tx.query_one(
+                "SELECT 1 FROM device_codes WHERE user_code = ?1",
+                &[SqlValue::from(user_code.as_str())],
+            )?;
+            if clash.is_some() {
+                return Err(AuthError::Conflict("user code already exists".into()));
+            }
+            tx.execute(
+                "INSERT INTO device_codes (device_code_hash, user_code, status, user_id, token_label, interval_secs, last_polled_at, created_at, expires_at)
+                 VALUES (?1, ?2, 'pending', NULL, ?3, ?4, NULL, ?5, ?6)",
                 &[
-                    SqlValue::from(id),
-                    text_param(user_id),
-                    SqlValue::from(label),
-                    SqlValue::from(token_hash),
-                    SqlValue::from(now_str.as_str()),
-                    text_param(exp_str.as_deref()),
+                    SqlValue::from(code_hash),
+                    SqlValue::from(user_code.as_str()),
+                    text_param(params.token_label),
+                    SqlValue::from(interval),
+                    SqlValue::from(now_str),
+                    SqlValue::from(exp_str.as_str()),
                 ],
             )?;
-            Ok(AuthTokenRecord {
-                id: id.to_owned(),
-                user_id: user_id.map(str::to_owned),
-                label: label.to_owned(),
-                created_at: now_str,
+            Ok(DeviceCodeRecord {
+                user_code,
+                status: "pending".into(),
                 expires_at: exp_str,
-                revoked_at: None,
             })
+        })
+    }
+
+    pub fn find_pending_device_code(
+        backend: &dyn SqlBackend,
+        user_code: &str,
+        now: Timestamp,
+    ) -> Result<Option<DeviceCodeRecord>, AuthError> {
+        let Some(normalized) = normalize_user_code(user_code) else {
+            return Ok(None);
+        };
+        let now_str = format_utc_seconds(now);
+        let row = backend.query_one(
+            "SELECT user_code, status, expires_at
+             FROM device_codes
+             WHERE user_code = ?1 AND status = 'pending' AND expires_at > ?2",
+            &[SqlValue::from(normalized), SqlValue::from(now_str)],
+        )?;
+        Ok(row.map(|r| {
+            let cells = Cells(&r);
+            DeviceCodeRecord {
+                user_code: cells.text(0),
+                status: cells.text(1),
+                expires_at: cells.text(2),
+            }
+        }))
+    }
+
+    pub fn decide_device_code(
+        backend: &dyn SqlBackend,
+        user_code: &str,
+        user_id: &str,
+        approve: bool,
+        now: Timestamp,
+    ) -> Result<bool, AuthError> {
+        let Some(normalized) = normalize_user_code(user_code) else {
+            return Ok(false);
+        };
+        let now_str = format_utc_seconds(now);
+        let next_status = if approve { "approved" } else { "denied" };
+        in_transaction(backend, |tx| {
+            if get_user_by_id(tx, user_id)?.is_none() {
+                return Err(AuthError::NotFound(format!("unknown user {user_id}")));
+            }
+            let updated = tx.execute(
+                "UPDATE device_codes
+                 SET status = ?1, user_id = ?2
+                 WHERE user_code = ?3 AND status = 'pending' AND expires_at > ?4",
+                &[
+                    SqlValue::from(next_status),
+                    SqlValue::from(user_id),
+                    SqlValue::from(normalized),
+                    SqlValue::from(now_str),
+                ],
+            )?;
+            Ok(updated == 1)
+        })
+    }
+
+    pub fn exchange_device_code(
+        backend: &dyn SqlBackend,
+        raw_device_code: &str,
+        token_id: &str,
+        raw_token: &str,
+        default_label: &str,
+        now: Timestamp,
+    ) -> Result<DevicePollOutcome, AuthError> {
+        let code_hash = hash_secret(raw_device_code);
+        let now_str = format_utc_seconds(now);
+        in_transaction(backend, |tx| {
+            let Some(row) = tx.query_one(
+                "SELECT status, user_id, token_label, interval_secs, last_polled_at, expires_at
+                 FROM device_codes
+                 WHERE device_code_hash = ?1",
+                &[SqlValue::from(code_hash.as_str())],
+            )?
+            else {
+                return Ok(DevicePollOutcome::ExpiredToken);
+            };
+            let cells = Cells(&row);
+            let status = cells.text(0);
+            let user_id = cells.opt_text(1);
+            let requested_label = cells.opt_text(2);
+            let interval_secs = cells.int(3);
+            let last_polled_at = cells.opt_text(4);
+            let expires_at = cells.text(5);
+
+            if expires_at <= now_str {
+                tx.execute(
+                    "DELETE FROM device_codes WHERE device_code_hash = ?1",
+                    &[SqlValue::from(code_hash.as_str())],
+                )?;
+                return Ok(DevicePollOutcome::ExpiredToken);
+            }
+
+            match status.as_str() {
+                "denied" => {
+                    tx.execute(
+                        "DELETE FROM device_codes WHERE device_code_hash = ?1",
+                        &[SqlValue::from(code_hash.as_str())],
+                    )?;
+                    Ok(DevicePollOutcome::AccessDenied)
+                }
+                "pending" => {
+                    let threshold = format_utc_seconds(plus_seconds(now, -interval_secs));
+                    let too_fast = interval_secs > 0
+                        && last_polled_at
+                            .as_deref()
+                            .is_some_and(|last| last > threshold.as_str());
+                    let next_interval = if too_fast {
+                        (interval_secs + 5).min(60)
+                    } else {
+                        interval_secs
+                    };
+                    tx.execute(
+                        "UPDATE device_codes SET interval_secs = ?2, last_polled_at = ?3 WHERE device_code_hash = ?1",
+                        &[
+                            SqlValue::from(code_hash.as_str()),
+                            SqlValue::from(next_interval),
+                            SqlValue::from(now_str.as_str()),
+                        ],
+                    )?;
+                    if too_fast {
+                        Ok(DevicePollOutcome::SlowDown)
+                    } else {
+                        Ok(DevicePollOutcome::AuthorizationPending)
+                    }
+                }
+                "approved" => {
+                    let deleted = tx.execute(
+                        "DELETE FROM device_codes WHERE device_code_hash = ?1 AND status = 'approved'",
+                        &[SqlValue::from(code_hash.as_str())],
+                    )?;
+                    if deleted != 1 {
+                        return Ok(DevicePollOutcome::ExpiredToken);
+                    }
+                    let Some(uid) = user_id else {
+                        return Ok(DevicePollOutcome::AccessDenied);
+                    };
+                    let Some(user) = get_user_by_id(tx, &uid)? else {
+                        return Ok(DevicePollOutcome::AccessDenied);
+                    };
+                    let desired = requested_label
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !FIXED_ACTOR_NAMES.contains(s))
+                        .unwrap_or(default_label);
+                    let label = unique_user_token_label(tx, &uid, desired)?;
+                    let token = insert_token_row(
+                        tx,
+                        token_id,
+                        Some(&uid),
+                        &label,
+                        raw_token,
+                        &now_str,
+                        None,
+                    )?;
+                    Ok(DevicePollOutcome::Approved {
+                        token: Box::new(token),
+                        user: Box::new(user),
+                    })
+                }
+                _ => Ok(DevicePollOutcome::ExpiredToken),
+            }
         })
     }
 
@@ -941,6 +1177,10 @@ impl AuthStore {
                         OR token_id IN (SELECT id FROM auth_tokens WHERE user_id = ?1))",
                 &[SqlValue::from(user.id.as_str()), SqlValue::from(now_str)],
             )?;
+            tx.execute(
+                "DELETE FROM device_codes WHERE user_id = ?1",
+                &[SqlValue::from(user.id.as_str())],
+            )?;
             Ok(RevocationEffect {
                 session_ids,
                 token_ids,
@@ -960,6 +1200,103 @@ impl AuthStore {
 
 const USER_COLUMNS: &str = "id, login, email, display_name, role, created_at";
 const AUTH_TOKEN_COLUMNS: &str = "id, user_id, label, created_at, expires_at, revoked_at";
+
+fn prune_expiring(
+    tx: &dyn SqlBackend,
+    table: &str,
+    key_col: &str,
+    now_str: &str,
+    max_rows: i64,
+) -> Result<(), AuthError> {
+    tx.execute(
+        &format!("DELETE FROM {table} WHERE expires_at <= ?1"),
+        &[SqlValue::from(now_str)],
+    )?;
+    let pending = tx
+        .query_one(&format!("SELECT count(*) FROM {table}"), &[])?
+        .map(|r| Cells(&r).int(0))
+        .unwrap_or(0);
+    let overflow = pending - max_rows + 1;
+    if overflow > 0 {
+        tx.execute(
+            &format!(
+                "DELETE FROM {table}
+                 WHERE {key_col} IN (
+                     SELECT {key_col} FROM {table} ORDER BY expires_at ASC LIMIT ?1
+                 )"
+            ),
+            &[SqlValue::from(overflow)],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_token_row(
+    tx: &dyn SqlBackend,
+    id: &str,
+    user_id: Option<&str>,
+    label: &str,
+    raw_token: &str,
+    now_str: &str,
+    exp_str: Option<&str>,
+) -> Result<AuthTokenRecord, AuthError> {
+    let token_hash = hash_secret(raw_token);
+    tx.execute(
+        "INSERT INTO auth_tokens (id, user_id, label, token_hash, created_at, expires_at, revoked_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+        &[
+            SqlValue::from(id),
+            text_param(user_id),
+            SqlValue::from(label),
+            SqlValue::from(token_hash),
+            SqlValue::from(now_str),
+            text_param(exp_str),
+        ],
+    )?;
+    Ok(AuthTokenRecord {
+        id: id.to_owned(),
+        user_id: user_id.map(str::to_owned),
+        label: label.to_owned(),
+        created_at: now_str.to_owned(),
+        expires_at: exp_str.map(str::to_owned),
+        revoked_at: None,
+    })
+}
+
+fn unique_user_token_label(
+    tx: &dyn SqlBackend,
+    user_id: &str,
+    base: &str,
+) -> Result<String, AuthError> {
+    let base: String = base.chars().take(MAX_TOKEN_LABEL_LEN).collect();
+    let label_taken = |candidate: &str| -> Result<bool, AuthError> {
+        Ok(tx
+            .query_one(
+                "SELECT 1 FROM auth_tokens WHERE user_id = ?1 AND label = ?2 AND revoked_at IS NULL",
+                &[SqlValue::from(user_id), SqlValue::from(candidate)],
+            )?
+            .is_some())
+    };
+    if !label_taken(&base)? {
+        return Ok(base);
+    }
+    for n in 2u64.. {
+        let suffix = format!("-{n}");
+        let prefix_len = MAX_TOKEN_LABEL_LEN.saturating_sub(suffix.len());
+        let prefix: String = base.chars().take(prefix_len).collect();
+        let trimmed = prefix.trim_end_matches('-');
+        let stem = if trimmed.is_empty() {
+            prefix.as_str()
+        } else {
+            trimmed
+        };
+        let candidate = format!("{stem}{suffix}");
+        if !label_taken(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    unreachable!("unbounded integer suffix search")
+}
 
 fn auth_token_from_cells(cells: &Cells<'_>) -> AuthTokenRecord {
     AuthTokenRecord {

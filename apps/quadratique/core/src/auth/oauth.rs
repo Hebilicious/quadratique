@@ -235,6 +235,12 @@ pub fn sanitize_redirect_to(raw: Option<&str>) -> String {
     }
 }
 
+pub fn percent_encode_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    push_percent_encoded(&mut out, input);
+    out
+}
+
 pub fn encode_form(pairs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     for (index, (k, v)) in pairs.iter().enumerate() {

@@ -575,6 +575,21 @@ pub struct WorkflowStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AuthLoginInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(rename = "no-open")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_open: Option<bool>,
+    #[serde(rename = "token-file")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
+    pub url: String,
+}
+
+pub type AuthLoginOutput = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryQueryInput {
     #[serde(rename = "asOf")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -969,6 +984,15 @@ pub struct ProjectCreateInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectListOutput {
     pub items: Vec<Project>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectRebindInput {
+    pub project: ProjectKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1667,6 +1691,53 @@ impl From<RepositoryBound> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyR
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
+pub enum FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    ClaimsHeld(ClaimsHeld),
+    HumanOnly(HumanOnly),
+    InvalidRemote(InvalidRemote),
+    NoWorkingCopy(NoWorkingCopy),
+    NotFound(NotFound),
+    RepositoryBound(RepositoryBound),
+}
+
+impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: ClaimsHeld) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::ClaimsHeld(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: HumanOnly) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::HumanOnly(failure)
+    }
+}
+
+impl From<InvalidRemote> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: InvalidRemote) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::InvalidRemote(failure)
+    }
+}
+
+impl From<NoWorkingCopy> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: NoWorkingCopy) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::NoWorkingCopy(failure)
+    }
+}
+
+impl From<NotFound> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: NotFound) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::NotFound(failure)
+    }
+}
+
+impl From<RepositoryBound> for FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound {
+    fn from(failure: RepositoryBound) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound::RepositoryBound(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
 pub enum FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
     ClaimsHeld(ClaimsHeld),
     HumanOnly(HumanOnly),
@@ -1907,6 +1978,48 @@ impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrKeyReserved {
     fn from(failure: KeyReserved) -> Self {
         FailureClaimsHeldOrHumanOnlyOrKeyReserved::KeyReserved(failure)
     }
+}
+
+pub fn auth_login<C>() -> acid_cat_core::Capability<C, AuthLoginInput, AuthLoginOutput, acid_cat_core::NoFailure, AuthLoginInput> {
+    acid_cat_core::Capability::new("auth.login", "Authenticate this machine with a hosted Quadratique workspace using OAuth device-code flow (or `--token-file`), save the credential and cached canonical remotes under `$XDG_CONFIG_HOME/quadratique/` (`0700`/`0600`), and record a stable machine ID. Never writes into a repository.")
+        .audience(["cli"])
+        .input_schema::<AuthLoginInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "label": {
+                    "description": "Optional label for the personal access token minted for this machine.",
+                    "maxLength": 32,
+                    "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+                    "type": "string"
+                },
+                "no-open": {
+                    "default": false,
+                    "description": "Print the verification URL and user code without opening a browser.",
+                    "type": "boolean"
+                },
+                "token-file": {
+                    "description": "Save an existing personal or workspace token from this file instead of running device-code login.",
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "url": {
+                    "description": "Hosted Quadratique workspace URL (HTTPS, or loopback HTTP for local testing).",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "url"
+            ],
+            "title": "AuthLoginInput",
+            "type": "object"
+        }))
+        .output_schema::<AuthLoginOutput>(serde_json::json!({
+            "title": "AuthLogin",
+            "type": "object"
+        }))
 }
 
 pub fn history_query<C>() -> acid_cat_core::Capability<C, HistoryQueryInput, HistoryQueryOutput, FailureBadCursorOrNotFoundOrUnknownCommit, HistoryQueryInput> {
@@ -3554,6 +3667,59 @@ pub fn project_list<C>() -> acid_cat_core::Capability<C, (), ProjectListOutput, 
         }))
 }
 
+pub fn project_rebind<C>() -> acid_cat_core::Capability<C, ProjectRebindInput, Project, FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound, ProjectRebindInput> {
+    acid_cat_core::Capability::new("project.rebind", "Rebind a project to the caller's current git repository and canonical remote (or an explicit `--remote`), preserving `projects.bound_since` so existing claims and landings remain attributed.")
+        .audience(["cli"])
+        .input_schema::<ProjectRebindInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "reason": {
+                    "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "remote": {
+                    "description": "Canonical or raw Git remote URL override (default: detected from the repository).",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "project"
+            ],
+            "title": "ProjectRebindInput",
+            "type": "object"
+        }))
+        .output_schema::<Project>(serde_json::json!({
+            "$ref": "#/$defs/Project"
+        }))
+        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrNoWorkingCopyOrNotFoundOrRepositoryBound, &str>([
+            ("ClaimsHeld", serde_json::json!({
+                "$ref": "#/$defs/ClaimsHeld"
+            })),
+            ("HumanOnly", serde_json::json!({
+                "$ref": "#/$defs/HumanOnly"
+            })),
+            ("InvalidRemote", serde_json::json!({
+                "$ref": "#/$defs/InvalidRemote"
+            })),
+            ("NoWorkingCopy", serde_json::json!({
+                "$ref": "#/$defs/NoWorkingCopy"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+            ("RepositoryBound", serde_json::json!({
+                "$ref": "#/$defs/RepositoryBound"
+            })),
+        ])
+}
+
 pub fn project_rename<C>() -> acid_cat_core::Capability<C, ProjectRenameInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound, ProjectRenameInput> {
     acid_cat_core::Capability::new("project.rename", "Rename a project's key so every issue id displays the new prefix, keeping the old key reserved for lookups and refs. Only the human (`HumanOnly`), and refused while issues of the project hold a claim (`ClaimsHeld`). `KeyReserved` when another project holds the new key as its current or old key; with `dangerously-take-key`, take the key from that project (refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
         .audience(["cli", "socket", "web"])
@@ -4551,6 +4717,7 @@ pub fn view_changed<C>() -> acid_cat_core::Event<C, ViewChangedInput, ViewChange
 
 pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
     acid_cat_core::Declarations::new()
+        .capability(auth_login())
         .capability(history_query())
         .capability(issue_advance())
         .capability(issue_claim())
@@ -4568,6 +4735,7 @@ pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
         .capability(program_upgrade())
         .capability(project_create())
         .capability(project_list())
+        .capability(project_rebind())
         .capability(project_rename())
         .capability(project_update())
         .capability(server_pair())
@@ -4635,6 +4803,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                             },
                             "issues close": {
                                 "capability": "issues.finish"
+                            },
+                            "login": {
+                                "capability": "auth.login"
                             },
                             "mcp": {
                                 "capability": "mcp.serve"

@@ -1,7 +1,8 @@
 use jiff::{SignedDuration, Timestamp};
 use quadratique_server::auth::plus_seconds;
 use quadratique_server::auth::store::{
-    AuthError, AuthStore, NewWsTicket, OAuthLogin, Role, TokenScope,
+    AuthError, AuthStore, DevicePollOutcome, NewDeviceCode, NewWsTicket, OAuthLogin, Role,
+    TokenScope, normalize_user_code,
 };
 use quadratique_server::domain::Principal;
 use quadratique_server::store::{AsOf, export_store, import_store, verify_store};
@@ -622,5 +623,363 @@ async fn oauth_states_evicts_oldest_past_cap_and_token_scope_isolates_tickets() 
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn device_codes_lifecycle_slow_down_denial_cap_and_allowlist_removal() {
+    let board = open();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    assert_eq!(normalize_user_code("abcd efgh"), Some("ABCD-EFGH".into()));
+    assert_eq!(normalize_user_code("abc"), None);
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::add_allowlist(db, "alice", Role::Admin, None, t0)?;
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-a",
+                    raw_session_token: "raw-a",
+                    new_user_id: "usr-a",
+                    login: "alice",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )?;
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .expect("seed user");
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dev-1",
+                    user_code: "ab23cd45",
+                    token_label: Some("laptop"),
+                    interval_secs: 5,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 600),
+                },
+            )
+        })
+        .await
+        .expect("create device code");
+
+    let pending = board
+        .store
+        .auth_read(move |db| AuthStore::find_pending_device_code(db, "AB23-CD45", t0))
+        .await
+        .unwrap()
+        .expect("pending record");
+    assert_eq!(pending.user_code, "AB23-CD45");
+
+    let p1 = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(db, "dev-1", "tok-1", "qdt_sec1", "cli", t0)
+        })
+        .await
+        .unwrap();
+    assert_eq!(p1, DevicePollOutcome::AuthorizationPending);
+
+    let p2 = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-1",
+                "qdt_sec1",
+                "cli",
+                plus_seconds(t0, 2),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(p2, DevicePollOutcome::SlowDown);
+
+    let p3 = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-1",
+                "qdt_sec1",
+                "cli",
+                plus_seconds(t0, 7),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(p3, DevicePollOutcome::SlowDown);
+
+    let p4 = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-1",
+                "qdt_sec1",
+                "cli",
+                plus_seconds(t0, 22),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(p4, DevicePollOutcome::AuthorizationPending);
+
+    let approved = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", true, plus_seconds(t0, 23))
+        })
+        .await
+        .unwrap();
+    assert!(approved);
+
+    let second_decide = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::decide_device_code(db, "ab23-cd45", "usr-a", false, plus_seconds(t0, 23))
+        })
+        .await
+        .unwrap();
+    assert!(!second_decide);
+
+    let exchanged = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-1",
+                "qdt_sec1",
+                "cli",
+                plus_seconds(t0, 24),
+            )
+        })
+        .await
+        .unwrap();
+    let DevicePollOutcome::Approved { token, user } = exchanged else {
+        panic!("expected approved outcome, got {exchanged:?}");
+    };
+    assert_eq!(token.label, "laptop");
+    assert_eq!(user.login, "alice");
+
+    let replay = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-1",
+                "tok-replay",
+                "qdt_sec_r",
+                "cli",
+                plus_seconds(t0, 25),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(replay, DevicePollOutcome::ExpiredToken);
+
+    let verified = board
+        .store
+        .auth_read(move |db| AuthStore::verify_token(db, "qdt_sec1", plus_seconds(t0, 25)))
+        .await
+        .unwrap()
+        .expect("token verifies");
+    assert_eq!(verified.token.id, "tok-1");
+    assert_eq!(verified.principal.user_id(), Some("usr-a"));
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dev-2",
+                    user_code: "EF67GH89",
+                    token_label: Some("laptop"),
+                    interval_secs: 0,
+                    now: plus_seconds(t0, 11),
+                    expires_at: plus_seconds(t0, 611),
+                },
+            )?;
+            AuthStore::decide_device_code(db, "EF67-GH89", "usr-a", true, plus_seconds(t0, 12))
+        })
+        .await
+        .unwrap();
+    let DevicePollOutcome::Approved { token: token2, .. } = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::exchange_device_code(
+                db,
+                "dev-2",
+                "tok-2",
+                "qdt_sec2",
+                "cli",
+                plus_seconds(t0, 12),
+            )
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected second approval with suffixed label");
+    };
+    assert_eq!(token2.label, "laptop-2");
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dev-deny",
+                    user_code: "JK23LM45",
+                    token_label: None,
+                    interval_secs: 0,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 600),
+                },
+            )?;
+            AuthStore::decide_device_code(db, "JK23-LM45", "usr-a", false, plus_seconds(t0, 1))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        board
+            .store
+            .auth_write(move |db| {
+                AuthStore::exchange_device_code(
+                    db,
+                    "dev-deny",
+                    "tok-d",
+                    "qdt_secd",
+                    "cli",
+                    plus_seconds(t0, 2),
+                )
+            })
+            .await
+            .unwrap(),
+        DevicePollOutcome::AccessDenied
+    );
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dev-rm",
+                    user_code: "NP23QR45",
+                    token_label: None,
+                    interval_secs: 0,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 600),
+                },
+            )?;
+            AuthStore::decide_device_code(db, "NP23-QR45", "usr-a", true, plus_seconds(t0, 1))?;
+            AuthStore::remove_allowlist(db, "alice", plus_seconds(t0, 2))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        board
+            .store
+            .auth_write(move |db| {
+                AuthStore::exchange_device_code(
+                    db,
+                    "dev-rm",
+                    "tok-rm",
+                    "qdt_secrm",
+                    "cli",
+                    plus_seconds(t0, 3),
+                )
+            })
+            .await
+            .unwrap(),
+        DevicePollOutcome::ExpiredToken
+    );
+
+    board
+        .store
+        .auth_write(move |db| {
+            for i in 0..1024 {
+                let code = format!("dc-{i}");
+                let uc = format!("{:04X}{:04X}", i / 100, i % 100 + 1000);
+                AuthStore::create_device_code(
+                    db,
+                    NewDeviceCode {
+                        raw_device_code: &code,
+                        user_code: &uc,
+                        token_label: None,
+                        interval_secs: 0,
+                        now: t0,
+                        expires_at: plus_seconds(t0, 600 + i),
+                    },
+                )?;
+            }
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .unwrap();
+    let over_cap = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_device_code(
+                db,
+                NewDeviceCode {
+                    raw_device_code: "dc-over-cap",
+                    user_code: "ZZZZ9999",
+                    token_label: None,
+                    interval_secs: 0,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 1200),
+                },
+            )
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(over_cap, AuthError::TooManyRequests));
+    let count: i64 = board
+        .store
+        .auth_read(|db| {
+            Ok::<_, AuthError>(
+                db.query_one("SELECT count(*) FROM device_codes", &[])?
+                    .map(|r| quadratique_core::store::Cells(&r).int(0))
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 1024);
+    assert_eq!(
+        board
+            .store
+            .auth_write(move |db| {
+                AuthStore::exchange_device_code(
+                    db,
+                    "dc-0",
+                    "tok-c0",
+                    "qdt_secc0",
+                    "cli",
+                    plus_seconds(t0, 1),
+                )
+            })
+            .await
+            .unwrap(),
+        DevicePollOutcome::AuthorizationPending
     );
 }

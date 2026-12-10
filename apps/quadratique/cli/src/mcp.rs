@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::background::{self, Home};
-use crate::{caller, commands};
+use crate::caller::Target;
+use crate::config::RemoteWorkspace;
+use crate::{caller, commands, config, login};
 
 const TARGET: &str = "mcp";
 
 pub struct Upstream {
-    home: Home,
+    home: Option<Home>,
     session: Session,
     reported: Mutex<HashSet<String>>,
 }
@@ -53,15 +55,17 @@ impl Session {
             .clone()
     }
 
-    /// The caller of a call. For the calls where the branch decides whether an issue can be
-    /// started, its branch is the one its worktree has now: the worktree may have switched
-    /// branch since the session started.
     fn caller_for(&self, id: &str) -> Caller {
         let mut caller = self.caller();
         if matches!(id, "issue.ready" | "issue.claim")
             && let Some(worktree) = &caller.working_copy.worktree
         {
-            caller.working_copy.branch = caller::branch_in(std::path::Path::new(worktree));
+            let dir = std::path::Path::new(worktree);
+            let branch = caller::branch_in(dir);
+            caller.working_copy.head = branch
+                .as_deref()
+                .and_then(|branch| caller::branch_tip_in(dir, branch));
+            caller.working_copy.branch = branch;
         }
         caller
     }
@@ -99,7 +103,7 @@ impl Session {
 }
 
 impl Upstream {
-    pub fn new(home: Home, caller: Caller) -> Upstream {
+    pub fn new(home: Option<Home>, caller: Caller) -> Upstream {
         Upstream {
             home,
             session: Session::new(caller),
@@ -126,7 +130,7 @@ impl Upstream {
     }
 
     async fn send(&self, caller: &Caller, id: &str, input: &Value) -> RunResult<Value, Value> {
-        let client = self
+        let (client, remote) = self
             .client(caller)
             .await
             .map_err(Unreached::into_run_error)?;
@@ -135,7 +139,18 @@ impl Upstream {
             .await
             .map_err(|lost| Defect::new(lost.for_a_tool()))?;
         match outcome {
-            Outcome::Value(value) => Ok(value),
+            Outcome::Value(value) => {
+                if matches!(id, "project.create" | "project.update")
+                    && let Some(ws) = remote
+                    && let Err(msg) = login::refresh_remote_cache(caller, &ws).await
+                {
+                    eprintln!(
+                        "quadratique mcp: failed to refresh cached remotes for {}: {msg}",
+                        ws.url
+                    );
+                }
+                Ok(value)
+            }
             Outcome::Failure(failure) => Err(RunError::Failure(failure)),
             Outcome::CallFailure(failure) => Err(RunError::Defect(Defect::new(format!(
                 "the server answered {}: {}",
@@ -145,15 +160,36 @@ impl Upstream {
         }
     }
 
-    /// The client of the server that runs. With none, the agent is told to call `server.start`.
-    async fn client(&self, caller: &Caller) -> Result<caller::Client, Unreached> {
-        let endpoint = background::find(&self.home)
-            .await
-            .map_err(|error| match error {
-                background::LifeError::NoServer => Unreached::NoServer,
-                error => Unreached::Defect(Defect::new(error.to_string())),
-            })?;
-        caller::client(caller, &endpoint).map_err(|error| Unreached::Defect(Defect::new(error)))
+    async fn client(
+        &self,
+        caller: &Caller,
+    ) -> Result<(caller::Client, Option<RemoteWorkspace>), Unreached> {
+        let (target, remote) =
+            match config::resolve_workspace(caller.working_copy.remote.as_deref()) {
+                Ok(Some(workspace)) => (Target::Remote(workspace.clone()), Some(workspace)),
+                Ok(None) => {
+                    let owned;
+                    let home = match &self.home {
+                        Some(home) => home,
+                        None => {
+                            owned = commands::home().map_err(|error| {
+                                Unreached::Defect(Defect::new(error.to_string()))
+                            })?;
+                            &owned
+                        }
+                    };
+                    let endpoint = background::find(home).await.map_err(|error| match error {
+                        background::LifeError::NoServer => Unreached::NoServer,
+                        error => Unreached::Defect(Defect::new(error.to_string())),
+                    })?;
+                    (Target::Local(endpoint), None)
+                }
+                Err(error) => return Err(Unreached::Defect(Defect::new(error.to_string()))),
+            };
+        let caller = caller::with_machine_id(caller.clone());
+        caller::client(&caller, &target)
+            .map(|client| (client, remote))
+            .map_err(|error| Unreached::Defect(Defect::new(error)))
     }
 
     fn unreached(&self, unreached: Unreached) -> CallFailure {
@@ -217,7 +253,7 @@ impl Provider for Upstream {
     ) -> BoxFuture<'a, Result<Vec<(String, Availability)>, CallFailure>> {
         async move {
             match self.client(&self.session.caller()).await {
-                Ok(client) => Provider::capabilities(&client.http(), cancel).await,
+                Ok((client, _)) => Provider::capabilities(&client.http(), cancel).await,
                 Err(unreached) => Err(self.unreached(unreached)),
             }
         }
@@ -241,7 +277,7 @@ impl Provider for Upstream {
     ) -> BoxFuture<'a, Result<OccurrenceStream, CallFailure>> {
         async move {
             match self.client(&self.session.caller()).await {
-                Ok(client) => Provider::subscribe(&client.http(), id, input, options).await,
+                Ok((client, _)) => Provider::subscribe(&client.http(), id, input, options).await,
                 Err(unreached) => Err(self.unreached(unreached)),
             }
         }
@@ -250,7 +286,8 @@ impl Provider for Upstream {
 }
 
 pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
-    let app = application(Arc::new(upstream))?;
+    let is_remote = upstream.home.is_none();
+    let app = application(Arc::new(upstream), is_remote)?;
     let options = McpStdioOptions {
         // The tools list no output schema, and each answer comes as its JSON text only.
         text_only: true,
@@ -263,9 +300,18 @@ pub async fn serve(upstream: Upstream) -> Result<(), Vec<String>> {
 
 /// The catalog's application: `server.start` runs in this process, and every other capability and event is forwarded
 /// to `upstream`. The MCP server serves the target `mcp` of it.
-fn application(upstream: Arc<dyn Provider>) -> Result<Arc<Application<()>>, Vec<String>> {
+fn application(
+    upstream: Arc<dyn Provider>,
+    is_remote: bool,
+) -> Result<Arc<Application<()>>, Vec<String>> {
     catalog::application()
-        .capability(catalog::server_start().run(|input, _| async move {
+        .capability(catalog::server_start().run(move |input, _| async move {
+            if is_remote {
+                return acid_cat_core::fail_call(CallFailure::new(
+                    Kind::InvalidInput,
+                    "This MCP session targets a hosted workspace; no local server is needed.",
+                ));
+            }
             if input.foreground.unwrap_or_default() {
                 return acid_cat_core::fail_call(CallFailure::new(
                     Kind::InvalidInput,
@@ -341,11 +387,17 @@ mod tests {
         let session = Session::new(caller_in(&worktree.display().to_string()));
 
         git(worktree, &["switch", "--quiet", "--create", "docs"]);
-        let branch = |id: &str| session.caller_for(id).working_copy.branch;
-        assert_eq!(branch("issue.ready").as_deref(), Some("docs"));
-        assert_eq!(branch("issue.claim").as_deref(), Some("docs"));
+        let caller = session.caller_for("issue.ready");
+        assert_eq!(caller.working_copy.branch.as_deref(), Some("docs"));
+        assert!(caller.working_copy.head.is_some());
+        let claim_caller = session.caller_for("issue.claim");
+        assert_eq!(claim_caller.working_copy.branch.as_deref(), Some("docs"));
+        assert_eq!(claim_caller.working_copy.head, caller.working_copy.head);
         git(worktree, &["switch", "--quiet", "--detach"]);
-        assert_eq!(branch("issue.ready"), None);
+        let detached = session.caller_for("issue.ready");
+        assert_eq!(detached.working_copy.branch, None);
+        assert_eq!(detached.working_copy.head, None);
+        let branch = |id: &str| session.caller_for(id).working_copy.branch;
         assert_eq!(
             branch("issue.list").as_deref(),
             Some(worktree.display().to_string().as_str()),
@@ -410,7 +462,8 @@ mod tests {
     #[test]
     fn the_tools_are_the_catalog_of_the_mcp_target_that_the_server_serves_but_for_their_outputs() {
         let nowhere = crate::forward::server(crate::route::McpTools::of(&json!({})));
-        let forwarded = super::application(nowhere).expect("the forwarding application builds");
+        let forwarded =
+            super::application(nowhere, false).expect("the forwarding application builds");
         let served = quadratique_server::app::application().expect("the server's application");
         let (forwarded, served) = (
             forwarded.target_catalog(super::TARGET),

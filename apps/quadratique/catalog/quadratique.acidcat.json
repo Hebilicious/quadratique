@@ -41,6 +41,9 @@
             "issues close": {
               "capability": "issues.finish"
             },
+            "login": {
+              "capability": "auth.login"
+            },
             "mcp": {
               "capability": "mcp.serve"
             },
@@ -1593,6 +1596,49 @@
     }
   },
   "capabilities": {
+    "auth.login": {
+      "description": "Authenticate this machine with a hosted Quadratique workspace using OAuth device-code flow (or `--token-file`), save the credential and cached canonical remotes under `$XDG_CONFIG_HOME/quadratique/` (`0700`/`0600`), and record a stable machine ID. Never writes into a repository.",
+      "audience": [
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "description": "Optional label for the personal access token minted for this machine.",
+            "maxLength": 32,
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+            "type": "string"
+          },
+          "no-open": {
+            "default": false,
+            "description": "Print the verification URL and user code without opening a browser.",
+            "type": "boolean"
+          },
+          "token-file": {
+            "description": "Save an existing personal or workspace token from this file instead of running device-code login.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "description": "Hosted Quadratique workspace URL (HTTPS, or loopback HTTP for local testing).",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "AuthLoginInput",
+        "type": "object"
+      },
+      "output": {
+        "title": "AuthLogin",
+        "type": "object"
+      }
+    },
     "history.query": {
       "description": "List the changes to one issue, to one project, or to the whole board, newest first, from `asOf` back: who made each, with which operation and reason, from which branch and worktree, and the exact field changes. A commit that changed several issues gives one change for each. Changes nothing.",
       "audience": [
@@ -3295,6 +3341,60 @@
         "type": "object"
       },
       "readOnly": true
+    },
+    "project.rebind": {
+      "description": "Rebind a project to the caller's current git repository and canonical remote (or an explicit `--remote`), preserving `projects.bound_since` so existing claims and landings remain attributed.",
+      "audience": [
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "reason": {
+            "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "remote": {
+            "description": "Canonical or raw Git remote URL override (default: detected from the repository).",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "ProjectRebindInput",
+        "type": "object"
+      },
+      "output": {
+        "$ref": "#/$defs/Project"
+      },
+      "failures": {
+        "ClaimsHeld": {
+          "$ref": "#/$defs/ClaimsHeld"
+        },
+        "HumanOnly": {
+          "$ref": "#/$defs/HumanOnly"
+        },
+        "InvalidRemote": {
+          "$ref": "#/$defs/InvalidRemote"
+        },
+        "NoWorkingCopy": {
+          "$ref": "#/$defs/NoWorkingCopy"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        },
+        "RepositoryBound": {
+          "$ref": "#/$defs/RepositoryBound"
+        }
+      }
     },
     "project.rename": {
       "description": "Rename a project's key so every issue id displays the new prefix, keeping the old key reserved for lookups and refs. Only the human (`HumanOnly`), and refused while issues of the project hold a claim (`ClaimsHeld`). `KeyReserved` when another project holds the new key as its current or old key; with `dangerously-take-key`, take the key from that project (refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",

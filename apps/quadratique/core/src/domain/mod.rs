@@ -9,7 +9,10 @@ mod stack;
 mod waits;
 mod workflow;
 
-pub use actor::{Actor, ActorError, ActorKind, ActorName, Binding, FIXED_ACTOR_NAMES, Principal};
+pub use actor::{
+    Actor, ActorError, ActorKind, ActorName, Binding, FIXED_ACTOR_NAMES, Principal,
+    is_valid_token_label,
+};
 pub use failure::{Failure, MoveProblem, NotReadyReason};
 pub use import::{
     ImportedIssue, ImportedRelation, Link, MAX_RELATIONS_ADDED_IN_ONE_IMPORT, Step, step,

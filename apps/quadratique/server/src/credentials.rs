@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -282,7 +282,7 @@ pub(crate) fn create_token_file(
     file: &Path,
 ) -> Result<(String, TokenFileGuard), CredentialCreateError> {
     let value = new_value().map_err(|error| CredentialCreateError::Io(error.to_string()))?;
-    let mut holder = match new_private_file(file) {
+    let mut holder = match crate::home::create_private(file) {
         Ok(holder) => holder,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             return Err(CredentialCreateError::FileExists);
@@ -292,18 +292,11 @@ pub(crate) fn create_token_file(
     let guard = TokenFileGuard {
         path: Some(file.to_path_buf()),
     };
-    write_all_synced(&mut holder, value.as_bytes())
+    holder
+        .write_all(value.as_bytes())
+        .and_then(|()| holder.sync_all())
         .map_err(|error| CredentialCreateError::Io(naming(file, error).to_string()))?;
     Ok((value, guard))
-}
-
-pub(crate) fn new_value() -> std::io::Result<String> {
-    let secret = random_secret(RANDOM_BYTES).map_err(std::io::Error::other)?;
-    Ok(format!("{VALUE_PREFIX}{secret}"))
-}
-
-pub(crate) fn naming(path: &Path, error: std::io::Error) -> std::io::Error {
-    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 fn prepare(partial: &Path, tokens: &[Verifier]) -> std::io::Result<()> {
@@ -315,22 +308,18 @@ fn prepare(partial: &Path, tokens: &[Verifier]) -> std::io::Result<()> {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let mut file = new_private_file(partial)?;
-    write_all_synced(&mut file, &text)
-}
-
-pub(crate) fn write_all_synced(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
-    file.write_all(bytes)?;
+    let mut file = crate::home::create_private(partial)?;
+    file.write_all(&text)?;
     file.sync_all()
 }
 
-/// `create_new` is `O_CREAT | O_EXCL`: it fails on anything already at the path, a dangling symbolic link included.
-pub(crate) fn new_private_file(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+pub fn new_value() -> std::io::Result<String> {
+    let secret = random_secret(RANDOM_BYTES).map_err(std::io::Error::other)?;
+    Ok(format!("{VALUE_PREFIX}{secret}"))
+}
+
+pub(crate) fn naming(path: &Path, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]

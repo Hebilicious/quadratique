@@ -2745,6 +2745,48 @@ function checkProjectWriteResult(value: unknown, path: Path, issues: Issues): bo
   return issues.length === count;
 }
 
+function checkAuthLoginInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "url")) report(issues, path, "must have the property \"url\"");
+    if (Object.hasOwn(value, "label")) {
+      const value1 = value["label"];
+      if (!(typeof value1 === "string")) report(issues, [...path, "label"], "must be a string");
+      if (typeof value1 === "string") {
+        if (Array.from(value1).length > 32) report(issues, [...path, "label"], "must have at most 32 characters");
+        if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value1)) report(issues, [...path, "label"], "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
+      }
+    }
+    if (Object.hasOwn(value, "no-open")) {
+      const value2 = value["no-open"];
+      if (!(typeof value2 === "boolean")) report(issues, [...path, "no-open"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "token-file")) {
+      const value3 = value["token-file"];
+      if (!(typeof value3 === "string")) report(issues, [...path, "token-file"], "must be a string");
+      if (typeof value3 === "string") {
+        if (Array.from(value3).length < 1) report(issues, [...path, "token-file"], "must have at least 1 characters");
+        if (Array.from(value3).length > 4096) report(issues, [...path, "token-file"], "must have at most 4096 characters");
+      }
+    }
+    if (Object.hasOwn(value, "url")) {
+      const value4 = value["url"];
+      if (!(typeof value4 === "string")) report(issues, [...path, "url"], "must be a string");
+      if (typeof value4 === "string") {
+        if (Array.from(value4).length < 1) report(issues, [...path, "url"], "must have at least 1 characters");
+        if (Array.from(value4).length > 2048) report(issues, [...path, "url"], "must have at most 2048 characters");
+      }
+    }
+    for (const key5 of Object.keys(value)) {
+      if (!(["label","no-open","token-file","url"].includes(key5))) {
+        report(issues, [...path, key5], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
 function checkHistoryQueryInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -3967,6 +4009,40 @@ function checkProjectListOutput(value: unknown, path: Path, issues: Issues): boo
   return issues.length === count;
 }
 
+function checkProjectRebindInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "project")) report(issues, path, "must have the property \"project\"");
+    if (Object.hasOwn(value, "project")) {
+      const value1 = value["project"];
+      checkProjectKey(value1, [...path, "project"], issues);
+    }
+    if (Object.hasOwn(value, "reason")) {
+      const value2 = value["reason"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "reason"], "must be a string");
+      if (typeof value2 === "string") {
+        if (Array.from(value2).length < 1) report(issues, [...path, "reason"], "must have at least 1 characters");
+        if (Array.from(value2).length > 500) report(issues, [...path, "reason"], "must have at most 500 characters");
+      }
+    }
+    if (Object.hasOwn(value, "remote")) {
+      const value3 = value["remote"];
+      if (!(typeof value3 === "string")) report(issues, [...path, "remote"], "must be a string");
+      if (typeof value3 === "string") {
+        if (Array.from(value3).length < 1) report(issues, [...path, "remote"], "must have at least 1 characters");
+        if (Array.from(value3).length > 512) report(issues, [...path, "remote"], "must have at most 512 characters");
+      }
+    }
+    for (const key4 of Object.keys(value)) {
+      if (!(["project","reason","remote"].includes(key4))) {
+        report(issues, [...path, key4], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
 function checkProjectRenameInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -4917,6 +4993,18 @@ export const IssueAnswer = app.withJsonSchema(
   { "$ref":"#/$defs/IssueAnswer", $defs },
 );
 
+export const AuthLoginInput = app.withJsonSchema(
+  checked(Schema.Struct({ "label": Schema.optionalKey(Schema.String.annotate({ "description": "Optional label for the personal access token minted for this machine." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }))), "no-open": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Print the verification URL and user code without opening a browser.", "default": false })), "token-file": Schema.optionalKey(Schema.String.annotate({ "description": "Save an existing personal or workspace token from this file instead of running device-code login." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))), "url": Schema.String.annotate({ "description": "Hosted Quadratique workspace URL (HTTPS, or loopback HTTP for local testing)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(2048).annotate({ "expected": "a string with at most 2048 code points" })) }).annotate({ "title": "AuthLoginInput" }), checkAuthLoginInput),
+  { "additionalProperties":false,"properties":{"label":{"description":"Optional label for the personal access token minted for this machine.","maxLength":32,"pattern":"^[a-z][a-z0-9]*(-[a-z0-9]+)*$","type":"string"},"no-open":{"default":false,"description":"Print the verification URL and user code without opening a browser.","type":"boolean"},"token-file":{"description":"Save an existing personal or workspace token from this file instead of running device-code login.","maxLength":4096,"minLength":1,"type":"string"},"url":{"description":"Hosted Quadratique workspace URL (HTTPS, or loopback HTTP for local testing).","maxLength":2048,"minLength":1,"type":"string"}},"required":["url"],"title":"AuthLoginInput","type":"object", $defs },
+);
+export type AuthLoginInput = typeof AuthLoginInput.Type;
+
+export const AuthLoginOutput = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "title": "AuthLogin" }),
+  { "title":"AuthLogin","type":"object", $defs },
+);
+export type AuthLoginOutput = typeof AuthLoginOutput.Type;
+
 export const HistoryQueryInput = app.withJsonSchema(
   checked(Schema.Struct({ "asOf": Schema.optionalKey(AsOf), "cursor": Schema.optionalKey(Schema.String.annotate({ "description": "The `nextCursor` of the previous page of the same listing, else `BadCursor`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "issue": Schema.optionalKey(IssueId), "limit": Schema.optionalKey(Schema.Number.annotate({ "default": 50 }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })).check(Schema.isLessThanOrEqualTo(200).annotate({ "expected": "a value less than or equal to 200" }))), "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "Default: every project." })) }).annotate({ "title": "HistoryQueryInput" }), checkHistoryQueryInput),
   { "additionalProperties":false,"properties":{"asOf":{"$ref":"#/$defs/AsOf"},"cursor":{"description":"The `nextCursor` of the previous page of the same listing, else `BadCursor`.","maxLength":512,"minLength":1,"type":"string"},"issue":{"$ref":"#/$defs/IssueId"},"limit":{"default":50,"maximum":200,"minimum":1,"type":"integer"},"project":{"$ref":"#/$defs/ProjectKey","description":"Default: every project."}},"title":"HistoryQueryInput","type":"object", $defs },
@@ -5253,6 +5341,12 @@ export const ProjectListOutput = app.withJsonSchema(
 );
 export type ProjectListOutput = typeof ProjectListOutput.Type;
 
+export const ProjectRebindInput = app.withJsonSchema(
+  checked(Schema.Struct({ "project": ProjectKey, "reason": Schema.optionalKey(Schema.String.annotate({ "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" }))), "remote": Schema.optionalKey(Schema.String.annotate({ "description": "Canonical or raw Git remote URL override (default: detected from the repository)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))) }).annotate({ "title": "ProjectRebindInput" }), checkProjectRebindInput),
+  { "additionalProperties":false,"properties":{"project":{"$ref":"#/$defs/ProjectKey"},"reason":{"description":"Why the change is made, in free text. It goes in the message of the database commit, after the operation.","maxLength":500,"minLength":1,"type":"string"},"remote":{"description":"Canonical or raw Git remote URL override (default: detected from the repository).","maxLength":512,"minLength":1,"type":"string"}},"required":["project"],"title":"ProjectRebindInput","type":"object", $defs },
+);
+export type ProjectRebindInput = typeof ProjectRebindInput.Type;
+
 export const ProjectRenameInput = app.withJsonSchema(
   checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from another project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.", "default": false })), "key": ProjectKey, "project": ProjectKey, "reason": Schema.optionalKey(Schema.String.annotate({ "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" }))) }).annotate({ "title": "ProjectRenameInput" }), checkProjectRenameInput),
   { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from another project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.","type":"boolean"},"key":{"$ref":"#/$defs/ProjectKey"},"project":{"$ref":"#/$defs/ProjectKey"},"reason":{"description":"Why the change is made, in free text. It goes in the message of the database commit, after the operation.","maxLength":500,"minLength":1,"type":"string"}},"required":["project","key"],"title":"ProjectRenameInput","type":"object", $defs },
@@ -5535,6 +5629,14 @@ export const ViewChangedPayload = app.withJsonSchema(
 );
 export type ViewChangedPayload = typeof ViewChangedPayload.Type;
 
+export const authLogin = {
+  id: "auth.login",
+  "description": "Authenticate this machine with a hosted Quadratique workspace using OAuth device-code flow (or `--token-file`), save the credential and cached canonical remotes under `$XDG_CONFIG_HOME/quadratique/` (`0700`/`0600`), and record a stable machine ID. Never writes into a repository.",
+  "audience": ["cli"],
+  input: AuthLoginInput,
+  output: AuthLoginOutput,
+} as const;
+
 export const historyQuery = {
   id: "history.query",
   "description": "List the changes to one issue, to one project, or to the whole board, newest first, from `asOf` back: who made each, with which operation and reason, from which branch and worktree, and the exact field changes. A commit that changed several issues gives one change for each. Changes nothing.",
@@ -5685,6 +5787,15 @@ export const projectList = {
   "readOnly": true,
   "audience": ["cli","socket","web"],
   output: ProjectListOutput,
+} as const;
+
+export const projectRebind = {
+  id: "project.rebind",
+  "description": "Rebind a project to the caller's current git repository and canonical remote (or an explicit `--remote`), preserving `projects.bound_since` so existing claims and landings remain attributed.",
+  "audience": ["cli"],
+  input: ProjectRebindInput,
+  output: Project,
+  failures: [FailureClaimsHeld, FailureHumanOnly, FailureInvalidRemote, FailureNoWorkingCopy, FailureNotFound, FailureRepositoryBound],
 } as const;
 
 export const projectRename = {
@@ -5887,7 +5998,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, sessionList, sessionRevoke, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
+  capabilities: [authLogin, historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRebind, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, sessionList, sessionRevoke, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
   events: [issueChanged, viewChanged],
 } as const;
 
@@ -5932,6 +6043,9 @@ export const application = {
             },
             "issues close": {
               "capability": "issues.finish"
+            },
+            "login": {
+              "capability": "auth.login"
             },
             "mcp": {
               "capability": "mcp.serve"
