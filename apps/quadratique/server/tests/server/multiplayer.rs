@@ -147,6 +147,7 @@ impl HostedHarness {
             oauth,
             data_folder: Some(home.path().to_path_buf()),
             device_poll_interval_secs: None,
+            bootstrap_token: None,
             forge: None,
         };
         let auth = HostedAuth::new(store.clone(), app, git, config);

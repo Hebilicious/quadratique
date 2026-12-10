@@ -55,6 +55,7 @@ impl HostedHarness {
             }),
             data_folder: Some(folder.path().to_path_buf()),
             device_poll_interval_secs: Some(0),
+            bootstrap_token: None,
             forge: None,
         };
         let auth = HostedAuth::new(store.clone(), app, git_rt, config);
@@ -786,4 +787,138 @@ fn solo_cli_project_rebind_preserves_bound_since_and_sets_canonical_remote() {
     assert_eq!(exported2.code, 0, "{}", exported2.stderr);
     let bound_second = project_bound_since_from_jsonl(&exported2.stdout, "SOLO");
     assert_eq!(bound_first, bound_second);
+}
+
+#[test]
+fn remote_store_import_verify_and_export_round_trip_through_cli() {
+    let local = Home::started();
+    let seed_dir = outside();
+    local
+        .quadratique(seed_dir.path())
+        .args(["project", "create", "--key", "MIG", "--name", "Migrated"])
+        .run()
+        .ok();
+    local
+        .quadratique(seed_dir.path())
+        .args([
+            "issue",
+            "create",
+            "--project",
+            "MIG",
+            "--title",
+            "Moved to CF",
+            "--acceptance",
+            "verified remotely",
+        ])
+        .run()
+        .ok();
+    local
+        .quadratique(seed_dir.path())
+        .args(["server", "stop"])
+        .run()
+        .ok();
+    let bundle_file = seed_dir.path().join("seed.jsonl");
+    local
+        .quadratique(seed_dir.path())
+        .args(["store", "export", &bundle_file.display().to_string()])
+        .run()
+        .ok();
+
+    let hosted = HostedHarness::start("sess-alice-remote-store");
+    let xdg = outside();
+    let repo = Repository::new();
+    let bootstrap_secret = "bootstrap-cli-remote-store-secret";
+    let token_file = outside();
+    let tok_path = token_file.path().join("tok");
+    std::fs::write(&tok_path, bootstrap_secret).expect("write token");
+    let now = Timestamp::now();
+    hosted._runtime.block_on(async {
+        hosted
+            .store
+            .auth_write(move |db| {
+                quadratique_server::auth::store::AuthStore::sync_bootstrap_token(
+                    db,
+                    Some(bootstrap_secret),
+                    now,
+                )
+            })
+            .await
+            .expect("seed bootstrap token");
+    });
+
+    let login = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .args([
+            "login",
+            "--url",
+            &hosted.origin,
+            "--token-file",
+            &tok_path.display().to_string(),
+        ])
+        .run()
+        .ok();
+    assert_eq!(login["url"], hosted.origin);
+
+    let non_forced = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["store", "import", &bundle_file.display().to_string()])
+        .run();
+    assert_ne!(non_forced.code, 0, "{non_forced:?}");
+    assert!(
+        non_forced.stderr.contains("--force"),
+        "expected --force hint: {non_forced:?}"
+    );
+
+    let imported = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args([
+            "store",
+            "import",
+            "--force",
+            &bundle_file.display().to_string(),
+        ])
+        .run()
+        .ok();
+    assert_eq!(imported["workspace"], hosted.origin);
+    assert_eq!(imported["eventCount"], 2);
+    assert_eq!(imported["issueCount"], 1);
+
+    let verified = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["store", "verify"])
+        .run()
+        .ok();
+    assert_eq!(verified["workspace"], hosted.origin);
+    assert_eq!(verified["fullReplayVerified"], true);
+    assert_eq!(verified["eventCount"], 2);
+
+    let listed = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["issue", "list", "--where", "project=MIG"])
+        .run()
+        .ok();
+    assert_eq!(listed["items"][0]["title"], "Moved to CF");
+
+    let exported_path = seed_dir.path().join("remote-out.jsonl");
+    let exported = local
+        .quadratique(&repo.root)
+        .env("XDG_CONFIG_HOME", &xdg.path().display().to_string())
+        .env("QUADRATIQUE_WORKSPACE", &hosted.origin)
+        .args(["store", "export", &exported_path.display().to_string()])
+        .run()
+        .ok();
+    assert_eq!(exported["workspace"], hosted.origin);
+    assert_eq!(exported["eventCount"], 2);
+    assert_eq!(exported["issueCount"], 1);
+    let raw_out = std::fs::read_to_string(&exported_path).expect("read remote export");
+    assert_eq!(raw_out.lines().count(), 4);
 }

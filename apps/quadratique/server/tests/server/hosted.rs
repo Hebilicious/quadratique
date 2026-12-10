@@ -226,6 +226,7 @@ fn base_options(
         cf_access: None,
         oauth: None,
         allow_token_only: false,
+        bootstrap_token: None,
         forge: None,
         device_poll_interval_secs: None,
         extra_root_certs: Vec::new(),
@@ -1124,4 +1125,365 @@ async fn hosted_healthcheck_pins_ca_signed_leaf_and_shutdown_bounds_stuck_reconc
         "shutdown_draining blocked on slow reconcile: {elapsed:?}"
     );
     forge_task.abort();
+}
+
+#[tokio::test]
+async fn bootstrap_token_auth_session_store_routes_and_redacts_debug() {
+    let home = private_home();
+    let web = temp_web_dir();
+    let (cert_pem, key_pem, cert_der) = test_cert();
+    let boot_secret = "bootstrap-token-secret-value-1234";
+
+    let secret_file = tempfile::NamedTempFile::new().expect("secret file");
+    std::fs::write(secret_file.path(), format!("{boot_secret}\n")).expect("write secret");
+    let short_file = tempfile::NamedTempFile::new().expect("short file");
+    std::fs::write(short_file.path(), "too-short").expect("write short");
+
+    let home_str = home.path().to_str().unwrap().to_owned();
+    let web_str = web.path().to_str().unwrap().to_owned();
+    let secret_str = secret_file.path().to_str().unwrap().to_owned();
+    let short_str = short_file.path().to_str().unwrap().to_owned();
+    let env_map = |extra: &[(&str, &str)]| {
+        let mut pairs: Vec<(String, String)> = vec![
+            ("QUADRATIQUE_HOME".to_owned(), home_str.clone()),
+            ("QUADRATIQUE_WEB".to_owned(), web_str.clone()),
+            (
+                "QUADRATIQUE_PUBLIC_ORIGIN".to_owned(),
+                "https://board.example.com".to_owned(),
+            ),
+            ("QUADRATIQUE_BEHIND_PROXY".to_owned(), "true".to_owned()),
+        ];
+        for (k, v) in extra {
+            pairs.push(((*k).to_owned(), (*v).to_owned()));
+        }
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    };
+
+    let cfg = quadratique_server::hosted::HostedConfig::from_args_and_env(
+        &[],
+        env_map(&[("QUADRATIQUE_BOOTSTRAP_TOKEN_FILE", &secret_str)]),
+    )
+    .expect("bootstrap token satisfies auth modes");
+    assert!(!format!("{cfg:?}").contains(boot_secret));
+
+    let err = quadratique_server::hosted::HostedConfig::from_args_and_env(
+        &[],
+        env_map(&[("QUADRATIQUE_BOOTSTRAP_TOKEN_FILE", &short_str)]),
+    )
+    .expect_err("short bootstrap token rejected");
+    assert!(err.to_string().contains("16"), "{err}");
+
+    let mut opts = base_options(home.path(), cert_pem, key_pem, web.path());
+    opts.bootstrap_token = Some(boot_secret.to_owned());
+    assert!(!format!("{opts:?}").contains(boot_secret));
+    let server = HostedServer::start(opts)
+        .await
+        .expect("start hosted with bootstrap token");
+
+    let unauth_sess =
+        https_request(server.address(), &cert_der, "GET", "/auth/session", &[], "").await;
+    assert_eq!(unauth_sess.status, 200);
+    let parsed: Value = serde_json::from_str(&unauth_sess.body).unwrap();
+    assert_eq!(parsed["hosted"], true);
+    assert_eq!(parsed["authenticated"], false);
+
+    let auth_header = format!("Bearer {boot_secret}");
+    let auth_sess = https_request(
+        server.address(),
+        &cert_der,
+        "GET",
+        "/auth/session",
+        &[("Authorization", &auth_header)],
+        "",
+    )
+    .await;
+    assert_eq!(auth_sess.status, 200);
+    let parsed_auth: Value = serde_json::from_str(&auth_sess.body).unwrap();
+    assert_eq!(parsed_auth["authenticated"], true);
+    assert_eq!(parsed_auth["role"], "admin");
+
+    let unauth_verify = https_request(
+        server.address(),
+        &cert_der,
+        "GET",
+        "/api/store/verify",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(unauth_verify.status, 401);
+
+    let verify_ok = https_request(
+        server.address(),
+        &cert_der,
+        "GET",
+        "/api/store/verify",
+        &[("Authorization", &auth_header)],
+        "",
+    )
+    .await;
+    assert_eq!(verify_ok.status, 200, "{}", verify_ok.body);
+    let verify_json: Value = serde_json::from_str(&verify_ok.body).unwrap();
+    assert_eq!(verify_json["fullReplayVerified"], true);
+
+    server.shutdown_draining(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn hosted_rotating_bootstrap_token_invalidates_unused_ws_ticket() {
+    let home = private_home();
+    let web = temp_web_dir();
+    let (cert_pem, key_pem, cert_der) = test_cert();
+
+    let mut opts1 = base_options(home.path(), cert_pem.clone(), key_pem.clone(), web.path());
+    opts1.bootstrap_token = Some("bootstrap-secret-one-12345".to_owned());
+    let server1 = HostedServer::start(opts1).await.expect("start server 1");
+
+    let ticket_resp = https_request(
+        server1.address(),
+        &cert_der,
+        "POST",
+        "/auth/ws-ticket",
+        &[("Authorization", "Bearer bootstrap-secret-one-12345")],
+        "",
+    )
+    .await;
+    assert_eq!(ticket_resp.status, 200, "{}", ticket_resp.body);
+    let old_ticket = serde_json::from_str::<Value>(&ticket_resp.body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server1.shutdown_draining(Duration::from_millis(200)).await;
+
+    let mut opts2 = base_options(home.path(), cert_pem, key_pem, web.path());
+    opts2.bootstrap_token = Some("bootstrap-secret-two-67890".to_owned());
+    let server2 = HostedServer::start(opts2).await.expect("start server 2");
+    let origin2 = server2.public_origin().to_string();
+
+    let stale_status = open_wss(
+        server2.address(),
+        &cert_der,
+        &format!("/web/events?ticket={old_ticket}"),
+        &[("Origin", &origin2)],
+    )
+    .await
+    .expect_err("rotated bootstrap token must invalidate pre-minted ws-ticket");
+    assert_eq!(stale_status, 401);
+
+    let fresh_resp = https_request(
+        server2.address(),
+        &cert_der,
+        "POST",
+        "/auth/ws-ticket",
+        &[("Authorization", "Bearer bootstrap-secret-two-67890")],
+        "",
+    )
+    .await;
+    assert_eq!(fresh_resp.status, 200, "{}", fresh_resp.body);
+    let fresh_ticket = serde_json::from_str::<Value>(&fresh_resp.body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut fresh_ws = open_wss(
+        server2.address(),
+        &cert_der,
+        &format!("/web/events?ticket={fresh_ticket}"),
+        &[("Origin", &origin2)],
+    )
+    .await
+    .expect("fresh ws-ticket succeeds after rotation");
+    ws_send_text(&mut fresh_ws, r#"{"type":"connection_init"}"#).await;
+    let ack = ws_read_text(&mut fresh_ws).await;
+    assert!(ack.contains("connection_ack"), "got {ack}");
+
+    server2.shutdown_draining(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn hosted_store_force_import_closes_live_wss_and_clears_webhook_deliveries() {
+    let sha1 = format!("{:040x}", 11);
+    let sha2 = format!("{:040x}", 12);
+    let (forge_addr, forge_task) = spawn_http_mock(|_, _, _| (404, "{}".into())).await;
+
+    let home = private_home();
+    let web = temp_web_dir();
+    let (cert_pem, key_pem, cert_der) = test_cert();
+    let mut opts = base_options(home.path(), cert_pem, key_pem, web.path());
+    opts.bootstrap_token = Some("bootstrap-import-secret-123".to_owned());
+    opts.forge = Some(HostedForgeOptions {
+        credentials: ForgeCredentials::default().with_token(
+            "github.com",
+            ForgeKind::GitHub,
+            format!("http://{forge_addr}"),
+            "gh-token",
+        ),
+        webhook_secrets: ForgeWebhookSecrets {
+            github: Some("wh-secret".into()),
+            ..Default::default()
+        },
+        reconcile_interval: None,
+    });
+    let server = HostedServer::start(opts).await.expect("start server");
+    let origin = server.public_origin().to_string();
+    let auth_header = "Bearer bootstrap-import-secret-123";
+    let human_actor = r#"{"kind":"human","name":"alice"}"#;
+
+    let create_proj = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/api/capabilities/project.create",
+        &[
+            ("Authorization", auth_header),
+            ("Quadratique-Actor", human_actor),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"key":"IMP","name":"Import Test"}"#,
+    )
+    .await;
+    let _ = cap_value(&create_proj);
+
+    let set_remote = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/api/capabilities/project.update",
+        &[
+            ("Authorization", auth_header),
+            ("Quadratique-Actor", human_actor),
+            ("Content-Type", "application/json"),
+        ],
+        r#"{"project":"IMP","remote":"https://github.com/acme/import-demo"}"#,
+    )
+    .await;
+    let _ = cap_value(&set_remote);
+
+    let export_resp = https_request(
+        server.address(),
+        &cert_der,
+        "GET",
+        "/api/store/export",
+        &[("Authorization", auth_header)],
+        "",
+    )
+    .await;
+    assert_eq!(export_resp.status, 200, "{}", export_resp.body);
+
+    let webhook_body = json!({
+        "ref": "refs/heads/main",
+        "before": sha1,
+        "after": sha2,
+        "repository": { "html_url": "https://github.com/acme/import-demo" },
+        "commits": [{ "id": sha2, "message": "chore: baseline" }]
+    })
+    .to_string();
+    let sig = format!(
+        "sha256={}",
+        hex_lower(&hmac_sha256(b"wh-secret", webhook_body.as_bytes()))
+    );
+    let wh_first = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/webhooks/github",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-GitHub-Event", "push"),
+            ("X-GitHub-Delivery", "dlv-import-reset"),
+            ("X-Hub-Signature-256", &sig),
+        ],
+        &webhook_body,
+    )
+    .await;
+    assert_eq!(wh_first.status, 200, "{}", wh_first.body);
+    let first_json: Value = serde_json::from_str(&wh_first.body).unwrap();
+    assert_eq!(first_json["duplicate"], false);
+
+    let wh_dup = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/webhooks/github",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-GitHub-Event", "push"),
+            ("X-GitHub-Delivery", "dlv-import-reset"),
+            ("X-Hub-Signature-256", &sig),
+        ],
+        &webhook_body,
+    )
+    .await;
+    assert_eq!(wh_dup.status, 200, "{}", wh_dup.body);
+    let dup_json: Value = serde_json::from_str(&wh_dup.body).unwrap();
+    assert_eq!(dup_json["duplicate"], true);
+
+    let ticket_resp = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/auth/ws-ticket",
+        &[("Authorization", auth_header)],
+        "",
+    )
+    .await;
+    assert_eq!(ticket_resp.status, 200, "{}", ticket_resp.body);
+    let ticket = serde_json::from_str::<Value>(&ticket_resp.body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut wss = open_wss(
+        server.address(),
+        &cert_der,
+        &format!("/web/events?ticket={ticket}"),
+        &[("Origin", &origin)],
+    )
+    .await
+    .expect("open WSS before import");
+    ws_send_text(&mut wss, r#"{"type":"connection_init"}"#).await;
+    let ack = ws_read_text(&mut wss).await;
+    assert!(ack.contains("connection_ack"), "got {ack}");
+
+    let import_resp = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/api/store/import?force=true",
+        &[
+            ("Authorization", auth_header),
+            ("Content-Type", "application/x-ndjson"),
+        ],
+        &export_resp.body,
+    )
+    .await;
+    assert_eq!(import_resp.status, 200, "{}", import_resp.body);
+    assert_stream_closes(wss, "hosted WSS closed on store import").await;
+
+    let wh_after_import = https_request(
+        server.address(),
+        &cert_der,
+        "POST",
+        "/webhooks/github",
+        &[
+            ("Content-Type", "application/json"),
+            ("X-GitHub-Event", "push"),
+            ("X-GitHub-Delivery", "dlv-import-reset"),
+            ("X-Hub-Signature-256", &sig),
+        ],
+        &webhook_body,
+    )
+    .await;
+    assert_eq!(wh_after_import.status, 200, "{}", wh_after_import.body);
+    let after_json: Value = serde_json::from_str(&wh_after_import.body).unwrap();
+    assert_eq!(
+        after_json["duplicate"], false,
+        "force import must clear webhook_deliveries dedup table"
+    );
+
+    forge_task.abort();
+    server.shutdown_draining(Duration::from_millis(200)).await;
 }

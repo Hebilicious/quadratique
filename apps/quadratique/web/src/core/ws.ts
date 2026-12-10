@@ -174,6 +174,7 @@ export function wsSubscriber(base: string, access: Access): Provider.Shape["subs
   const wsUrl = toWsUrl(base);
   let nextSubId = 0;
   let current: ConnectionState | null = null;
+  let opening: Promise<ConnectionState> | null = null;
 
   const closeConnection = (conn: ConnectionState, err: Session.CallFailed): void => {
     if (!conn.closed) {
@@ -200,8 +201,8 @@ export function wsSubscriber(base: string, access: Access): Provider.Shape["subs
     }
   };
 
-  const openConnection = (token: string): ConnectionState => {
-    const ws = new WebSocket(wsUrl, [SUBPROTOCOL]);
+  const openConnection = (token: string, url: string = wsUrl): ConnectionState => {
+    const ws = new WebSocket(url, [SUBPROTOCOL]);
     const subs = new Map<string, SubChannel>();
     let resolveReady!: () => void;
     let rejectReady!: (err: Session.CallFailed) => void;
@@ -321,19 +322,46 @@ export function wsSubscriber(base: string, access: Access): Provider.Shape["subs
     return conn;
   };
 
-  const getOrOpenConnection = (token: string): ConnectionState => {
-    if (
-      current !== null &&
-      !current.closed &&
-      current.token === token &&
-      current.ws.readyState <= WebSocket.OPEN
-    ) {
+  const isReusableConnection = (
+    conn: ConnectionState | null,
+    token: string,
+  ): conn is ConnectionState =>
+    conn !== null && !conn.closed && conn.token === token && conn.ws.readyState <= WebSocket.OPEN;
+
+  const ticketSource = (token: string): (() => Promise<string>) | undefined =>
+    token.length === 0 ? access.wsTicket : undefined;
+
+  const getOrOpenConnection = (token: string, url: string = wsUrl): ConnectionState => {
+    if (isReusableConnection(current, token)) {
       return current;
     }
     if (current !== null) {
       closeConnection(current, new Session.CallFailed(broken));
     }
-    return openConnection(token);
+    return openConnection(token, url);
+  };
+
+  const acquireConnection = async (): Promise<ConnectionState> => {
+    const token = access.token();
+    if (isReusableConnection(current, token)) {
+      return current;
+    }
+    const getTicket = ticketSource(token);
+    if (getTicket !== undefined) {
+      if (opening !== null) {
+        return opening;
+      }
+      opening = (async () => {
+        const ticket = await getTicket();
+        const separator = wsUrl.includes("?") ? "&" : "?";
+        const ticketUrl = `${wsUrl}${separator}ticket=${encodeURIComponent(ticket)}`;
+        return getOrOpenConnection("", ticketUrl);
+      })().finally(() => {
+        opening = null;
+      });
+      return opening;
+    }
+    return getOrOpenConnection(token);
   };
 
   const finalizeSubscription = (conn: ConnectionState, subId: string): void => {
@@ -362,18 +390,35 @@ export function wsSubscriber(base: string, access: Access): Provider.Shape["subs
         );
       }
       const subId = `sub-${String(++nextSubId)}`;
-      const conn = getOrOpenConnection(access.token());
       const channel = makeChannel();
-      conn.subs.set(subId, channel);
+      const token = access.token();
+      let conn: ConnectionState | null =
+        ticketSource(token) !== undefined ? null : getOrOpenConnection(token);
+      let settled = false;
+      if (conn !== null) {
+        conn.subs.set(subId, channel);
+      }
 
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          finalizeSubscription(conn, subId);
+          settled = true;
+          if (conn !== null) {
+            finalizeSubscription(conn, subId);
+          }
         }),
       );
 
       yield* Effect.tryPromise({
         try: async () => {
+          if (conn === null) {
+            const acquired = await acquireConnection();
+            if (settled) {
+              maybeCloseIdle(acquired);
+              return;
+            }
+            conn = acquired;
+            conn.subs.set(subId, channel);
+          }
           await conn.readyPromise;
           if (conn.closed || conn.ws.readyState !== WebSocket.OPEN) {
             throw new Session.CallFailed(broken);

@@ -28,15 +28,16 @@ use quadratique_core::forge::{
 };
 use quadratique_core::hosted::{
     AUTH_BASE, CfAccessConfig, HostedCore, HostedCoreConfig, HostedResponse, OAuthConfig,
-    SURFACE_TARGETS, SurfaceTarget, WEBHOOKS_BASE, is_event_stream_headers, is_ws_upgrade_parts,
-    path_has_prefix,
+    STORE_BASE, SURFACE_TARGETS, SurfaceTarget, WEBHOOKS_BASE, is_event_stream_headers,
+    is_ws_upgrade_parts, path_has_prefix,
 };
 use quadratique_core::store::backend::{BackendWork, ReadWork, WriteWork};
 use quadratique_core::store::migrate::MIGRATIONS;
 use quadratique_core::store::snapshot::read_live_slim_state;
 use quadratique_core::store::{
-    AsOf, BoardSnapshotState, Commit, CommitEvent, CommitReceiver, DeltaEntry, SqlBackend, Store,
-    StoreCore, StoreDriver, StoreError, read_head_seq,
+    AsOf, BoardSnapshotState, Bundle, Commit, CommitEvent, CommitReceiver, DeltaEntry,
+    ExportReport, ImportReport, SqlBackend, Store, StoreCore, StoreDriver, StoreError,
+    VerifyReport, read_head_seq,
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -194,12 +195,46 @@ impl<B: SqlBackend + Send + 'static> StoreDriver for DoStoreDriver<B> {
             work(guard.core.backend())
         })
     }
+
+    fn export_bundle<'a>(
+        &'a self,
+        gzip: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(Vec<u8>, ExportReport), StoreError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.core.export_bundle(gzip)
+        })
+    }
+
+    fn import_bundle<'a>(
+        &'a self,
+        bundle: Bundle,
+        force: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<ImportReport, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let report = guard.core.import_bundle(&bundle, force)?;
+            guard.pending_broadcasts.clear();
+            Ok(report)
+        })
+    }
+
+    fn verify_bundle<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<VerifyReport, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.core.verify()
+        })
+    }
 }
 
 pub struct WorkspaceEngineConfig {
     pub public_origin: Option<Origin>,
     pub cf_access: Option<CfAccessConfig>,
     pub oauth: Option<OAuthConfig>,
+    pub bootstrap_token: Option<String>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<WorkspaceForgeConfig>,
 }
@@ -255,6 +290,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
                 token_files: None,
                 device_poll_interval_secs: config.device_poll_interval_secs,
                 forge: forge.clone(),
+                bootstrap_token: config.bootstrap_token,
             },
             revocations,
         ));
@@ -334,26 +370,44 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
         }
 
         if path_has_prefix(&path, AUTH_BASE) {
-            let body_opt = match HostedCore::auth_body_limit(&parts.method, &path) {
-                Some(limit) if body.len() > limit => {
-                    return HttpOut::Response(RawHttpResponse::from_hosted(HostedResponse::text(
-                        StatusCode::BAD_REQUEST,
-                        "invalid request body",
-                    )));
-                }
-                Some(_) => Some(body),
-                None => None,
+            let body_opt = match bounded_route_body(
+                HostedCore::auth_body_limit(&parts.method, &path),
+                &body,
+                StatusCode::BAD_REQUEST,
+                "invalid request body",
+            ) {
+                Ok(body_opt) => body_opt,
+                Err(resp) => return resp,
             };
-            let resp = self
-                .core
-                .handle_auth_request(&parts, body_opt.as_deref())
-                .await;
+            let resp = self.core.handle_auth_request(&parts, body_opt).await;
             return HttpOut::Response(RawHttpResponse::from_hosted(resp));
         }
 
         if path_has_prefix(&path, WEBHOOKS_BASE) {
             let resp = self.core.handle_webhook_request(&parts, &body).await;
             self.flush_broadcasts();
+            return HttpOut::Response(RawHttpResponse::from_hosted(resp));
+        }
+
+        if path_has_prefix(&path, STORE_BASE) {
+            let body_opt = match bounded_route_body(
+                HostedCore::store_body_limit(&parts.method, &path),
+                &body,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "store bundle payload too large",
+            ) {
+                Ok(body_opt) => body_opt,
+                Err(resp) => return resp,
+            };
+            let is_import = HostedCore::is_store_import(&parts.method, &path);
+            let resp = self.core.handle_store_request(&parts, body_opt).await;
+            if is_import && resp.status.is_success() {
+                self.clear_warm_board_state();
+                let _ = self.driver.drain_pending_commits();
+                for ws in self.host.get_websockets() {
+                    let _ = close_socket(&*ws, 1012, "store replaced");
+                }
+            }
             return HttpOut::Response(RawHttpResponse::from_hosted(resp));
         }
 
@@ -1033,6 +1087,21 @@ fn persist_attachment(socket: &dyn WsSocket, att: &WsAttachment) -> bool {
         return false;
     }
     true
+}
+
+fn bounded_route_body<'a>(
+    limit: Option<usize>,
+    body: &'a [u8],
+    status: StatusCode,
+    message: &str,
+) -> Result<Option<&'a [u8]>, HttpOut> {
+    match limit {
+        Some(limit) if body.len() > limit => Err(HttpOut::Response(RawHttpResponse::from_hosted(
+            HostedResponse::text(status, message),
+        ))),
+        Some(_) => Ok(Some(body)),
+        None => Ok(None),
+    }
 }
 
 fn close_socket(socket: &dyn WsSocket, code: u16, reason: &str) -> Result<(), String> {

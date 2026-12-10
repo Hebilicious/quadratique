@@ -157,6 +157,7 @@ pub struct HostedServerOptions {
     pub cf_access: Option<HostedCfAccessOptions>,
     pub oauth: Option<HostedOAuthOptions>,
     pub allow_token_only: bool,
+    pub bootstrap_token: Option<String>,
     pub forge: Option<HostedForgeOptions>,
     pub device_poll_interval_secs: Option<i64>,
     pub extra_root_certs: Vec<CertificateDer<'static>>,
@@ -176,6 +177,7 @@ impl fmt::Debug for HostedServerOptions {
             .field("cf_access", &self.cf_access)
             .field("oauth", &self.oauth)
             .field("allow_token_only", &self.allow_token_only)
+            .field("has_bootstrap_token", &self.bootstrap_token.is_some())
             .field("forge", &self.forge)
             .field("device_poll_interval_secs", &self.device_poll_interval_secs)
             .field("extra_root_certs", &self.extra_root_certs.len())
@@ -183,7 +185,7 @@ impl fmt::Debug for HostedServerOptions {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HostedConfig {
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
@@ -196,8 +198,30 @@ pub struct HostedConfig {
     pub cf_access: Option<HostedCfAccessOptions>,
     pub oauth: Option<HostedOAuthOptions>,
     pub allow_token_only: bool,
+    pub bootstrap_token: Option<String>,
     pub forge: Option<HostedForgeOptions>,
     pub device_poll_interval_secs: Option<i64>,
+}
+
+impl fmt::Debug for HostedConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostedConfig")
+            .field("data_dir", &self.data_dir)
+            .field("listen", &self.listen)
+            .field("public_origin", &self.public_origin)
+            .field("tls", &self.tls)
+            .field("behind_proxy", &self.behind_proxy)
+            .field("web_app", &self.web_app)
+            .field("max_connections", &self.max_connections)
+            .field("request_limit", &self.request_limit)
+            .field("cf_access", &self.cf_access)
+            .field("oauth", &self.oauth)
+            .field("allow_token_only", &self.allow_token_only)
+            .field("has_bootstrap_token", &self.bootstrap_token.is_some())
+            .field("forge", &self.forge)
+            .field("device_poll_interval_secs", &self.device_poll_interval_secs)
+            .finish()
+    }
 }
 
 impl HostedConfig {
@@ -214,6 +238,7 @@ impl HostedConfig {
             cf_access: self.cf_access,
             oauth: self.oauth,
             allow_token_only: self.allow_token_only,
+            bootstrap_token: self.bootstrap_token,
             forge: self.forge,
             device_poll_interval_secs: self.device_poll_interval_secs,
             extra_root_certs: Vec::new(),
@@ -302,8 +327,14 @@ impl HostedConfig {
 
         let cf_access = parse_cf_access(&env_str)?;
         let oauth = parse_oauth(&env_str)?;
-        hosted_config::validate_auth_modes(cf_access.is_some(), oauth.is_some(), allow_token_only)
-            .map_err(HostedError::Config)?;
+        let bootstrap_token = parse_bootstrap_token(&env_str)?;
+        hosted_config::validate_auth_modes(
+            cf_access.is_some(),
+            oauth.is_some(),
+            allow_token_only,
+            bootstrap_token.is_some(),
+        )
+        .map_err(HostedError::Config)?;
 
         let reconcile_secs = match cli.reconcile_interval_secs {
             Some(s) => Some(s),
@@ -331,6 +362,7 @@ impl HostedConfig {
             cf_access,
             oauth,
             allow_token_only,
+            bootstrap_token,
             forge,
             device_poll_interval_secs,
         })
@@ -440,6 +472,7 @@ impl HostedServer {
             options.cf_access.is_some(),
             options.oauth.is_some(),
             options.allow_token_only,
+            options.bootstrap_token.is_some(),
         )
         .map_err(HostedError::Config)?;
         if options.max_connections == 0 || options.max_connections > MAX_HOSTED_CONNECTIONS {
@@ -512,6 +545,7 @@ impl HostedServer {
             data_folder: Some(canonical_dir.clone()),
             device_poll_interval_secs: options.device_poll_interval_secs,
             forge: forge.clone(),
+            bootstrap_token: options.bootstrap_token,
         };
 
         let app = application().map_err(HostedError::Application)?;
@@ -1162,6 +1196,14 @@ fn parse_forge(
 ) -> Result<Option<HostedForgeOptions>, HostedError> {
     let wrapped = |name: &str| env_str(name).map_err(|e| e.to_string());
     hosted_config::parse_forge(&wrapped, Some(&read_secret_file), reconcile_secs)
+        .map_err(HostedError::Config)
+}
+
+fn parse_bootstrap_token(
+    env_str: &impl Fn(&str) -> Result<Option<String>, HostedError>,
+) -> Result<Option<String>, HostedError> {
+    let wrapped = |name: &str| env_str(name).map_err(|e| e.to_string());
+    hosted_config::parse_bootstrap_token(&wrapped, Some(&read_secret_file))
         .map_err(HostedError::Config)
 }
 

@@ -9,6 +9,7 @@ import { boardMachine } from "./board/board.machine.ts";
 import { commandsMachine, type Command } from "./board/commands.machine.ts";
 import { savedViewsMachine } from "./board/saved-views.machine.ts";
 import { openQuadratique } from "./core/quadratique.ts";
+import type { Access } from "./core/server.ts";
 import { Drafts } from "./edit/drafts.ts";
 import { keysMachine } from "./keys/keys.machine.ts";
 import { ALL, shiftPlan, shownGroups } from "./board/view.ts";
@@ -32,15 +33,10 @@ const router = createRouter(window);
 const tokens = tokenStore(() => localStorage);
 const root = document.getElementById("app") ?? document.body;
 
-/** The app with the bearer `token`, mounted in `mount`; the function it resolves to ends it. */
-async function startApp(
-  token: () => string,
-  unauthorized: () => void,
-  mount: HTMLElement,
-): Promise<() => Promise<void>> {
+async function startApp(access: Access, mount: HTMLElement): Promise<() => Promise<void>> {
   const quadratique = await openQuadratique({
     origin: location.origin,
-    access: { token, unauthorized },
+    access,
     modelContext: findHost(),
     writable: () => !atPast(router.route.value),
   });
@@ -149,13 +145,19 @@ async function startApp(
 }
 
 /** Starts the app; ending it before it has started ends it as soon as it has. */
-function openApp(token: string, unauthorized: () => void): AppSession {
+function mountApp(
+  token: () => string,
+  unauthorized: () => void,
+  wsTicket?: () => Promise<string>,
+): () => boolean {
   const mount = document.createElement("div");
   root.replaceChildren(mount);
-  let current = token;
   let ended = false;
   let close: (() => Promise<void>) | undefined;
-  void startApp(() => current, unauthorized, mount).then(
+  void startApp(
+    wsTicket !== undefined ? { token, wsTicket, unauthorized } : { token, unauthorized },
+    mount,
+  ).then(
     (started) => {
       if (ended) {
         void started();
@@ -167,11 +169,23 @@ function openApp(token: string, unauthorized: () => void): AppSession {
       reportError(error);
     },
   );
+  return () => {
+    if (ended) {
+      return false;
+    }
+    ended = true;
+    void close?.();
+    mount.remove();
+    return true;
+  };
+}
+
+function openApp(token: string, unauthorized: () => void): AppSession {
+  let current = token;
+  const end = mountApp(() => current, unauthorized);
   return {
     end: () => {
-      ended = true;
-      void close?.();
-      mount.remove();
+      end();
     },
     use: (next) => {
       current = next;
@@ -179,48 +193,132 @@ function openApp(token: string, unauthorized: () => void): AppSession {
   };
 }
 
-function showNotPaired(): void {
+function showNotice(fill: (sentence: HTMLParagraphElement) => void): void {
   const sentence = document.createElement("p");
-  const command = document.createElement("code");
-  command.textContent = PAIR_COMMAND;
-  sentence.append(NOT_PAIRED_BEFORE, command, NOT_PAIRED_AFTER);
+  fill(sentence);
   const page = document.createElement("main");
   page.className = "not-paired";
   page.append(sentence);
   root.replaceChildren(page);
 }
 
-const pairing = createActor(
-  pairingMachine(
-    {
-      redeem: async (pairCode) => await redeem(location.origin, pairCode),
-      save: tokens.save,
-      drop: tokens.drop,
-      open: openApp,
-    },
-    { code, saved: tokens.saved() },
-  ),
-);
-pairing.subscribe((snapshot) => {
-  if (snapshot.matches("unpaired") || snapshot.matches("refused")) {
-    showNotPaired();
-  }
-});
-// Another tab that pairs, or that drops a refused token, changes the saved token: this tab follows.
-window.addEventListener("storage", (event) => {
-  if (event.key !== TOKEN_KEY && event.key !== null) {
+function showNotPaired(): void {
+  showNotice((sentence) => {
+    const command = document.createElement("code");
+    command.textContent = PAIR_COMMAND;
+    sentence.append(NOT_PAIRED_BEFORE, command, NOT_PAIRED_AFTER);
+  });
+}
+
+interface SessionStatus {
+  readonly hosted?: boolean;
+  readonly authenticated?: boolean;
+  readonly oauth?: boolean;
+}
+
+function showHostedSignIn(oauth: boolean): void {
+  showNotice((sentence) => {
+    if (oauth) {
+      const link = document.createElement("a");
+      link.href = `/auth/login?redirect=${encodeURIComponent(location.pathname + location.search)}`;
+      link.textContent = "Sign in to open this workspace";
+      sentence.append(link, ".");
+    } else {
+      sentence.textContent =
+        "Sign in with Cloudflare Access or your workspace identity to open Quadratique.";
+    }
+  });
+}
+
+function startHosted(oauth: boolean): void {
+  let end = (): boolean => true;
+  const unauthorized = (): void => {
+    if (end()) {
+      showHostedSignIn(oauth);
+    }
+  };
+  const wsTicket = async (): Promise<string> => {
+    const res = await fetch("/auth/ws-ticket", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    if (res.status === 401) {
+      unauthorized();
+      throw new Error("Unauthorized.");
+    }
+    if (!res.ok) {
+      throw new Error(`ws-ticket failed (${String(res.status)})`);
+    }
+    const body = (await res.json()) as { ticket?: unknown };
+    if (typeof body.ticket !== "string" || body.ticket.length === 0) {
+      throw new Error("Invalid ws-ticket response.");
+    }
+    return body.ticket;
+  };
+  end = mountApp(() => "", unauthorized, wsTicket);
+}
+
+function startLocalPairing(initialCode: string | undefined): void {
+  const pairing = createActor(
+    pairingMachine(
+      {
+        redeem: async (pairCode) => await redeem(location.origin, pairCode),
+        save: tokens.save,
+        drop: tokens.drop,
+        open: openApp,
+      },
+      { code: initialCode, saved: tokens.saved() },
+    ),
+  );
+  pairing.subscribe((snapshot) => {
+    if (snapshot.matches("unpaired") || snapshot.matches("refused")) {
+      showNotPaired();
+    }
+  });
+  // Another tab that pairs, or that drops a refused token, changes the saved token: this tab follows.
+  window.addEventListener("storage", (event) => {
+    if (event.key !== TOKEN_KEY && event.key !== null) {
+      return;
+    }
+    const token = tokens.saved();
+    pairing.send(token === undefined ? { type: "cleared" } : { type: "stored", token });
+  });
+  // A link of quadratique server pair opened in a tab that shows this address already changes only the fragment.
+  window.addEventListener("hashchange", () => {
+    const next = takeCode(window);
+    if (next !== undefined) {
+      // The router read the address with the code in it: it reads it again without.
+      router.replace(location.pathname + location.search + location.hash);
+      pairing.send({ type: "code", code: next });
+    }
+  });
+  pairing.start();
+}
+
+async function boot(): Promise<void> {
+  if (code !== undefined || tokens.saved() !== undefined) {
+    startLocalPairing(code);
     return;
   }
-  const token = tokens.saved();
-  pairing.send(token === undefined ? { type: "cleared" } : { type: "stored", token });
-});
-// A link of quadratique server pair opened in a tab that shows this address already changes only the fragment.
-window.addEventListener("hashchange", () => {
-  const next = takeCode(window);
-  if (next !== undefined) {
-    // The router read the address with the code in it: it reads it again without.
-    router.replace(location.pathname + location.search + location.hash);
-    pairing.send({ type: "code", code: next });
-  }
-});
-pairing.start();
+  try {
+    const res = await fetch("/auth/session", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
+    if (res.ok) {
+      const status = (await res.json()) as SessionStatus;
+      if (status.hosted === true) {
+        if (status.authenticated === true) {
+          startHosted(status.oauth === true);
+        } else {
+          showHostedSignIn(status.oauth === true);
+        }
+        return;
+      }
+    }
+  } catch {}
+  startLocalPairing(undefined);
+}
+
+void boot();

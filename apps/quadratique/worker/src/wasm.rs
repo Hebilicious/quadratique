@@ -8,8 +8,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, StatusCode,
 use quadratique_core::app::application;
 use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse};
 use quadratique_core::hosted::config::{
-    parse_bool, parse_cf_access, parse_forge, parse_int, parse_oauth, parse_public_origin,
-    validate_auth_modes,
+    parse_bool, parse_bootstrap_token, parse_cf_access, parse_forge, parse_int, parse_oauth,
+    parse_public_origin, validate_auth_modes,
 };
 use quadratique_core::hosted::web::{
     STATIC_SECURITY_HEADERS, WEB_BASE, WEBMCP_BASE, is_deep_link, static_cache_control,
@@ -208,9 +208,7 @@ impl WsSocket for CloudflareWsSocket {
     }
 
     fn set_raw_attachment(&self, raw: &str) -> std::result::Result<(), String> {
-        self.ws
-            .serialize_attachment(&raw.to_owned())
-            .map_err(|e| e.to_string())
+        self.ws.serialize_attachment(raw).map_err(|e| e.to_string())
     }
 }
 
@@ -277,7 +275,13 @@ fn parse_worker_config(
         .map(|cf| cf.into_config(Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>));
     let oauth = parse_oauth(&env_str, None)?
         .map(|oa| oa.into_config(Arc::clone(&fetch_client) as Arc<dyn OAuthHttpClient>));
-    validate_auth_modes(cf_access.is_some(), oauth.is_some(), allow_token_only)?;
+    let bootstrap_token = parse_bootstrap_token(&env_str, None)?;
+    validate_auth_modes(
+        cf_access.is_some(),
+        oauth.is_some(),
+        allow_token_only,
+        bootstrap_token.is_some(),
+    )?;
 
     let reconcile_secs = env_str("QUADRATIQUE_RECONCILE_INTERVAL_SECS")?
         .map(|raw| parse_int("QUADRATIQUE_RECONCILE_INTERVAL_SECS", &raw))
@@ -302,6 +306,7 @@ fn parse_worker_config(
             public_origin,
             cf_access,
             oauth,
+            bootstrap_token,
             device_poll_interval_secs,
             forge,
         },
@@ -309,17 +314,17 @@ fn parse_worker_config(
     ))
 }
 
+type LoadedEngine = (Arc<WorkspaceEngine<DoSqlBackend>>, Option<Duration>);
+
 #[durable_object]
 pub struct WorkspaceDo {
     host: Arc<CloudflareDoHost>,
     env: Env,
-    engine: AsyncMutex<Option<(Arc<WorkspaceEngine<DoSqlBackend>>, Option<Duration>)>>,
+    engine: AsyncMutex<Option<LoadedEngine>>,
 }
 
 impl WorkspaceDo {
-    async fn ensure_engine(
-        &self,
-    ) -> Result<(Arc<WorkspaceEngine<DoSqlBackend>>, Option<Duration>)> {
+    async fn ensure_engine(&self) -> Result<LoadedEngine> {
         let mut guard = self.engine.lock().await;
         if let Some(existing) = guard.as_ref() {
             return Ok(existing.clone());
@@ -462,6 +467,10 @@ fn request_parts(req: &Request) -> Result<http::request::Parts> {
             HeaderName::from_bytes(name.as_bytes()),
             HeaderValue::from_str(&value),
         ) {
+            // Cloudflare Workers owns response compression and treats Response::from_bytes as unencoded unless encodeBody: "manual".
+            if hn == header::ACCEPT_ENCODING {
+                continue;
+            }
             headers_map.append(hn, hv);
         }
     }

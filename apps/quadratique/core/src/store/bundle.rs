@@ -88,7 +88,9 @@ impl Bundle {
         Ok(())
     }
 
-    pub fn read_jsonl<R: BufRead>(reader: R) -> Result<Self, StoreError> {
+    pub fn read_header<R: BufRead>(
+        reader: R,
+    ) -> Result<(BundleMeta, FullState, std::io::Lines<R>), StoreError> {
         let mut lines = reader.lines();
         let BundleRecord::Meta(meta) = read_record(&mut lines, "bundle is empty")? else {
             return Err(StoreError::Bundle(
@@ -116,6 +118,11 @@ impl Bundle {
             ));
         };
         let state = FullState::try_from(*state_record)?;
+        Ok((meta, state, lines))
+    }
+
+    pub fn read_jsonl<R: BufRead>(reader: R) -> Result<Self, StoreError> {
+        let (meta, state, lines) = Self::read_header(reader)?;
 
         let mut events = Vec::with_capacity(meta.event_count);
         for line in lines {

@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::BoxStream;
 
+use super::bundle::Bundle;
 use super::error::StoreError;
 use super::snapshot::BoardSnapshot;
+use super::transfer::{ExportReport, ImportReport, VerifyReport};
 use super::tx::Tx;
 use super::types::{AsOf, Call, Commit, Written};
 use super::view::View;
@@ -227,18 +229,12 @@ pub type ReadWork = Box<dyn for<'c> FnOnce(&View<'c>) -> Result<(), StoreError> 
 
 pub type BackendWork = Box<dyn FnOnce(&dyn SqlBackend) -> Result<(), StoreError> + Send + 'static>;
 
-pub trait StoreDriver: Send + Sync {
-    fn write_erased<'a>(
-        &'a self,
-        call: Call,
-        work: WriteWork,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Commit>, StoreError>> + Send + 'a>>;
+pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, StoreError>> + Send + 'a>>;
 
-    fn read_erased<'a>(
-        &'a self,
-        as_of: AsOf,
-        work: ReadWork,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
+pub trait StoreDriver: Send + Sync {
+    fn write_erased<'a>(&'a self, call: Call, work: WriteWork) -> DriverFuture<'a, Option<Commit>>;
+
+    fn read_erased<'a>(&'a self, as_of: AsOf, work: ReadWork) -> DriverFuture<'a, ()>;
 
     fn subscribe(&self) -> CommitReceiver;
 
@@ -248,19 +244,27 @@ pub trait StoreDriver: Send + Sync {
         None
     }
 
-    fn unversioned_read_erased<'a>(
-        &'a self,
-        work: BackendWork,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    fn unversioned_read_erased<'a>(&'a self, work: BackendWork) -> DriverFuture<'a, ()> {
         let _ = work;
         Box::pin(async { Err(StoreError::Closed) })
     }
 
-    fn unversioned_write_erased<'a>(
-        &'a self,
-        work: BackendWork,
-    ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
+    fn unversioned_write_erased<'a>(&'a self, work: BackendWork) -> DriverFuture<'a, ()> {
         let _ = work;
+        Box::pin(async { Err(StoreError::Closed) })
+    }
+
+    fn export_bundle<'a>(&'a self, gzip: bool) -> DriverFuture<'a, (Vec<u8>, ExportReport)> {
+        let _ = gzip;
+        Box::pin(async { Err(StoreError::Closed) })
+    }
+
+    fn import_bundle<'a>(&'a self, bundle: Bundle, force: bool) -> DriverFuture<'a, ImportReport> {
+        let _ = (bundle, force);
+        Box::pin(async { Err(StoreError::Closed) })
+    }
+
+    fn verify_bundle<'a>(&'a self) -> DriverFuture<'a, VerifyReport> {
         Box::pin(async { Err(StoreError::Closed) })
     }
 }
@@ -353,6 +357,22 @@ impl Store {
 
     pub fn history_store(&self) -> Option<Arc<dyn HistoryStore>> {
         self.driver.history_store()
+    }
+
+    pub async fn export_bundle(&self, gzip: bool) -> Result<(Vec<u8>, ExportReport), StoreError> {
+        self.driver.export_bundle(gzip).await
+    }
+
+    pub async fn import_bundle(
+        &self,
+        bundle: Bundle,
+        force: bool,
+    ) -> Result<ImportReport, StoreError> {
+        self.driver.import_bundle(bundle, force).await
+    }
+
+    pub async fn verify_bundle(&self) -> Result<VerifyReport, StoreError> {
+        self.driver.verify_bundle().await
     }
 }
 

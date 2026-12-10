@@ -98,13 +98,37 @@ pub fn validate_auth_modes(
     has_cf_access: bool,
     has_oauth: bool,
     allow_token_only: bool,
+    has_bootstrap_token: bool,
 ) -> Result<(), String> {
-    if !has_cf_access && !has_oauth && !allow_token_only {
+    if !has_cf_access && !has_oauth && !allow_token_only && !has_bootstrap_token {
         return Err(
-            "hosted server requires Cloudflare Access, built-in OAuth, or explicit --allow-token-only / QUADRATIQUE_ALLOW_TOKEN_ONLY=true".into(),
+            "hosted server requires Cloudflare Access, built-in OAuth, a bootstrap token, or explicit --allow-token-only / QUADRATIQUE_ALLOW_TOKEN_ONLY=true".into(),
         );
     }
     Ok(())
+}
+
+pub fn parse_bootstrap_token(
+    env_str: &impl Fn(&str) -> Result<Option<String>, String>,
+    read_file: Option<SecretFileReader<'_>>,
+) -> Result<Option<String>, String> {
+    let Some(token) = read_secret(
+        env_str,
+        read_file,
+        "QUADRATIQUE_BOOTSTRAP_TOKEN",
+        "QUADRATIQUE_BOOTSTRAP_TOKEN_FILE",
+    )?
+    else {
+        return Ok(None);
+    };
+    let trimmed = token.trim().to_owned();
+    if trimmed.len() < 16 || trimmed.chars().any(char::is_whitespace) {
+        return Err(
+            "QUADRATIQUE_BOOTSTRAP_TOKEN(_FILE) must be at least 16 non-whitespace characters"
+                .into(),
+        );
+    }
+    Ok(Some(trimmed))
 }
 
 pub fn parse_public_origin(raw: &str) -> Result<Origin, String> {

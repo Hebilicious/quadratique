@@ -103,9 +103,6 @@ impl ForgeHarness {
     where
         F: Fn(&ForgeHttpRequest) -> ForgeHttpResponse + Send + Sync + 'static,
     {
-        let home = private_home();
-        let store = Store::open(home.path().join("workspace.sqlite")).expect("open store");
-        let mock = MockForge::new(responder);
         let credentials = ForgeCredentials::default()
             .with_token(
                 "github.com",
@@ -131,6 +128,20 @@ impl ForgeHarness {
                 "https://api.bitbucket.org/2.0",
                 "bb-tok",
             );
+        Self::start_with_credentials(credentials, secrets, responder).await
+    }
+
+    async fn start_with_credentials<F>(
+        credentials: ForgeCredentials,
+        secrets: ForgeWebhookSecrets,
+        responder: F,
+    ) -> Self
+    where
+        F: Fn(&ForgeHttpRequest) -> ForgeHttpResponse + Send + Sync + 'static,
+    {
+        let home = private_home();
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("open store");
+        let mock = MockForge::new(responder);
         let forge = Arc::new(ForgeService::new(
             store.clone().into(),
             mock.clone(),
@@ -145,6 +156,7 @@ impl ForgeHarness {
             oauth: None,
             data_folder: Some(home.path().to_path_buf()),
             device_poll_interval_secs: None,
+            bootstrap_token: None,
             forge: Some(Arc::clone(&forge)),
         };
         let app = application().expect("app");
@@ -1959,4 +1971,62 @@ async fn hardened_webhooks_concurrency_rewind_guard_and_hybrid_remote_repos() {
             }],
         })
     );
+}
+
+#[tokio::test]
+async fn webhook_only_deployment_settles_merge_without_forge_api_token() {
+    let secrets = ForgeWebhookSecrets {
+        github: Some("gh-sec".into()),
+        ..ForgeWebhookSecrets::default()
+    };
+    let harness =
+        ForgeHarness::start_with_credentials(ForgeCredentials::default(), secrets, |req| {
+            panic!(
+                "webhook-only forge must not call API: {} {}",
+                req.method, req.url
+            );
+        })
+        .await;
+
+    let remote = "https://github.com/org/webhook-only";
+    harness.create_standard_project("WHO", remote).await;
+    let issue = harness.create_issue("WHO", "Land via push webhook").await;
+    let agent = harness.agent_client("feat-who", remote, None);
+    call(&agent, "issue.claim", json!({ "issue": issue }))
+        .await
+        .unwrap();
+    call(
+        &agent,
+        "issue.finish",
+        json!({ "issue": issue, "evidence": "ok" }),
+    )
+    .await
+    .unwrap();
+
+    let head = sha(77);
+    let delivery = harness
+        .send_github(
+            "push",
+            "who-1",
+            json!({
+                "ref": "refs/heads/main",
+                "before": sha(76),
+                "after": head,
+                "repository": { "html_url": remote },
+                "commits": [{ "id": head, "message": format!("Merge PR\n\nRefs: {issue}") }]
+            }),
+        )
+        .await;
+    assert_eq!(delivery.status, 200, "{}", delivery.body);
+    let report: Value = serde_json::from_str(&delivery.body).unwrap();
+    assert_eq!(report["landedCommits"], 1);
+
+    let shown = call(
+        &harness.human_client(),
+        "issue.get",
+        json!({ "issue": issue }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown["issue"]["status"], "merged");
 }

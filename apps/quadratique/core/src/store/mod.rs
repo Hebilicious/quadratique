@@ -24,6 +24,7 @@ pub use backend::{
     SqlBackend, SqlRow, SqlValue, Store, StoreDriver, StoredEvent, TxControl, TxFailure, WriteWork,
     in_transaction, read_head_seq,
 };
+pub use bundle::Bundle;
 pub use core::StoreCore;
 pub use delta::{
     BoardSnapshotState, ChangedDelta, DeltaEntry, IssueDelta, IssueSnapshot, ProjectDelta,
@@ -32,7 +33,11 @@ pub use error::{Kind, StoreError};
 pub use git::{ClaimStart, ClaimedWork, GitLanding, GitWatch, GitWork};
 pub use migrate::SCHEMA_VERSION;
 pub use saved_views::{SavedViewList, SavedViewRecord};
-pub use transfer::{ExportReport, ImportReport, VerifyReport};
+pub use transfer::{
+    ExportReport, ImportReport, MAX_IMPORT_COMPRESSED_BYTES, MAX_IMPORT_UNCOMPRESSED_BYTES,
+    VerifyReport, export_backend_bytes, export_summary_from_jsonl, gunzip_limited, gzip_bytes,
+    is_gzip_bytes, prepare_import_bytes, replace_backend_with_bundle,
+};
 pub use tx::Tx;
 pub use types::{
     AsOf, AssigneeFilter, Author, Call, Change, Claim, ClaimFilter, ColumnFilter, Commit,

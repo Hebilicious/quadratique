@@ -16,6 +16,7 @@ export class Server extends Context.Service<
 export interface Access {
   readonly token: () => string;
   readonly unauthorized: () => void;
+  readonly wsTicket?: () => Promise<string>;
 }
 
 /**
@@ -33,8 +34,15 @@ export function serverLayer(
     new Headers(init?.headers).forEach((value, name) => {
       headers.set(name, value);
     });
-    headers.set("Authorization", `Bearer ${access.token()}`);
-    const answer = await globalThis.fetch(input, { ...init, headers });
+    const token = access.token();
+    if (token.length > 0) {
+      headers.set("Authorization", `Bearer ${token}`);
+    }
+    const answer = await globalThis.fetch(input, {
+      ...init,
+      headers,
+      credentials: token.length > 0 ? (init?.credentials ?? "same-origin") : "same-origin",
+    });
     if (answer.status === 401) {
       access.unauthorized();
     }
