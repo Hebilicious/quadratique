@@ -12,6 +12,7 @@ pub struct View<'c> {
     pub(crate) connection: &'c Connection,
     at: Option<At>,
     v6: bool,
+    v7: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,7 @@ pub(crate) struct At {
     pub(crate) hash: String,
     pub(crate) seq: i64,
     pub(crate) v6: bool,
+    pub(crate) v7: bool,
 }
 
 const LEGACY_ISSUE_COLUMNS: &str = "i.id, i.project, i.number, i.title, i.status, s.category, i.priority, \
@@ -33,30 +35,45 @@ const V6_ISSUE_COLUMNS: &str = "p.key || '-' || i.number, p.key, i.number, i.tit
      i.claim_branch, i.claim_worktree, i.claim_since, i.revision, i.created_by, i.created_at, \
      i.updated_at, i.id, i.project_id";
 
-pub(crate) const V6_MIGRATION_WHERE: &str = "substr(message, 1, 15) = 'store.migrate' || char(10, 10) \
-     AND json_extract(substr(message, 16), '$.operation') = 'store.migrate' \
-     AND substr(json_extract(substr(message, 16), '$.reason'), 1, 17) = 'schema version 6:'";
+pub(crate) fn migration_where(version: usize) -> String {
+    let prefix = format!("schema version {version}:");
+    let len = prefix.len();
+    format!(
+        "substr(message, 1, 15) = 'store.migrate' || char(10, 10) \
+         AND json_extract(substr(message, 16), '$.operation') = 'store.migrate' \
+         AND substr(json_extract(substr(message, 16), '$.reason'), 1, {len}) = '{prefix}'"
+    )
+}
 
-pub(crate) fn is_v6_migration(operation: &str, reason: Option<&str>) -> bool {
+pub(crate) fn is_schema_crossing(operation: &str, reason: Option<&str>) -> bool {
     operation == "store.migrate"
-        && reason.is_some_and(|reason| reason.starts_with("schema version 6:"))
+        && reason.is_some_and(|reason| {
+            reason.starts_with("schema version 6:") || reason.starts_with("schema version 7:")
+        })
 }
 
 pub(crate) fn commit_is_v6(connection: &Connection, hash: &str) -> bool {
-    let Ok(true) = schema_version(connection).map(|version| version >= 6) else {
+    commit_is_at_least(connection, hash, 6)
+}
+
+pub(crate) fn commit_is_v7(connection: &Connection, hash: &str) -> bool {
+    commit_is_at_least(connection, hash, 7)
+}
+
+fn commit_is_at_least(connection: &Connection, hash: &str, version: usize) -> bool {
+    let Ok(true) = schema_version(connection).map(|current| current >= version as i64) else {
         return false;
     };
-    let m6_seq = query_one(
+    let where_clause = migration_where(version);
+    let migration_seq = query_one(
         connection,
-        &format!(
-            "SELECT seq FROM commit_index WHERE {V6_MIGRATION_WHERE} ORDER BY seq ASC LIMIT 1"
-        ),
+        &format!("SELECT seq FROM commit_index WHERE {where_clause} ORDER BY seq ASC LIMIT 1"),
         &[],
     )
     .ok()
     .flatten()
     .map(|row| Cells(&row).int(0));
-    let Some(m6_seq) = m6_seq else {
+    let Some(migration_seq) = migration_seq else {
         return false;
     };
     match query_one(
@@ -68,18 +85,33 @@ pub(crate) fn commit_is_v6(connection: &Connection, hash: &str) -> bool {
     .flatten()
     .map(|row| Cells(&row).int(0))
     {
-        Some(seq) => seq >= m6_seq,
+        Some(seq) => seq >= migration_seq,
         None => true,
     }
 }
 
 impl<'c> View<'c> {
     pub(crate) fn now(connection: &'c Connection) -> View<'c> {
-        let v6 = schema_version(connection).unwrap_or(0) >= 6;
+        let version = schema_version(connection).unwrap_or(0);
         View {
             connection,
             at: None,
+            v6: version >= 6,
+            v7: version >= 7,
+        }
+    }
+
+    pub(crate) fn at_hash(connection: &'c Connection, hash: &str, v6: bool, v7: bool) -> View<'c> {
+        View {
+            connection,
+            at: Some(At {
+                hash: hash.to_owned(),
+                seq: 0,
+                v6,
+                v7,
+            }),
             v6,
+            v7,
         }
     }
 
@@ -92,15 +124,27 @@ impl<'c> View<'c> {
             AsOf::Commit(prefix) => Some(commit_with_prefix(connection, prefix)?),
             AsOf::Time(time) => Some(commit_at_time(connection, time)?),
         };
-        let v6 = match &at {
-            None => schema_version(connection)? >= 6,
-            Some(at) => at.v6,
+        let (v6, v7) = match &at {
+            None => {
+                let version = schema_version(connection)?;
+                (version >= 6, version >= 7)
+            }
+            Some(at) => (at.v6, at.v7),
         };
-        Ok(View { connection, at, v6 })
+        Ok(View {
+            connection,
+            at,
+            v6,
+            v7,
+        })
     }
 
     pub(crate) fn is_v6(&self) -> bool {
         self.v6
+    }
+
+    pub(crate) fn is_v7(&self) -> bool {
+        self.v7
     }
 
     pub fn commit(&self) -> Option<&str> {
@@ -291,6 +335,10 @@ impl<'c> View<'c> {
         let Some(project_id) = self.resolve_project_id(key)? else {
             return Ok(None);
         };
+        self.project_by_id(project_id)
+    }
+
+    pub(crate) fn project_by_id(&self, project_id: i64) -> Result<Option<Project>, StoreError> {
         self.projects_where("p.id = ?", &[project_id.into()])
             .map(|projects| projects.into_iter().next())
     }
@@ -996,12 +1044,16 @@ impl<'c> View<'c> {
     }
 
     pub fn graph(&self) -> Result<Graph, StoreError> {
-        let select = if self.v6 {
+        let select = if self.v7 {
             "SELECT p.key || '-' || i.number, \
              CASE WHEN p_par.key IS NOT NULL THEN p_par.key || '-' || par.number ELSE NULL END, \
-             i.status, s.category, p.key, i.claim_branch"
+             i.status, s.category, p.key, i.claim_branch, i.last_claim_branch"
+        } else if self.v6 {
+            "SELECT p.key || '-' || i.number, \
+             CASE WHEN p_par.key IS NOT NULL THEN p_par.key || '-' || par.number ELSE NULL END, \
+             i.status, s.category, p.key, i.claim_branch, NULL"
         } else {
-            "SELECT i.id, i.parent, i.status, s.category, i.project, i.claim_branch"
+            "SELECT i.id, i.parent, i.status, s.category, i.project, i.claim_branch, NULL"
         };
         let issues_sql = format!("{select} FROM {} ORDER BY i.id", self.issue_source());
         let links_sql = self.relation_display_sql("relations", "", "");
@@ -1017,6 +1069,7 @@ impl<'c> View<'c> {
                     category: cells.opt_text(3),
                     project: cells.text(4),
                     claim_branch: cells.opt_text(5),
+                    last_claim_branch: cells.opt_text(6),
                 }
             })
             .collect();
@@ -1033,6 +1086,10 @@ impl<'c> View<'c> {
             })
             .collect();
         Ok(Graph { issues, links })
+    }
+
+    pub fn commit_seq_by_prefix(&self, prefix: &str) -> Result<Option<i64>, StoreError> {
+        Ok(commit_row_by_prefix(self.connection, prefix)?.map(|row| Cells(&row).int(0)))
     }
 }
 
@@ -1109,23 +1166,33 @@ fn last_indexed_when_behind_head(connection: &Connection) -> Result<Option<At>, 
     }
 }
 
-fn commit_with_prefix(connection: &Connection, prefix: &str) -> Result<At, StoreError> {
-    let unknown = || StoreError::UnknownCommit(prefix.to_owned());
-    let well_formed = (7..=64).contains(&prefix.len())
+fn is_valid_commit_prefix(prefix: &str) -> bool {
+    (7..=64).contains(&prefix.len())
         && prefix
             .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !well_formed {
-        return Err(unknown());
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn commit_row_by_prefix(connection: &Connection, prefix: &str) -> Result<Option<Row>, StoreError> {
+    if !is_valid_commit_prefix(prefix) {
+        return Ok(None);
     }
     let rows = query(
         connection,
         "SELECT seq, hash FROM commit_index WHERE substr(hash, 1, ?) = ? LIMIT 2",
         &[Value::from(prefix.len() as i64), prefix.into()],
     )?;
-    match rows.as_slice() {
-        [row] => Ok(at_from_row(connection, row)),
-        _ => Err(unknown()),
+    if rows.len() == 1 {
+        Ok(rows.into_iter().next())
+    } else {
+        Ok(None)
+    }
+}
+
+fn commit_with_prefix(connection: &Connection, prefix: &str) -> Result<At, StoreError> {
+    match commit_row_by_prefix(connection, prefix)? {
+        Some(row) => Ok(at_from_row(connection, &row)),
+        None => Err(StoreError::UnknownCommit(prefix.to_owned())),
     }
 }
 
@@ -1153,10 +1220,11 @@ fn at_from_row(connection: &Connection, row: &Row) -> At {
     let seq = cells.int(0);
     let hash = cells.text(1);
     let v6 = commit_is_v6(connection, &hash);
-    At { seq, hash, v6 }
+    let v7 = commit_is_v7(connection, &hash);
+    At { seq, hash, v6, v7 }
 }
 
-fn parse_issue_key_number(id: &str) -> Option<(&str, i64)> {
+pub(crate) fn parse_issue_key_number(id: &str) -> Option<(&str, i64)> {
     let (key, number) = id.rsplit_once('-')?;
     if number.is_empty()
         || number.starts_with('0')

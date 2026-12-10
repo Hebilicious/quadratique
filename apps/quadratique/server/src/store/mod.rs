@@ -1,4 +1,5 @@
 mod clock;
+mod delta;
 mod engine;
 mod error;
 mod git;
@@ -14,6 +15,9 @@ mod types;
 mod view;
 mod writer;
 
+pub use delta::{
+    BoardSnapshotState, ChangedDelta, DeltaEntry, IssueDelta, IssueSnapshot, ProjectDelta,
+};
 pub use engine::{canonical_folder, refuse_git_work_tree};
 pub use error::{Kind, StoreError};
 pub use git::{ClaimStart, ClaimedWork, GitLanding, GitWatch, GitWork};

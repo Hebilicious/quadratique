@@ -1,12 +1,12 @@
 use super::clock::Clock;
 use super::engine::{Cells, query_one};
 use super::error::StoreError;
-use super::index::{self, Subjects};
+use super::index;
 use super::message::{Message, committer};
 use super::migrate::{self, Migration, Version, schema_version};
 use super::tx::Tx;
 use super::types::{Author, Call, Commit, Written};
-use super::view::{View, is_v6_migration};
+use super::view::View;
 use doltlite::{Connection, Value};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -185,6 +185,9 @@ impl Writer {
             .reason(format!("schema version {version}: {}", migration.name));
         self.write(&call, |tx: &mut Tx<'_>| {
             tx.connection.execute_batch(migration.sql)?;
+            if version == 7 {
+                backfill_hot_columns(tx)?;
+            }
             tx.connection
                 .execute_batch(&format!("PRAGMA user_version = {version}"))
                 .map_err(StoreError::from)
@@ -202,6 +205,7 @@ impl Writer {
                 let message = Message::decode(&recorded.message)?;
                 let (issues, projects) = recorded.subjects.display(&self.connection)?;
                 Ok(Commit {
+                    seq: recorded.seq,
                     hash: recorded.hash,
                     at: message.at,
                     author: message.actor,
@@ -211,6 +215,7 @@ impl Writer {
                     worktree: message.worktree,
                     issues,
                     projects,
+                    delta: recorded.delta,
                 })
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
@@ -309,10 +314,24 @@ impl Writer {
         E: From<StoreError>,
         F: for<'c> FnOnce(&mut Tx<'c>) -> Result<T, E>,
     {
-        let mut tx = Tx::new(View::now(&self.connection), at.to_owned());
+        let next_seq = self.next_seq()?;
+        let mut tx = Tx::new(View::now(&self.connection), at.to_owned(), next_seq);
         let value = work(&mut tx)?;
         let reason = tx.finish()?;
         Ok((value, reason))
+    }
+
+    fn next_seq(&self) -> Result<i64, StoreError> {
+        if !self.has_commit_index()? {
+            return Ok(1);
+        }
+        Ok(query_one(
+            &self.connection,
+            "SELECT coalesce(max(seq), 0) + 1 FROM commit_index",
+            &[],
+        )?
+        .map(|row| Cells(&row).int(0))
+        .unwrap_or(1))
     }
 
     fn seal(&mut self, call: &Call, message: &str) -> Result<Option<Durable>, StoreError> {
@@ -346,24 +365,22 @@ impl Writer {
         }
         let first =
             query_one(&self.connection, "SELECT 1 FROM commit_index LIMIT 1", &[])?.is_none();
-        let v6 = schema_version(&self.connection)? >= 6;
-        let schema_crossing = is_v6_migration(&call.operation, call.reason.as_deref());
-        let subjects = if first || schema_crossing {
-            Subjects::empty(v6)
-        } else {
-            index::subjects(&self.connection, &durable.parent, &durable.hash)?
-        };
-        index::record(
+        let outcome = index::record_commit(
             &self.connection,
-            &durable.parent,
-            &durable.hash,
-            message,
-            at,
-            &subjects,
+            first,
+            &index::CommitMeta {
+                parent: &durable.parent,
+                hash: &durable.hash,
+                message,
+                at,
+                operation: &call.operation,
+                reason: call.reason.as_deref(),
+            },
         )?;
-        let (issues, projects) = subjects.display(&self.connection)?;
+        let (issues, projects) = outcome.subjects.display(&self.connection)?;
         self.connection.execute_batch("COMMIT")?;
         Ok(Commit {
+            seq: outcome.seq,
             hash: durable.hash.clone(),
             at: at.to_owned(),
             author: call.author.record().to_owned(),
@@ -373,6 +390,7 @@ impl Writer {
             worktree: call.worktree.clone(),
             issues,
             projects,
+            delta: outcome.delta,
         })
     }
 
@@ -387,6 +405,44 @@ impl Writer {
     fn rollback(&self) {
         let _ = self.connection.execute_batch("ROLLBACK");
     }
+}
+
+fn backfill_hot_columns(tx: &Tx<'_>) -> Result<(), StoreError> {
+    for row in tx.rows("SELECT id, key FROM projects", &[])? {
+        let cells = Cells(&row);
+        let project_id = cells.int(0);
+        let key = cells.text(1);
+        if let Some(since) = tx.bound_since(&key)? {
+            super::engine::execute(
+                tx.connection,
+                "UPDATE projects SET bound_since = ? WHERE id = ?",
+                &[since.into(), project_id.into()],
+            )?;
+        }
+    }
+    for row in tx.rows(
+        "SELECT i.id, p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id",
+        &[],
+    )? {
+        let cells = Cells(&row);
+        let issue_id = cells.int(0);
+        let display_id = cells.text(1);
+        let last_claim = tx.last_claim(&display_id)?;
+        let last_landing = tx.last_landing(&display_id)?;
+        if last_claim.is_some() || last_landing.is_some() {
+            let (branch, claim_seq) = match last_claim {
+                Some((branch, seq)) => (Value::from(branch), Value::from(seq)),
+                None => (Value::Null, Value::Null),
+            };
+            let landing_seq = last_landing.map_or(Value::Null, Value::from);
+            super::engine::execute(
+                tx.connection,
+                "UPDATE issues SET last_claim_branch = ?, last_claim_seq = ?, last_landing_seq = ? WHERE id = ?",
+                &[branch, claim_seq, landing_seq, issue_id.into()],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

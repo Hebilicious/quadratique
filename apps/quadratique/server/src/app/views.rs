@@ -1,8 +1,6 @@
 //! The human's saved views of the web app. The web target's caller is always the human, so the
 //! views of a data folder are the human's.
 
-use std::sync::Arc;
-
 use acid_cat_core::{CapabilityDefinition, Defect, Emitted, EventDefinition, Subscription};
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -13,7 +11,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{Context, Refused, emitted, finish, finish_without_failures, model};
 use crate::catalog::{self, ViewRenameInput, ViewSaveInput};
 use crate::domain::Actor;
-use crate::store::{AsOf, Commit, Kind, SavedViewRecord, Tx, View};
+use crate::store::{AsOf, Commit, Kind, SavedViewList, SavedViewRecord, Tx, View};
 
 /// The catalog's maximum of saved views: every write and every `view.changed` carries all of them.
 const MOST_VIEWS: usize = 100;
@@ -44,12 +42,17 @@ pub(super) struct SavedViews {
     items: Vec<SavedView>,
 }
 
+impl From<SavedViewList> for SavedViews {
+    fn from(list: SavedViewList) -> SavedViews {
+        SavedViews {
+            revision: list.revision,
+            items: list.views.into_iter().map(SavedView::from).collect(),
+        }
+    }
+}
+
 fn saved_views(view: &View<'_>) -> Result<SavedViews, Refused> {
-    let list = view.saved_views()?;
-    Ok(SavedViews {
-        revision: list.revision,
-        items: list.views.into_iter().map(SavedView::from).collect(),
-    })
+    Ok(SavedViews::from(view.saved_views()?))
 }
 
 /// Names are the same when they are once trimmed and lowercased.
@@ -208,12 +211,10 @@ fn follow(
                 .boxed();
         }
     };
-    futures::stream::unfold((context, commits), |(context, mut commits)| async move {
+    futures::stream::unfold(commits, |mut commits| async move {
         let commit = next_view_commit(&mut commits).await?;
-        let emitted = occurrence(&context, commit)
-            .await
-            .map_err(|refused| Defect::new(format!("{refused:?}")));
-        Some((emitted, (context, commits)))
+        let emitted = occurrence(commit)?.map_err(|refused| Defect::new(format!("{refused:?}")));
+        Some((emitted, commits))
     })
     .boxed()
 }
@@ -230,24 +231,27 @@ async fn next_view_commit(commits: &mut broadcast::Receiver<Commit>) -> Option<C
     }
 }
 
-async fn occurrence(
-    context: &Arc<Context>,
-    commit: Commit,
-) -> Result<Emitted<ChangedPayload>, Refused> {
-    let views = context
-        .read(AsOf::Commit(commit.hash.clone()), saved_views)
-        .await?;
+fn occurrence(commit: Commit) -> Option<Result<Emitted<ChangedPayload>, Refused>> {
+    let list = commit
+        .delta
+        .as_ref()
+        .and_then(|delta| delta.saved_views.clone())?;
+    let views = SavedViews::from(list);
+    let author = match model::actor(&commit.author) {
+        Ok(author) => author,
+        Err(err) => return Some(Err(err)),
+    };
     let payload = ChangedPayload {
-        author: model::actor(&commit.author)?,
+        author,
         commit: commit.hash.clone(),
         at: commit.at.clone(),
         operation: commit.operation,
         revision: views.revision,
         items: views.items,
     };
-    Ok(Emitted::new(payload)
+    Some(Ok(Emitted::new(payload)
         .event_id(&commit.hash)
-        .timestamp(&commit.at))
+        .timestamp(&commit.at)))
 }
 
 #[cfg(test)]

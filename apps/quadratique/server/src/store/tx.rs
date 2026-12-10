@@ -12,6 +12,7 @@ use std::ops::Deref;
 pub struct Tx<'c> {
     view: View<'c>,
     now: String,
+    next_seq: i64,
     created: BTreeSet<i64>,
     revised: BTreeSet<i64>,
     reason: Option<String>,
@@ -26,14 +27,19 @@ impl<'c> Deref for Tx<'c> {
 }
 
 impl<'c> Tx<'c> {
-    pub(crate) fn new(view: View<'c>, now: String) -> Tx<'c> {
+    pub(crate) fn new(view: View<'c>, now: String, next_seq: i64) -> Tx<'c> {
         Tx {
             view,
             now,
+            next_seq,
             created: BTreeSet::new(),
             revised: BTreeSet::new(),
             reason: None,
         }
+    }
+
+    pub(crate) fn next_seq(&self) -> i64 {
+        self.next_seq
     }
 
     /// Replaces the reason of the call for this write's commit, once the write has read what
@@ -50,14 +56,20 @@ impl<'c> Tx<'c> {
         execute(self.view.connection, sql, params)
     }
 
-    /// Ends the write: the reason it set, if any.
-    pub(crate) fn finish(self) -> Result<Option<String>, StoreError> {
+    pub fn flush_revisions(&mut self) -> Result<(), StoreError> {
         for id in self.revised.difference(&self.created) {
             self.execute(
                 "UPDATE issues SET revision = revision + 1, updated_at = ? WHERE id = ?",
                 &[self.now.as_str().into(), (*id).into()],
             )?;
         }
+        self.revised.clear();
+        Ok(())
+    }
+
+    /// Ends the write: the reason it set, if any.
+    pub(crate) fn finish(mut self) -> Result<Option<String>, StoreError> {
+        self.flush_revisions()?;
         Ok(self.reason)
     }
 
@@ -74,18 +86,28 @@ impl<'c> Tx<'c> {
             self.refuse_bound_repository(None, repository)?;
         }
         let taken_from = self.take_or_reserve_key(&project.key, None, take_key)?;
-        self.execute(
+        let mut params = vec![
+            project.key.as_str().into(),
+            project.name.as_str().into(),
+            text_param(project.repository.as_deref()),
+            project.default_branch.as_str().into(),
+            canonical("moves", &project.workflow.moves)?.into(),
+            canonical("extra", &project.extra)?.into(),
+        ];
+        let sql = if self.is_v7() {
+            params.push(
+                project
+                    .repository
+                    .as_ref()
+                    .map_or(Value::Null, |_| Value::from(self.next_seq)),
+            );
+            "INSERT INTO projects (key, name, repository, default_branch, moves, extra, bound_since) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)"
+        } else {
             "INSERT INTO projects (key, name, repository, default_branch, moves, extra) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-            &[
-                project.key.as_str().into(),
-                project.name.as_str().into(),
-                text_param(project.repository.as_deref()),
-                project.default_branch.as_str().into(),
-                canonical("moves", &project.workflow.moves)?.into(),
-                canonical("extra", &project.extra)?.into(),
-            ],
-        )?;
+             VALUES (?, ?, ?, ?, ?, ?)"
+        };
+        self.execute(sql, &params)?;
         let project_id = self.connection.last_insert_rowid();
         self.write_statuses(project_id, &project.workflow)?;
         Ok(taken_from)
@@ -185,6 +207,19 @@ impl<'c> Tx<'c> {
         if let Some(Some(repository)) = &changes.repository {
             self.refuse_bound_repository(Some(project_id), repository)?;
         }
+        let repository_changed = if self.is_v7()
+            && let Some(next_repo) = &changes.repository
+        {
+            let current = self
+                .row(
+                    "SELECT repository FROM projects WHERE id = ?",
+                    &[project_id.into()],
+                )?
+                .and_then(|row| Cells(&row).opt_text(0));
+            current != *next_repo
+        } else {
+            false
+        };
         let extra = changes
             .extra
             .as_deref()
@@ -214,6 +249,15 @@ impl<'c> Tx<'c> {
                     &[value, project_id.into()],
                 )?;
             }
+        }
+        if repository_changed && let Some(next_repo) = &changes.repository {
+            let since = next_repo
+                .as_ref()
+                .map_or(Value::Null, |_| Value::from(self.next_seq));
+            self.execute(
+                "UPDATE projects SET bound_since = ? WHERE id = ?",
+                &[since, project_id.into()],
+            )?;
         }
         Ok(())
     }
@@ -461,18 +505,25 @@ impl<'c> Tx<'c> {
         worktree: &str,
     ) -> Result<bool, StoreError> {
         let issue_id = self.require_issue_id(id)?;
-        let won = self.execute(
+        let mut params = vec![
+            canonical("claim holder", holder)?.into(),
+            key.into(),
+            branch.into(),
+            worktree.into(),
+            self.now.as_str().into(),
+        ];
+        let sql = if self.is_v7() {
+            params.push(branch.into());
+            params.push(self.next_seq.into());
             "UPDATE issues SET claim_holder = ?, claim_key = ?, claim_branch = ?, claim_worktree = ?, \
-             claim_since = ? WHERE id = ? AND claim_holder IS NULL",
-            &[
-                canonical("claim holder", holder)?.into(),
-                key.into(),
-                branch.into(),
-                worktree.into(),
-                self.now.as_str().into(),
-                issue_id.into(),
-            ],
-        )? == 1;
+             claim_since = ?, last_claim_branch = ?, last_claim_seq = ? \
+             WHERE id = ? AND claim_holder IS NULL"
+        } else {
+            "UPDATE issues SET claim_holder = ?, claim_key = ?, claim_branch = ?, claim_worktree = ?, \
+             claim_since = ? WHERE id = ? AND claim_holder IS NULL"
+        };
+        params.push(issue_id.into());
+        let won = self.execute(sql, &params)? == 1;
         if won {
             self.revised.insert(issue_id);
         }

@@ -1728,3 +1728,323 @@ async fn the_stable_ids_migration_gives_projects_and_issues_stable_ids_and_keeps
     assert_eq!(checked.13[1].project.as_deref(), Some("NOPE"));
     assert!(checked.14 >= 5, "{}", checked.14);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migration_7_backfills_hot_columns_and_preserves_pre_v7_as_of() {
+    const BEFORE_HOT_COLUMNS: usize = 6;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let v6 = Store::open_with(&path, first_migrations(BEFORE_HOT_COLUMNS)).expect("the v6 store");
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    let mut initial = project("DEM");
+    initial.repository = Some("/repo/one".into());
+    let create_seq = v6
+        .write(Call::new(author.clone(), "project.create"), move |tx| {
+            tx.create_project(&initial)
+        })
+        .await
+        .expect("project DEM")
+        .commit
+        .expect("create commit")
+        .seq;
+    v6.write(Call::new(author.clone(), "issue.create"), |tx| {
+        tx.create_issue(&NewIssue {
+            project: "DEM".into(),
+            title: "First".into(),
+            status: "todo".into(),
+            created_by: r#"{"kind":"human","name":"sam"}"#.into(),
+            ..NewIssue::default()
+        })?;
+        tx.create_issue(&NewIssue {
+            project: "DEM".into(),
+            title: "Second".into(),
+            status: "todo".into(),
+            created_by: r#"{"kind":"human","name":"sam"}"#.into(),
+            ..NewIssue::default()
+        })
+    })
+    .await
+    .expect("issues created");
+    let claim_commit = v6
+        .write(Call::new(author.clone(), "issue.claim"), |tx| {
+            tx.take_claim(
+                "DEM-1",
+                r#"{"kind":"agent","name":"worker"}"#,
+                "worker",
+                "dem-1-work",
+                "/wt/1",
+            )
+        })
+        .await
+        .expect("claim DEM-1")
+        .commit
+        .expect("claim commit");
+    let pre_v7_before_rebind = claim_commit.hash.clone();
+    v6.write(Call::new(author.clone(), "issue.release"), |tx| {
+        tx.clear_claim("DEM-1")
+    })
+    .await
+    .expect("release DEM-1");
+    let rebind_commit = v6
+        .write(Call::new(author.clone(), "project.update"), |tx| {
+            tx.update_project(
+                "DEM",
+                &super::ProjectChanges {
+                    repository: Some(Some("/repo/two".into())),
+                    ..super::ProjectChanges::default()
+                },
+            )
+        })
+        .await
+        .expect("rebind DEM")
+        .commit
+        .expect("rebind commit");
+    let landing_commit = v6
+        .write(Call::new(author, "git.merged"), |tx| {
+            tx.record_git_landing(&super::GitLanding {
+                issue: "DEM-2".into(),
+                git_commit: "abc1234".into(),
+                project: "DEM".into(),
+                branch: Some("dem-2-branch".into()),
+                landed_in: "main9".into(),
+            })
+        })
+        .await
+        .expect("record landing")
+        .commit
+        .expect("landing commit");
+    let claim_seq = claim_commit.seq;
+    let rebind_seq = rebind_commit.seq;
+    let landing_seq = landing_commit.seq;
+    drop(v6);
+
+    let v7 = Store::open(&path).expect("v6 migrates cleanly to v7");
+    let (version, _, _) = version_and_head(&v7).await;
+    assert_eq!(version, super::SCHEMA_VERSION);
+
+    let (
+        raw_bound,
+        raw_claim,
+        raw_landing,
+        bound_since,
+        last_claim,
+        last_landing,
+        has_migrate_subject,
+    ) = v7
+        .read(AsOf::Now, |view| {
+            let bound_row = view
+                .row("SELECT bound_since FROM projects WHERE key = 'DEM'", &[])?
+                .expect("DEM project");
+            let issue1_row = view
+                .row(
+                    "SELECT i.last_claim_branch, i.last_claim_seq FROM issues i \
+                     JOIN projects p ON p.id = i.project_id WHERE p.key = 'DEM' AND i.number = 1",
+                    &[],
+                )?
+                .expect("DEM-1");
+            let issue2_row = view
+                .row(
+                    "SELECT i.last_landing_seq FROM issues i \
+                     JOIN projects p ON p.id = i.project_id WHERE p.key = 'DEM' AND i.number = 2",
+                    &[],
+                )?
+                .expect("DEM-2");
+            let history = view.history(&Subject::Board, None, 100)?;
+            let has_migrate = history
+                .items
+                .iter()
+                .any(|change| change.operation == "store.migrate");
+            Ok::<_, StoreError>((
+                super::engine::Cells(&bound_row).opt_int(0),
+                (
+                    super::engine::Cells(&issue1_row).opt_text(0),
+                    super::engine::Cells(&issue1_row).opt_int(1),
+                ),
+                super::engine::Cells(&issue2_row).opt_int(0),
+                view.bound_since("DEM")?,
+                view.last_claim("DEM-1")?,
+                view.last_landing("DEM-2")?,
+                has_migrate,
+            ))
+        })
+        .await
+        .expect("v7 read");
+
+    assert_eq!(raw_bound, Some(rebind_seq));
+    assert_eq!(raw_claim, (Some("dem-1-work".into()), Some(claim_seq)));
+    assert_eq!(raw_landing, Some(landing_seq));
+    assert_eq!(bound_since, Some(rebind_seq));
+    assert_eq!(last_claim, Some(("dem-1-work".into(), claim_seq)));
+    assert_eq!(last_landing, Some(landing_seq));
+    assert!(!has_migrate_subject);
+
+    let pre_v7_bound = v7
+        .read(AsOf::Commit(pre_v7_before_rebind), |view| {
+            view.bound_since("DEM")
+        })
+        .await
+        .expect("historical pre-v7 bound_since");
+    assert_eq!(pre_v7_bound, Some(create_seq));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hot_columns_track_live_writes_without_extra_revisions() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let store = Store::open(directory.path().join("workspace.sqlite")).expect("open v7 store");
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    let mut initial = project("DEM");
+    initial.repository = Some("/repo/a".into());
+    let create_seq = store
+        .write(Call::new(author.clone(), "project.create"), move |tx| {
+            tx.create_project(&initial)
+        })
+        .await
+        .expect("create DEM")
+        .commit
+        .expect("create commit")
+        .seq;
+
+    store
+        .write(Call::new(author.clone(), "issue.create"), |tx| {
+            tx.create_issue(&NewIssue {
+                project: "DEM".into(),
+                title: "One".into(),
+                status: "todo".into(),
+                created_by: r#"{"kind":"human","name":"sam"}"#.into(),
+                ..NewIssue::default()
+            })?;
+            tx.create_issue(&NewIssue {
+                project: "DEM".into(),
+                title: "Two".into(),
+                status: "todo".into(),
+                created_by: r#"{"kind":"human","name":"sam"}"#.into(),
+                ..NewIssue::default()
+            })
+        })
+        .await
+        .expect("create issues");
+
+    store
+        .write(Call::new(author.clone(), "project.update"), |tx| {
+            tx.update_project(
+                "DEM",
+                &super::ProjectChanges {
+                    name: Some("Renamed project".into()),
+                    repository: Some(Some("/repo/a".into())),
+                    ..super::ProjectChanges::default()
+                },
+            )
+        })
+        .await
+        .expect("same-repo update");
+    let still_initial = store
+        .read(AsOf::Now, |view| view.bound_since("DEM"))
+        .await
+        .expect("read bound_since");
+    assert_eq!(still_initial, Some(create_seq));
+
+    store
+        .write(Call::new(author.clone(), "project.update"), |tx| {
+            tx.update_project(
+                "DEM",
+                &super::ProjectChanges {
+                    repository: Some(None),
+                    ..super::ProjectChanges::default()
+                },
+            )
+        })
+        .await
+        .expect("unbind repo");
+    assert_eq!(
+        store
+            .read(AsOf::Now, |view| view.bound_since("DEM"))
+            .await
+            .expect("unbound"),
+        None
+    );
+
+    let rebind_seq = store
+        .write(Call::new(author.clone(), "project.update"), |tx| {
+            tx.update_project(
+                "DEM",
+                &super::ProjectChanges {
+                    repository: Some(Some("/repo/b".into())),
+                    ..super::ProjectChanges::default()
+                },
+            )
+        })
+        .await
+        .expect("rebind repo")
+        .commit
+        .expect("rebind commit")
+        .seq;
+    assert_eq!(
+        store
+            .read(AsOf::Now, |view| view.bound_since("DEM"))
+            .await
+            .expect("rebound"),
+        Some(rebind_seq)
+    );
+
+    let claim1 = store
+        .write(Call::new(author.clone(), "issue.claim"), |tx| {
+            tx.take_claim(
+                "DEM-1",
+                r#"{"kind":"agent","name":"a"}"#,
+                "a",
+                "dem-1-a",
+                "/w/a",
+            )
+        })
+        .await
+        .expect("claim 1")
+        .commit
+        .expect("claim1 commit")
+        .seq;
+    store
+        .write(Call::new(author.clone(), "issue.release"), |tx| {
+            tx.clear_claim("DEM-1")
+        })
+        .await
+        .expect("release 1");
+    assert_eq!(
+        store
+            .read(AsOf::Now, |view| view.last_claim("DEM-1"))
+            .await
+            .expect("last claim kept"),
+        Some(("dem-1-a".into(), claim1))
+    );
+
+    let before_rev = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>(view.issue("DEM-2")?.expect("DEM-2").revision)
+        })
+        .await
+        .expect("before revision");
+    let landing_seq = store
+        .write(Call::new(author, "git.merged"), |tx| {
+            tx.record_git_landing(&super::GitLanding {
+                issue: "DEM-2".into(),
+                git_commit: "def5678".into(),
+                project: "DEM".into(),
+                branch: Some("dem-2-b".into()),
+                landed_in: "main".into(),
+            })
+        })
+        .await
+        .expect("landing 2")
+        .commit
+        .expect("landing commit")
+        .seq;
+    let (landing, revision) = store
+        .read(AsOf::Now, |view| {
+            Ok::<_, StoreError>((
+                view.last_landing("DEM-2")?,
+                view.issue("DEM-2")?.expect("DEM-2").revision,
+            ))
+        })
+        .await
+        .expect("read landing & revision");
+    assert_eq!(landing, Some(landing_seq));
+    assert_eq!(revision, before_rev);
+}

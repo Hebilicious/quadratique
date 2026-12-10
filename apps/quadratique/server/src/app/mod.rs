@@ -149,21 +149,12 @@ impl Context {
         let written = self
             .write(operation, reason, move |tx| {
                 let (value, id) = work(tx)?;
+                tx.flush_revisions()?;
                 let seen = answer(tx, &id, &caller)?;
-                Ok((value, id, seen))
+                Ok((value, seen))
             })
             .await?;
-        let (value, id, seen) = written.value;
-        let Some(commit) = written.commit else {
-            return Ok((value, seen));
-        };
-        let caller = self.caller.clone();
-        let committed = self
-            .read(AsOf::Commit(commit.hash), move |view| {
-                answer(view, &id, &caller)
-            })
-            .await?;
-        Ok((value, committed))
+        Ok(written.value)
     }
 }
 

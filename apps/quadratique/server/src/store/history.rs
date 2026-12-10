@@ -4,7 +4,7 @@ use super::json;
 use super::message::Message;
 use super::migrate::schema_version;
 use super::types::{Change, FieldChange, Page, Subject};
-use super::view::{V6_MIGRATION_WHERE, View, commit_is_v6};
+use super::view::{View, commit_is_v6, migration_where};
 use doltlite::{Row, Value};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -285,6 +285,19 @@ impl View<'_> {
     /// The branch of the last claim on `issue` and the position of that claim's commit, in this
     /// view; it stays after the claim ends.
     pub fn last_claim(&self, issue: &str) -> Result<Option<(String, i64)>, StoreError> {
+        if self.is_v7() {
+            let Some(issue_id) = self.resolve_issue_id(issue)? else {
+                return Ok(None);
+            };
+            let sql = format!(
+                "SELECT last_claim_branch, last_claim_seq FROM {} WHERE id = ?",
+                self.table("issues")
+            );
+            return Ok(self.row(&sql, &[issue_id.into()])?.and_then(|row| {
+                let cells = Cells(&row);
+                cells.opt_text(0).zip(cells.opt_int(1))
+            }));
+        }
         let live_v6 = schema_version(self.connection)? >= 6;
         if !live_v6 {
             let Some((seq, hash)) =
@@ -326,6 +339,18 @@ impl View<'_> {
 
     /// The position of the last commit in which the ref watcher recorded a landing of `issue`.
     pub fn last_landing(&self, issue: &str) -> Result<Option<i64>, StoreError> {
+        if self.is_v7() {
+            let Some(issue_id) = self.resolve_issue_id(issue)? else {
+                return Ok(None);
+            };
+            let sql = format!(
+                "SELECT last_landing_seq FROM {} WHERE id = ?",
+                self.table("issues")
+            );
+            return Ok(self
+                .row(&sql, &[issue_id.into()])?
+                .and_then(|row| Cells(&row).opt_int(0)));
+        }
         let live_v6 = schema_version(self.connection)? >= 6;
         if !live_v6 {
             return Ok(self
@@ -385,9 +410,20 @@ impl View<'_> {
     }
 
     /// The position of the first commit since which `project` has been bound to the repository it
-    /// is bound to in this view; `None` when it is bound to none. Reads one project commit more
-    /// than the project has had since that binding.
+    /// is bound to in this view; `None` when it is bound to none.
     pub fn bound_since(&self, project: &str) -> Result<Option<i64>, StoreError> {
+        if self.is_v7() {
+            let Some(project_id) = self.resolve_project_id(project)? else {
+                return Ok(None);
+            };
+            let sql = format!(
+                "SELECT bound_since FROM {} WHERE id = ?",
+                self.table("projects")
+            );
+            return Ok(self
+                .row(&sql, &[project_id.into()])?
+                .and_then(|row| Cells(&row).opt_int(0)));
+        }
         let live_v6 = schema_version(self.connection)? >= 6;
         let (where_clause, param, project_id) = if live_v6 {
             let Some(project_id) = self.resolve_for_history_project(project)? else {
@@ -454,9 +490,12 @@ impl View<'_> {
         cache: &'a mut Option<Option<String>>,
     ) -> Result<Option<&'a str>, StoreError> {
         if cache.is_none() {
+            let where_v6 = migration_where(6);
             let found = self
                 .row(
-                    &format!("SELECT hash FROM commit_index WHERE {V6_MIGRATION_WHERE} ORDER BY seq DESC LIMIT 1"),
+                    &format!(
+                        "SELECT hash FROM commit_index WHERE {where_v6} ORDER BY seq DESC LIMIT 1"
+                    ),
                     &[],
                 )?
                 .map(|row| Cells(&row).text(0));
@@ -495,6 +534,21 @@ impl View<'_> {
             return Ok(format!("{key}-{}", cells.int(1)));
         }
         Ok(self.live_issue_display_id(issue_id)?.unwrap_or_default())
+    }
+
+    pub(crate) fn v6_issue_field_names(
+        &self,
+        parent: &str,
+        hash: &str,
+        id: i64,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut names = Vec::new();
+        for change in self.v6_issue_fields(parent, hash, id)? {
+            if !names.contains(&change.field) {
+                names.push(change.field);
+            }
+        }
+        Ok(names)
     }
 
     fn v6_issue_fields(

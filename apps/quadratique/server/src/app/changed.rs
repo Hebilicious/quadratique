@@ -7,16 +7,18 @@ use futures::stream::BoxStream;
 use serde::Serialize;
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use super::board::{Board, all_issues};
+use super::board::Board;
 use super::model::{self, IssueSummary};
 use super::{Context, Refused, emitted};
 use crate::catalog::{self, IssueChangedInput};
-use crate::domain::{Actor, Caller};
-use crate::store::{self, AsOf, Commit, IssueFilter, Subject, View};
+use crate::domain::{Actor, STACKED_ON};
+use crate::store::{
+    self, AsOf, BoardSnapshotState, ChangedDelta, Commit, DeltaEntry, IssueRecord, IssueSnapshot,
+    View,
+};
 
 const MOST_ISSUES: usize = 500;
 const MOST_FIELDS: usize = 50;
-const HISTORY_PAGE: usize = 200;
 
 #[derive(Serialize)]
 pub(super) struct Payload {
@@ -44,30 +46,22 @@ pub(super) fn event() -> EventDefinition<Context> {
         .untyped()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct Mark {
-    hash: String,
-    at: String,
-}
-
-type Computed = BTreeMap<String, IssueSummary>;
-
 struct Follower {
     context: Arc<Context>,
     input: IssueChangedInput,
-    resolved_issue: Option<String>,
-    resolved_project: Option<String>,
+    target_issue_id: Option<i64>,
+    target_project_id: Option<i64>,
     commits: broadcast::Receiver<Commit>,
     max_age_ms: Option<u64>,
     phase: Phase,
     continuity: Continuity,
-    last: Option<Mark>,
-    computed: Option<(String, Computed)>,
+    state_seq: i64,
+    state: Option<BoardSnapshotState>,
 }
 
 enum Phase {
     Initial { cursor: Option<String> },
-    Replaying { pending: VecDeque<Mark> },
+    Replaying { pending: VecDeque<DeltaEntry> },
     Live,
 }
 
@@ -91,16 +85,16 @@ fn follow(
     let follower = Follower {
         commits,
         context,
-        resolved_issue: input.issue.clone(),
-        resolved_project: input.project.clone(),
         input,
+        target_issue_id: None,
+        target_project_id: None,
         max_age_ms: subscription.max_age_ms(),
         phase: Phase::Initial {
             cursor: subscription.cursor().map(str::to_owned),
         },
         continuity: Continuity::Unbroken,
-        last: None,
-        computed: None,
+        state_seq: 0,
+        state: None,
     };
     futures::stream::unfold(follower, |mut follower| async move {
         match follower.next().await {
@@ -115,85 +109,138 @@ fn follow(
 impl Follower {
     async fn next(&mut self) -> Result<Option<Emitted<Payload>>, Refused> {
         loop {
-            let mark = match &mut self.phase {
+            let entry = match &mut self.phase {
                 Phase::Initial { cursor } => {
                     let cursor = cursor.take();
                     self.phase = self.resume(cursor).await?;
                     continue;
                 }
                 Phase::Replaying { pending } => match pending.pop_front() {
-                    Some(mark) => mark,
+                    Some(entry) => entry,
                     None => {
                         self.phase = Phase::Live;
                         continue;
                     }
                 },
-                Phase::Live => match self.receive().await {
-                    Some(mark) => mark,
+                Phase::Live => match self.receive().await? {
+                    Some(entry) => entry,
                     None => return Ok(None),
                 },
             };
-            if let Some(emitted) = self.deliver(mark).await? {
+            if let Some(emitted) = self.deliver(entry)? {
                 return Ok(Some(emitted));
             }
         }
     }
 
     async fn resume(&mut self, cursor: Option<String>) -> Result<Phase, Refused> {
-        let Some(cursor) = cursor else {
-            return Ok(Phase::Live);
-        };
-        let start = match self.read(AsOf::Commit(cursor), head).await {
-            Ok(start) => start,
-            Err(Refused::Failure(_)) => {
-                self.continuity = Continuity::AfterGap;
-                return Ok(Phase::Live);
+        let (snapshot, pending) = match cursor {
+            None => {
+                let snapshot = self.read_now(|view| Ok(view.board_snapshot()?)).await?;
+                (snapshot, None)
             }
-            Err(other) => return Err(other),
+            Some(cursor) => {
+                self.read_now(move |view| load_resume(view, &cursor))
+                    .await?
+            }
         };
-        let since = start.as_ref().map(|mark| mark.at.clone());
-        let later = self
-            .read(AsOf::Now, move |view| marks_after(view, since.as_deref()))
-            .await?;
-        self.last = start;
-        Ok(Phase::Replaying {
-            pending: later.into(),
-        })
+        self.set_state(snapshot.seq, snapshot);
+        match pending {
+            Some(Resume::Ready(entries)) => Ok(Phase::Replaying {
+                pending: entries.into(),
+            }),
+            Some(Resume::Gap) => {
+                self.continuity = Continuity::AfterGap;
+                Ok(Phase::Live)
+            }
+            None => Ok(Phase::Live),
+        }
     }
 
-    async fn receive(&mut self) -> Option<Mark> {
+    async fn receive(&mut self) -> Result<Option<DeltaEntry>, Refused> {
         loop {
             match self.commits.recv().await {
                 Ok(commit) => {
-                    let newer = self.last.as_ref().is_none_or(|last| commit.at > last.at);
-                    if newer {
-                        return Some(Mark {
+                    if commit.seq <= self.state_seq {
+                        continue;
+                    }
+                    if commit.seq == self.state_seq + 1
+                        && let Some(delta) = commit.delta
+                    {
+                        let delta = Arc::try_unwrap(delta).unwrap_or_else(|d| (*d).clone());
+                        return Ok(Some(DeltaEntry {
+                            seq: commit.seq,
                             hash: commit.hash,
                             at: commit.at,
-                        });
+                            author: commit.author,
+                            operation: commit.operation,
+                            reason: commit.reason,
+                            delta: Some(delta),
+                        }));
+                    }
+                    self.continuity = Continuity::AfterGap;
+                    if let Some(entry) = self.resync().await? {
+                        return Ok(Some(entry));
                     }
                 }
                 Err(RecvError::Lagged(_)) => self.continuity = Continuity::AfterGap,
-                Err(RecvError::Closed) => return None,
+                Err(RecvError::Closed) => return Ok(None),
             }
         }
     }
 
-    async fn deliver(&mut self, mark: Mark) -> Result<Option<Emitted<Payload>>, Refused> {
-        if self.too_old(&mark) {
+    async fn resync(&mut self) -> Result<Option<DeltaEntry>, Refused> {
+        let (snapshot, latest) = self
+            .read_now(|view| {
+                let snapshot = view.board_snapshot()?;
+                let latest = if snapshot.seq > 0 {
+                    view.delta_at(snapshot.seq)?
+                } else {
+                    None
+                };
+                Ok((snapshot, latest))
+            })
+            .await?;
+        if let Some(entry) = latest
+            && entry.seq == snapshot.seq
+            && let Some(delta) = &entry.delta
+        {
+            let mut before = snapshot;
+            before.apply_backward(delta);
+            self.set_state(entry.seq - 1, before);
+            return Ok(Some(entry));
+        }
+        self.set_state(snapshot.seq, snapshot);
+        Ok(None)
+    }
+
+    fn deliver(&mut self, entry: DeltaEntry) -> Result<Option<Emitted<Payload>>, Refused> {
+        let Some(delta) = entry.delta.as_ref() else {
             self.continuity = Continuity::AfterGap;
-            self.last = Some(mark);
+            return Ok(None);
+        };
+        let before = self
+            .state
+            .take()
+            .ok_or_else(|| Refused::defect("subscriber state absent before delta"))?;
+        let mut after = before.clone();
+        after.apply_forward(delta);
+        self.set_state(entry.seq, after);
+
+        if too_old(self.max_age_ms, &entry.at) {
+            self.continuity = Continuity::AfterGap;
             return Ok(None);
         }
-        let payload = self.occurrence(&mark).await?;
-        self.last = Some(mark.clone());
+
+        let after_ref = self.state.as_ref().expect("state just stored");
+        let payload = self.payload(&entry, delta, &before, after_ref)?;
         let Some(payload) = payload else {
             return Ok(None);
         };
         let emitted = Emitted::new(payload)
-            .event_id(&mark.hash)
-            .timestamp(&mark.at)
-            .cursor(&mark.hash);
+            .event_id(&entry.hash)
+            .timestamp(&entry.at)
+            .cursor(&entry.hash);
         Ok(Some(
             match std::mem::replace(&mut self.continuity, Continuity::Unbroken) {
                 Continuity::AfterGap => emitted.truncated(),
@@ -202,234 +249,410 @@ impl Follower {
         ))
     }
 
-    fn too_old(&self, mark: &Mark) -> bool {
-        let Some(max_age_ms) = self.max_age_ms else {
-            return false;
-        };
-        let age = jiff::SignedDuration::from_millis(i64::try_from(max_age_ms).unwrap_or(i64::MAX));
-        let oldest = jiff::Timestamp::now()
-            .checked_sub(age)
-            .unwrap_or(jiff::Timestamp::MIN);
-        mark.at < oldest.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
-    }
-
-    async fn read<T, F>(&self, as_of: AsOf, work: F) -> Result<T, Refused>
-    where
-        T: Send + 'static,
-        F: for<'c> FnOnce(&View<'c>) -> Result<T, Refused> + Send + 'static,
-    {
-        self.context.read(as_of, work).await
-    }
-
-    async fn computed_at(&self, commit: Option<String>) -> Result<Computed, Refused> {
-        let Some(commit) = commit else {
-            return Ok(Computed::new());
-        };
-        let caller = self.context.caller.clone();
-        self.read(AsOf::Commit(commit), move |view| computed(view, &caller))
-            .await
-    }
-
-    async fn occurrence(&mut self, mark: &Mark) -> Result<Option<Payload>, Refused> {
-        let caller = self.context.caller.clone();
-        let hash = mark.hash.clone();
-        let input_issue = self.input.issue.clone();
-        let input_project = self.input.project.clone();
-        let (changes, previous, after, resolved_issue, resolved_project) = self
-            .read(AsOf::Commit(hash.clone()), move |view| {
-                let (changes, previous) = changes_of(view, &hash)?;
-                let resolved_issue = match &input_issue {
-                    Some(id) => view
-                        .issue(id)?
-                        .map(|record| record.id)
-                        .or_else(|| Some(id.clone())),
-                    None => None,
-                };
-                let resolved_project = match &input_project {
-                    Some(key) => view
-                        .project(key)?
-                        .map(|project| project.key)
-                        .or_else(|| Some(key.clone())),
-                    None => None,
-                };
-                Ok((
-                    changes,
-                    previous,
-                    computed(view, &caller)?,
-                    resolved_issue,
-                    resolved_project,
-                ))
-            })
-            .await?;
-        self.resolved_issue = resolved_issue;
-        self.resolved_project = resolved_project;
-        let before = match self.computed.take() {
-            Some((commit, computed)) if previous.as_ref() == Some(&commit) => computed,
-            _ => self.computed_at(previous).await?,
-        };
-        let payload = self.payload(mark, &changes, &before, &after)?;
-        self.computed = Some((mark.hash.clone(), after));
-        Ok(payload)
-    }
-
     fn payload(
         &self,
-        mark: &Mark,
-        changes: &[store::Change],
-        before: &Computed,
-        after: &Computed,
+        entry: &DeltaEntry,
+        delta: &ChangedDelta,
+        before: &BoardSnapshotState,
+        after: &BoardSnapshotState,
     ) -> Result<Option<Payload>, Refused> {
-        let Some(first) = changes.first() else {
-            return Ok(None);
-        };
-        let mut fields: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-        let mut projects: BTreeSet<String> = BTreeSet::new();
+        let mut fields_by_id: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+        for change in &delta.issues {
+            fields_by_id
+                .entry(change.issue_id)
+                .or_default()
+                .extend(change.fields.iter().cloned());
+        }
+
+        let mut projects: BTreeSet<(i64, String)> = BTreeSet::new();
         let mut key_changed = false;
-        for change in changes {
-            if change.issue.is_none() && change.fields.iter().any(|field| field.field == "key") {
+        let mut changed_project_ids: BTreeSet<i64> = BTreeSet::new();
+        for change in &delta.projects {
+            if change.key_changed {
                 key_changed = true;
             }
-            match &change.issue {
-                Some(issue) => fields
-                    .entry(issue)
-                    .or_default()
-                    .extend(change.fields.iter().map(|field| field.field.clone())),
-                None => {
-                    projects.insert(change.project.clone());
+            if let Some(key) = change
+                .after
+                .as_ref()
+                .or(change.before.as_ref())
+                .map(|project| project.key.clone())
+            {
+                projects.insert((change.project_id, key));
+            }
+            let affects_issues = change.key_changed
+                || change.before.as_ref().map(|p| (&p.workflow, &p.repository))
+                    != change.after.as_ref().map(|p| (&p.workflow, &p.repository));
+            if affects_issues {
+                changed_project_ids.insert(change.project_id);
+            }
+        }
+
+        let mut candidates: BTreeSet<i64> = fields_by_id.keys().copied().collect();
+        for (src, _, tgt) in delta
+            .relations_added
+            .iter()
+            .chain(delta.relations_removed.iter())
+        {
+            candidates.insert(*src);
+            candidates.insert(*tgt);
+        }
+        if !changed_project_ids.is_empty() {
+            for (&issue_id, issue) in after.issues.iter().chain(before.issues.iter()) {
+                if changed_project_ids.contains(&issue.project_id) {
+                    candidates.insert(issue_id);
+                    if delta
+                        .projects
+                        .iter()
+                        .any(|pd| pd.project_id == issue.project_id && pd.key_changed)
+                    {
+                        fields_by_id
+                            .entry(issue_id)
+                            .or_default()
+                            .insert("project".into());
+                    }
                 }
             }
         }
-        for (id, summary) in after {
-            let was = before.get(id);
-            let computed = [
-                (
-                    "category",
-                    was.is_none_or(|was| was.category != summary.category),
-                ),
-                ("ready", was.is_none_or(|was| was.ready != summary.ready)),
-                (
-                    "blockedBy",
-                    was.is_none_or(|was| was.blocked_by != summary.blocked_by),
-                ),
-                (
-                    "notReady",
-                    was.is_none_or(|was| was.not_ready != summary.not_ready),
-                ),
-            ];
-            for (field, changed) in computed {
-                if changed {
-                    fields.entry(id).or_default().insert(field.into());
+
+        let mut summaries: BTreeMap<i64, IssueSummary> = BTreeMap::new();
+        if !candidates.is_empty() {
+            expand_candidates(before, after, &mut candidates);
+            let before_board = board_from_snapshot(before)?;
+            let after_board = board_from_snapshot(after)?;
+            let caller = &self.context.caller;
+            for &id in &candidates {
+                let Some(after_rec) = issue_record_from_snapshot(after, id) else {
+                    continue;
+                };
+                let after_summary = after_board.summary(&after_rec, caller)?;
+                let before_summary = match issue_record_from_snapshot(before, id) {
+                    Some(rec) => Some(before_board.summary(&rec, caller)?),
+                    None => None,
+                };
+                let computed = [
+                    (
+                        "category",
+                        before_summary
+                            .as_ref()
+                            .is_none_or(|was| was.category != after_summary.category),
+                    ),
+                    (
+                        "ready",
+                        before_summary
+                            .as_ref()
+                            .is_none_or(|was| was.ready != after_summary.ready),
+                    ),
+                    (
+                        "blockedBy",
+                        before_summary
+                            .as_ref()
+                            .is_none_or(|was| was.blocked_by != after_summary.blocked_by),
+                    ),
+                    (
+                        "notReady",
+                        before_summary
+                            .as_ref()
+                            .is_none_or(|was| was.not_ready != after_summary.not_ready),
+                    ),
+                ];
+                for (field, changed) in computed {
+                    if changed {
+                        fields_by_id.entry(id).or_default().insert(field.into());
+                    }
                 }
+                summaries.insert(id, after_summary);
             }
         }
-        let mut issues: Vec<ChangedIssue> = fields
-            .into_iter()
-            .filter_map(|(id, names)| {
-                let issue = after.get(id)?.clone();
-                Some(ChangedIssue {
-                    issue,
+
+        let mut issues: Vec<(String, ChangedIssue)> = Vec::new();
+        for (id, names) in fields_by_id {
+            if !self.wants_issue(id, after.issues.get(&id).map(|i| i.project_id)) {
+                continue;
+            }
+            let Some(summary) = summaries.remove(&id) else {
+                continue;
+            };
+            issues.push((
+                summary.id.clone(),
+                ChangedIssue {
+                    issue: summary,
                     fields: names.into_iter().take(MOST_FIELDS).collect(),
+                },
+            ));
+        }
+        issues.sort_by(|left, right| left.0.cmp(&right.0));
+        let mut issues: Vec<ChangedIssue> = issues.into_iter().map(|(_, item)| item).collect();
+
+        let projects: Vec<String> = if self.input.issue.is_some() {
+            Vec::new()
+        } else {
+            projects
+                .into_iter()
+                .filter(|(id, _)| {
+                    self.input
+                        .project
+                        .as_ref()
+                        .is_none_or(|_| self.target_project_id == Some(*id))
                 })
-            })
-            .filter(|changed| self.wants_issue(&changed.issue))
-            .collect();
-        let projects: Vec<String> = match (&self.resolved_issue, &self.resolved_project) {
-            (Some(_), _) => Vec::new(),
-            (None, Some(project)) => projects.into_iter().filter(|key| key == project).collect(),
-            (None, None) => projects.into_iter().collect(),
+                .map(|(_, key)| key)
+                .collect()
         };
+
         if issues.is_empty() && projects.is_empty() {
             return Ok(None);
         }
         let cut = (key_changed || issues.len() > MOST_ISSUES).then_some(true);
         issues.truncate(MOST_ISSUES);
         Ok(Some(Payload {
-            commit: mark.hash.clone(),
-            at: mark.at.clone(),
-            author: model::actor(&first.author)?,
-            operation: first.operation.clone(),
-            reason: first.reason.clone(),
+            commit: entry.hash.clone(),
+            at: entry.at.clone(),
+            author: model::actor(&entry.author)?,
+            operation: entry.operation.clone(),
+            reason: entry.reason.clone(),
             issues,
             projects,
             cut,
         }))
     }
 
-    fn wants_issue(&self, issue: &IssueSummary) -> bool {
-        self.resolved_issue
+    fn set_state(&mut self, seq: i64, state: BoardSnapshotState) {
+        self.resolve_targets(&state);
+        self.state_seq = seq;
+        self.state = Some(state);
+    }
+
+    fn resolve_targets(&mut self, state: &BoardSnapshotState) {
+        if self.target_issue_id.is_none()
+            && let Some(id) = &self.input.issue
+        {
+            self.target_issue_id = state.resolve_issue_id(id);
+        }
+        if self.target_project_id.is_none()
+            && let Some(key) = &self.input.project
+        {
+            self.target_project_id = state.resolve_project_id(key);
+        }
+    }
+
+    fn wants_issue(&self, issue_id: i64, project_id: Option<i64>) -> bool {
+        self.input
+            .issue
             .as_ref()
-            .is_none_or(|id| *id == issue.id)
+            .is_none_or(|_| self.target_issue_id == Some(issue_id))
             && self
-                .resolved_project
+                .input
+                .project
                 .as_ref()
-                .is_none_or(|key| *key == issue.project)
+                .is_none_or(|_| project_id.is_some() && self.target_project_id == project_id)
+    }
+
+    async fn read_now<T, F>(&self, work: F) -> Result<T, Refused>
+    where
+        T: Send + 'static,
+        F: for<'c> FnOnce(&View<'c>) -> Result<T, Refused> + Send + 'static,
+    {
+        self.context.read(AsOf::Now, work).await
     }
 }
 
-fn head(view: &View<'_>) -> Result<Option<Mark>, Refused> {
-    Ok(view
-        .history(&Subject::Board, None, 1)?
-        .items
-        .into_iter()
-        .next()
-        .map(|change| Mark {
-            hash: change.commit,
-            at: change.at,
-        }))
+enum Resume {
+    Ready(Vec<DeltaEntry>),
+    Gap,
 }
 
-fn marks_after(view: &View<'_>, since: Option<&str>) -> Result<Vec<Mark>, Refused> {
-    let mut marks: Vec<Mark> = Vec::new();
-    let mut cursor: Option<String> = None;
-    'pages: loop {
-        let page = view.history(&Subject::Board, cursor.as_deref(), HISTORY_PAGE)?;
-        for change in page.items {
-            if since.is_some_and(|since| change.at.as_str() <= since) {
-                break 'pages;
-            }
-            if marks.last().is_none_or(|mark| mark.hash != change.commit) {
-                marks.push(Mark {
-                    hash: change.commit,
-                    at: change.at,
-                });
-            }
-        }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    marks.reverse();
-    Ok(marks)
-}
-
-fn changes_of(
+fn load_resume(
     view: &View<'_>,
-    hash: &str,
-) -> Result<(Vec<store::Change>, Option<String>), Refused> {
-    let mut changes = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = view.history(&Subject::Board, cursor.as_deref(), HISTORY_PAGE)?;
-        for change in page.items {
-            if change.commit != hash {
-                return Ok((changes, Some(change.commit)));
-            }
-            changes.push(change);
+    cursor: &str,
+) -> Result<(BoardSnapshotState, Option<Resume>), Refused> {
+    let snapshot = view.board_snapshot()?;
+    let Some(cursor_seq) = view.commit_seq_by_prefix(cursor)? else {
+        return Ok((snapshot, Some(Resume::Gap)));
+    };
+    let entries: Vec<DeltaEntry> = view
+        .deltas_after(cursor_seq)?
+        .into_iter()
+        .filter(|entry| entry.seq <= snapshot.seq)
+        .collect();
+    if entries.iter().any(|entry| entry.delta.is_none()) {
+        return Ok((snapshot, Some(Resume::Gap)));
+    }
+    let mut at_cursor = snapshot;
+    for entry in entries.iter().rev() {
+        if let Some(delta) = &entry.delta {
+            at_cursor.apply_backward(delta);
         }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => return Ok((changes, None)),
+    }
+    at_cursor.seq = cursor_seq;
+    Ok((at_cursor, Some(Resume::Ready(entries))))
+}
+
+fn too_old(max_age_ms: Option<u64>, at: &str) -> bool {
+    let Some(max_age_ms) = max_age_ms else {
+        return false;
+    };
+    let age = jiff::SignedDuration::from_millis(i64::try_from(max_age_ms).unwrap_or(i64::MAX));
+    let oldest = jiff::Timestamp::now()
+        .checked_sub(age)
+        .unwrap_or(jiff::Timestamp::MIN);
+    at < oldest
+        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+        .as_str()
+}
+
+struct Adjacency {
+    parents: BTreeMap<i64, i64>,
+    children: BTreeMap<i64, Vec<i64>>,
+    blocks_out: BTreeMap<i64, Vec<i64>>,
+    stacked_in: BTreeMap<i64, Vec<i64>>,
+}
+
+impl Adjacency {
+    fn of(state: &BoardSnapshotState) -> Adjacency {
+        let mut parents = BTreeMap::new();
+        let mut children: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        for (&id, issue) in &state.issues {
+            if let Some(parent_id) = issue.parent_id {
+                parents.insert(id, parent_id);
+                children.entry(parent_id).or_default().push(id);
+            }
+        }
+        let mut blocks_out: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        let mut stacked_in: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        for (src, kind, tgt) in &state.relations {
+            match kind.as_str() {
+                "blocks" => blocks_out.entry(*src).or_default().push(*tgt),
+                kind if kind == STACKED_ON => stacked_in.entry(*tgt).or_default().push(*src),
+                _ => {}
+            }
+        }
+        Adjacency {
+            parents,
+            children,
+            blocks_out,
+            stacked_in,
+        }
+    }
+
+    fn push_neighbors(&self, id: i64, candidates: &mut BTreeSet<i64>, queue: &mut VecDeque<i64>) {
+        if let Some(&parent) = self.parents.get(&id)
+            && candidates.insert(parent)
+        {
+            queue.push_back(parent);
+        }
+        for group in [&self.children, &self.blocks_out, &self.stacked_in] {
+            if let Some(list) = group.get(&id) {
+                for &next in list {
+                    if candidates.insert(next) {
+                        queue.push_back(next);
+                    }
+                }
+            }
         }
     }
 }
 
-fn computed(view: &View<'_>, caller: &Caller) -> Result<Computed, Refused> {
-    let board = Board::load(view)?;
-    all_issues(view, &IssueFilter::default())?
+fn expand_candidates(
+    before: &BoardSnapshotState,
+    after: &BoardSnapshotState,
+    candidates: &mut BTreeSet<i64>,
+) {
+    let before_adj = Adjacency::of(before);
+    let after_adj = Adjacency::of(after);
+    let mut queue: VecDeque<i64> = candidates.iter().copied().collect();
+    while let Some(id) = queue.pop_front() {
+        before_adj.push_neighbors(id, candidates, &mut queue);
+        after_adj.push_neighbors(id, candidates, &mut queue);
+    }
+}
+
+fn issue_display_id(state: &BoardSnapshotState, issue_id: i64) -> Option<String> {
+    let issue = state.issues.get(&issue_id)?;
+    let project = state.projects.get(&issue.project_id)?;
+    Some(format!("{}-{}", project.key, issue.number))
+}
+
+fn snapshot_meta<'a>(
+    state: &'a BoardSnapshotState,
+    snapshot: &IssueSnapshot,
+) -> Option<(&'a store::Project, String, Option<String>, Option<String>)> {
+    let project = state.projects.get(&snapshot.project_id)?;
+    let parent = snapshot
+        .parent_id
+        .and_then(|pid| issue_display_id(state, pid));
+    let category = project
+        .workflow
+        .statuses
         .iter()
-        .map(|record| Ok((record.id.clone(), board.summary(record, caller)?)))
-        .collect()
+        .find(|status| status.key == snapshot.status)
+        .map(|status| status.category.clone());
+    Some((
+        project,
+        format!("{}-{}", project.key, snapshot.number),
+        parent,
+        category,
+    ))
+}
+
+fn board_from_snapshot(state: &BoardSnapshotState) -> Result<Board, Refused> {
+    let mut issues = Vec::with_capacity(state.issues.len());
+    for snapshot in state.issues.values() {
+        let Some((project, id, parent, category)) = snapshot_meta(state, snapshot) else {
+            continue;
+        };
+        issues.push(store::WaitNode {
+            id,
+            parent,
+            status: snapshot.status.clone(),
+            category,
+            project: project.key.clone(),
+            claim_branch: snapshot.claim.as_ref().map(|claim| claim.branch.clone()),
+            last_claim_branch: snapshot.last_claim_branch.clone(),
+        });
+    }
+    let mut links = Vec::with_capacity(state.relations.len());
+    for (src, kind, tgt) in &state.relations {
+        if let (Some(source), Some(target)) =
+            (issue_display_id(state, *src), issue_display_id(state, *tgt))
+        {
+            links.push(store::Link {
+                source,
+                kind: kind.clone(),
+                target,
+            });
+        }
+    }
+    Board::from_graph(&store::Graph { issues, links }, state.projects.values())
+}
+
+fn issue_record_from_snapshot(state: &BoardSnapshotState, issue_id: i64) -> Option<IssueRecord> {
+    let snapshot = state.issues.get(&issue_id)?;
+    let (project, id, parent, category) = snapshot_meta(state, snapshot)?;
+    Some(IssueRecord {
+        row_id: snapshot.issue_id,
+        project_id: snapshot.project_id,
+        id,
+        project: project.key.clone(),
+        number: snapshot.number,
+        title: snapshot.title.clone(),
+        status: snapshot.status.clone(),
+        category,
+        priority: snapshot.priority,
+        labels: snapshot.labels.clone(),
+        assignee: snapshot.assignee.clone(),
+        parent,
+        milestone: snapshot.milestone.clone(),
+        order: snapshot.order,
+        due: snapshot.due.clone(),
+        description: None,
+        acceptance: None,
+        evidence: None,
+        claim: snapshot.claim.clone(),
+        revision: snapshot.revision,
+        created_by: String::new(),
+        created_at: String::new(),
+        updated_at: snapshot.updated_at.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -451,7 +674,7 @@ mod tests {
     // Far longer than the hang guard: an occurrence that arrives at all is younger than this, however slow the machine.
     const MAX_AGE: SignedDuration = SignedDuration::from_hours(1);
 
-    async fn create(store: &Store, title: &str) {
+    async fn create_commit(store: &Store, title: &str) -> crate::store::Commit {
         let issue = NewIssue {
             project: "DEM".into(),
             title: title.into(),
@@ -463,7 +686,70 @@ mod tests {
         store
             .write(call, move |tx| tx.create_issue(&issue).map(|_| ()))
             .await
-            .expect("the write ends");
+            .expect("the write ends")
+            .commit
+            .expect("commit recorded")
+    }
+
+    async fn create(store: &Store, title: &str) {
+        let _ = create_commit(store, title).await;
+    }
+
+    #[tokio::test]
+    async fn a_cursor_whose_commit_delta_is_missing_falls_back_with_truncated() {
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let human = Caller {
+            actor: serde_json::from_str(HUMAN).expect("an actor"),
+            working_copy: WorkingCopy::default(),
+        };
+        let app = application().expect("the application");
+        let session = Session::open(&app, "socket", Arc::new(Context::new(store.clone(), human)));
+        let created = session
+            .invoke(
+                "project.create",
+                json!({ "key": "DEM", "name": "Demo" }),
+                &CancellationToken::new(),
+            )
+            .await;
+        assert!(matches!(created, Outcome::Value(_)), "{created:?}");
+
+        let first_commit = create_commit(&store, "One").await;
+        let second_commit = create_commit(&store, "Two").await;
+        let call = Call::new(Author::new(HUMAN).expect("an author"), "store.prune");
+        let seq = second_commit.seq;
+        store
+            .write(call, move |tx| {
+                tx.connection
+                    .execute(
+                        "DELETE FROM commit_deltas WHERE seq = ?",
+                        &[doltlite::Value::from(seq)],
+                    )
+                    .map(|_| ())
+                    .map_err(crate::store::StoreError::from)
+            })
+            .await
+            .expect("delete commit_delta row");
+
+        let mut resumed = session
+            .subscribe(
+                "issue.changed",
+                json!({}),
+                SubscribeOptions {
+                    cursor: Some(first_commit.hash),
+                    ..SubscribeOptions::default()
+                },
+            )
+            .expect("the resumed subscription starts");
+        create(&store, "AfterGap").await;
+
+        let next_event = tokio::time::timeout(HANG_GUARD, resumed.next())
+            .await
+            .expect("an occurrence within the hang guard")
+            .expect("the subscription goes on")
+            .expect("an occurrence");
+        assert_eq!(next_event.data["issues"][0]["issue"]["id"], "DEM-3");
+        assert!(next_event.truncated, "{next_event:?}");
     }
 
     #[tokio::test]
