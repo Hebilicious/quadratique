@@ -46,7 +46,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: apps/quadratique
+          workspaces: |
+            apps/quadratique
+            tools/migrate-doltlite
 
       - id: playwright
         run: echo "version=$(pnpm --filter quadratique-web exec playwright --version)" >> "$GITHUB_OUTPUT"
@@ -73,6 +75,7 @@ jobs:
           QUADRATIQUE_TEST_USER_NAMESPACES: required
         run: >-
           moon run
+          quadratique-migrate-doltlite:test quadratique-migrate-doltlite:lint quadratique-migrate-doltlite:fmt-check
           quadratique-cli:test quadratique-cli:lint quadratique-cli:fmt-check
           quadratique-server:test quadratique-server:lint quadratique-server:fmt-check quadratique-server:package-test
           quadratique-install:test
