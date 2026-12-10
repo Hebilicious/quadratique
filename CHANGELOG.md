@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.0](https://github.com/Hebilicious/quadratique/compare/v0.12.4...v1.0.0) (2026-12-10)
+
+
+### Features
+
+* add Cloudflare Worker and Durable Object runtime shell ([#139](https://github.com/Hebilicious/quadratique/issues/139)) ([d791651](https://github.com/Hebilicious/quadratique/commit/d79165144778520fdba5607ece63425748cd850a))
+* add hosted bootstrap auth, remote store transfer, web auth, and muse detection ([#140](https://github.com/Hebilicious/quadratique/issues/140)) ([2dd916f](https://github.com/Hebilicious/quadratique/commit/2dd916f3c5d4943777d3b140d0dee91d0f3db912))
+* add hosted forge adapter, webhooks, and ancestry checks ([#137](https://github.com/Hebilicious/quadratique/issues/137)) ([07d45a6](https://github.com/Hebilicious/quadratique/commit/07d45a66d0fa29df161c2c05f20d568aa73803de))
+* add multi-user multiplayer eval for hosted and Cloudflare Worker ([#142](https://github.com/Hebilicious/quadratique/issues/142)) ([039deb4](https://github.com/Hebilicious/quadratique/commit/039deb4a876210eeeb622941a615b5f42df5f91d))
+* add multiplayer domain, canonical remotes, and hosted auth ([#135](https://github.com/Hebilicious/quadratique/issues/135)) ([6abcf0d](https://github.com/Hebilicious/quadratique/commit/6abcf0d73fd6b9ced759317ae747efad4bed9984))
+* add standalone quadratique-migrate-doltlite exporter and JSONL bundle format ([#132](https://github.com/Hebilicious/quadratique/issues/132)) ([bb3f9c2](https://github.com/Hebilicious/quadratique/commit/bb3f9c2c9519d155791ee470582cbd3353f4c902))
+* add VPS and Docker hosted HTTPS server shell ([#138](https://github.com/Hebilicious/quadratique/issues/138)) ([b2ae6ae](https://github.com/Hebilicious/quadratique/commit/b2ae6ae049173c87e7d76d6d51c6242f64e9cef1))
+* CLI and MCP remote workspace targeting, device-code login, and cached-remote auto-routing ([#136](https://github.com/Hebilicious/quadratique/issues/136)) ([447d1ea](https://github.com/Hebilicious/quadratique/commit/447d1ea3a0ba4e17e105bf99898dedfd0df38614))
+* extract Tokio-free wasm32-compatible quadratique-core crate ([#134](https://github.com/Hebilicious/quadratique/issues/134)) ([01b6f81](https://github.com/Hebilicious/quadratique/commit/01b6f81ba197db37f421faaebb2317640544bdba))
+* replace doltlite with plain SQLite event-log store ([#133](https://github.com/Hebilicious/quadratique/issues/133)) ([301d277](https://github.com/Hebilicious/quadratique/commit/301d27722d31d21b9af88e5c0efb03b260ce7928))
+* rework eval harness for local SQLite, Cloudflare Worker, and Muse driver ([#141](https://github.com/Hebilicious/quadratique/issues/141)) ([dc200a0](https://github.com/Hebilicious/quadratique/commit/dc200a0a873f130049d17d82bd2de25eea21bcbc))
+* stable internal ids, renamable project keys, and reserved old keys ([#129](https://github.com/Hebilicious/quadratique/issues/129)) ([6648531](https://github.com/Hebilicious/quadratique/commit/6648531bab5afbf963a6171642188f2f2280ce49))
+
+
+### Documentation
+
+* update skill, instructions, catalog, and READMEs for 1.0.0 hosted workspaces ([#144](https://github.com/Hebilicious/quadratique/issues/144)) ([d871336](https://github.com/Hebilicious/quadratique/commit/d8713366be7561187873eb69b61cbb2eebce214c))
+
 ## [0.12.4](https://github.com/Hebilicious/quadratique/compare/v0.12.3...v0.12.4) (2026-12-08)
 
 
