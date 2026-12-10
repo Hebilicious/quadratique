@@ -7,7 +7,15 @@ description: Work with Quadratique, the issue tracker of this repository. Use be
 
 Every task of this repository is a Quadratique issue. Run `quadratique` from the worktree of the work: it reads the project, the branch and the worktree from there. Answers are JSON: one issue under `issue`, a list under `items`. `quadratique instructions` lists the commands this skill leaves out.
 
-When no Quadratique server runs, run `quadratique server start` (or the MCP tool `server.start`) with no other input, then run the command again. Never give it `--foreground`.
+When no Quadratique server runs (local mode), run `quadratique server start` (or the MCP tool `server.start`) with no other input, then run the command again. Never give it `--foreground`.
+
+## Workspaces
+
+Local and hosted repositories coexist on the same machine: a repository whose git remote matches a saved hosted workspace in `$XDG_CONFIG_HOME/quadratique/workspaces.json` auto-routes remotely, while other repositories use the local server. Never run `quadratique server start` (or the MCP tool `server.start`) for a hosted workspace.
+
+- If credentials for a hosted workspace are missing or expired, ask the human to run `quadratique login --url <url>` (or `--token-file <path>`) once on the machine.
+- Once logged in, onboard a new repository to that hosted workspace yourself with `QUADRATIQUE_WORKSPACE=<url> quadratique init --key <KEY> --name "<name>"` (omit `QUADRATIQUE_WORKSPACE` for a local project): `init` creates the remote project, caches its git remote in `workspaces.json` so later commands auto-route without `QUADRATIQUE_WORKSPACE`, and writes `.agents/skills/quadratique/SKILL.md` and `AGENTS.md`.
+- If a repository's remote matches multiple saved workspaces (`AmbiguousRemote`), set `QUADRATIQUE_WORKSPACE=<url>` to pick one.
 
 ## Issues and links
 

@@ -9,6 +9,10 @@ use crate::store::AsOf;
 const REFERENCE: &str = "\
 The command reference; the skill `quadratique` gives the workflow. Every command prints JSON: one issue under `issue`, a list under `items`. `quadratique <command> --help` lists its flags. Issue ids look like ABC-12.
 
+Workspaces
+- Local repositories talk to the local server (`quadratique server start` when none runs); repositories whose git remote matches a saved hosted workspace auto-route remotely, and both coexist on one machine. Never run `server start` for a hosted workspace.
+- Hosted login is run once per machine by the human (`quadratique login --url <url>`, or `--token-file <path>`). Once logged in, onboard a new repository yourself with `QUADRATIQUE_WORKSPACE=<url> quadratique init --key ABC --name \"...\"` (or `quadratique init` for local mode). If a remote matches multiple workspaces, set `QUADRATIQUE_WORKSPACE=<url>`.
+
 Issues
 - `quadratique issue list`: filter with `--where field=a,b` or `field!=a,b` (repeatable), `--claim mine`, `--ready`, `--assignee`, `--text`, `--asOf`. `--claim mine` lists your session's claims from every worktree (without a session id, your name's in this worktree); act on each from any worktree. `notReady` says why an issue is not ready: `category` (backlog, started or finished: only an unstarted issue is ready), `blocked` (an open issue in `blockedBy` blocks it or a parent), `children` (open parts), `assigned` (to someone else), `claimed` (someone else holds it), `mine` (you hold it), `stacked` (an issue it is stacked on, in `blockedBy`, is back before review).
 - `quadratique ready`: what you can start now, your role's first, then by priority (1 urgent to 4 low, 0 none last).
@@ -75,7 +79,7 @@ fn whereabouts(actor: &Actor, project: Option<&str>) -> String {
             name = actor.name
         ),
         None => format!(
-            "You are {name} ({kind}). No project has this repository: ask the human to run `quadratique project create --key ABC --name \"...\"` in it, or give `--project` to each command that takes it.",
+            "You are {name} ({kind}). No project has this repository: run `quadratique init --key ABC --name \"...\"` (prefix `QUADRATIQUE_WORKSPACE=<url>` for a hosted workspace), run `quadratique project create --key ABC --name \"...\"`, or give `--project` to each command that takes it.",
             name = actor.name
         ),
     }

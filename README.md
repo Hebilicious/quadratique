@@ -2,7 +2,7 @@
 
 # 🟪 Quadratique
 
-**A local issue tracker for one human and many AI agents in the same git repository.**
+**An issue tracker for one human and many AI agents — local on your machine or hosted for your team.**
 
 [![CI](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml/badge.svg)](https://github.com/Hebilicious/quadratique/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/quadratique)](https://www.npmjs.com/package/quadratique)
@@ -20,24 +20,18 @@
 
 </div>
 
-> [!WARNING]
-> Quadratique is experimental and `0.x`. A minor release can change the commands and the store.
-> Upgrade the command line, the server, the web app and the skill together.
+> [!NOTE]
+> Upgrade the command line, the server, the web app and the skill together. Upgrading from `0.x` DoltLite (`workspace.db`)? See `quadratique-migrate-doltlite` in [`apps/quadratique/README.md`](apps/quadratique/README.md#backups).
 
 ## ✨ Why Quadratique
 
-You run several coding agents on one machine. Each agent works in its own worktree. You need one
-record of who works on what. You do not want a hosted service.
-
-Quadratique gives you that record:
+You run several coding agents across worktrees or machines and need one record of who works on what. Quadratique runs **locally** on your machine (over a Unix socket and `127.0.0.1`) or **hosted** (Docker / VPS or Cloudflare Workers + Durable Objects), and local and hosted repositories coexist on the same machine:
 
 | Who | What they do |
 | --- | --- |
 | 🤖 Agents | Find ready work, claim an issue, write notes and finish the issue, from their own worktree |
 | 🧑 You | Follow the board in the web app, answer the issues that wait on a person, review the work |
-| 🌿 git | A merge moves the issue that the commit names (`Refs: ABC-12`) to merged. When the checks of that commit pass on GitHub, the issue moves to done. You do nothing |
-
-Everything stays on your machine. The server listens only on `127.0.0.1`.
+| 🌿 git | A merge moves the issue that the commit names (`Refs: ABC-12`) to merged. When the checks of that commit pass (via `gh` locally or forge webhooks when hosted), the issue moves to done |
 
 ## 🔄 How an issue moves
 
@@ -62,7 +56,7 @@ Quadratique, and paste this prompt:
 Set up Quadratique (https://github.com/Hebilicious/quadratique) as the issue tracker for this project.
 ```
 
-The agent reads this README and does the steps of [Install](#-install) and
+For a **hosted workspace**, sign in once first (`quadratique login --url https://...`) and include your workspace URL in the prompt so the agent runs `QUADRATIQUE_WORKSPACE=https://... quadratique init`. The agent reads this README and does the steps of [Install](#-install) and
 [Set up a repository](#-set-up-a-repository). Read what it changes before you accept it.
 
 ## 📦 Install
@@ -129,17 +123,22 @@ In the git repository where your agents work:
 quadratique init --key ABC --name "My project"
 ```
 
+For a **hosted workspace**, after you sign in once on the machine (`quadratique login --url https://...`), agents onboard a new repository with:
+
+```sh
+QUADRATIQUE_WORKSPACE=https://... quadratique init --key ABC --name "My project"
+```
+
 `init` does three things:
 
 1. It writes the skill to `.agents/skills/quadratique/SKILL.md`. The skill teaches agents the
    workflow.
 2. It adds one line to `AGENTS.md` that points agents to the skill.
-3. It creates the project `ABC`, bound to the repository.
+3. It creates the project `ABC`, bound to the repository (and, when hosted, caches its canonical remotes in `$XDG_CONFIG_HOME/quadratique/workspaces.json` so later commands in that repo auto-route remotely while your other repositories stay local).
 
 `init` makes no commit. Its answer gives the `git add` and `git commit` commands to run.
 
-An agent that finds no server starts one itself (`quadratique server start`, or the MCP tool
-`server.start`).
+In local mode, an agent that finds no server starts one itself (`quadratique server start`, or the MCP tool `server.start`). Never start a local server for a hosted workspace.
 
 ## 🧩 What is in the box
 
@@ -214,18 +213,20 @@ Then go to [2. Start the server](#2-start-the-server).
 ### Layout
 
 The repository is a [moon](https://moonrepo.dev/moon) workspace with a pnpm workspace. `apps/`
-holds what ships, and `tools/` what does not.
+holds Quadratique itself, and `tools/` holds support and evaluation tools.
 
 | Project | Folder | Contents | Ships |
 | --- | --- | --- | --- |
 | `quadratique-core` | `apps/quadratique/core` | The Tokio-free, wasm-compatible domain rules, store logic and AcidCat application | ✅ crates.io |
-| `quadratique-server` | `apps/quadratique/server` | The native server and SQLite driver | ✅ crates.io |
+| `quadratique-server` | `apps/quadratique/server` | The native server (local socket + hosted TLS/OAuth/proxy modes) and SQLite driver | ✅ crates.io, Dockerfile / compose |
 | `quadratique-cli` | `apps/quadratique/cli` | The command line and the MCP server | ✅ crates.io, npm, release archives |
-| `quadratique-catalog` | `apps/quadratique/catalog` | The AcidCat catalog, shared by the server and the web app | ✅ inside the binary |
-| `quadratique-web` | `apps/quadratique/web` | The web app | ✅ inside the binary |
+| `quadratique-worker` | `apps/quadratique/worker` | The Cloudflare Worker + Durable Object host (with `worker-tx-shim`) | ☁️ Cloudflare Workers (`wrangler`) |
+| `quadratique-catalog` | `apps/quadratique/catalog` | The AcidCat catalog, shared by the server and the web app | ✅ inside the binary & worker |
+| `quadratique-web` | `apps/quadratique/web` | The web app | ✅ inside the binary & worker |
 | `quadratique-install` | `apps/quadratique/install` | The build, package and install scripts | ✅ release archives |
 | `quadratique-npm` | `apps/quadratique/npm` | The npm packages | ✅ npm |
-| `quadratique-eval` | `tools/eval` | The evaluation harness | ❌ |
+| `quadratique-migrate-doltlite` | `tools/migrate-doltlite` | One-time `0.x` DoltLite (`workspace.db`) exporter for `1.0.0` SQLite import | ✅ crates.io |
+| `quadratique-eval` | `tools/eval` | The evaluation harness (local and Cloudflare multiplayer) | ❌ |
 
 Run every task through moon from the root, for example `moon run quadratique-server:test`.
 [`docs/development.md`](docs/development.md) lists the tasks.

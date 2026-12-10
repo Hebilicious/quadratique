@@ -1,12 +1,16 @@
 # Quadratique
 
-Quadratique is a local issue tracker for one human and many AI agents. Agents learn to use it
+Quadratique is a local or hosted issue tracker for one human and many AI agents. Agents learn to use it
 from the skill that `quadratique init` writes into a repository and from `quadratique instructions`.
 This file is for whoever installs and runs Quadratique. To change Quadratique, read
 [`docs/development.md`](../../docs/development.md) in the repository.
 
-One server owns the store. The `quadratique` command line, the MCP server (`quadratique mcp`) and
-the web app all talk to it. `quadratique server start` starts it; no other command starts one.
+In local mode, one server owns the store: the `quadratique` command line, the MCP server
+(`quadratique mcp`) and the web app all talk to it, and `quadratique server start` starts it. When
+talking to a hosted workspace (`quadratique login --url <url>`), commands whose repository matches a
+cached workspace remote in `$XDG_CONFIG_HOME/quadratique/workspaces.json` auto-route remotely, and
+local and hosted repositories can coexist on the same machine. Never run `quadratique server start`
+for a hosted workspace.
 
 ## A new install in three steps
 
@@ -348,6 +352,20 @@ From inside a git repository:
 quadratique init --key ABC --name "My project"
 ```
 
+To onboard a repository onto a **hosted workspace**, sign in once on the machine first
+(`quadratique login --url https://...`), then let an agent (or yourself) run `init` with
+`QUADRATIQUE_WORKSPACE`:
+
+```sh
+QUADRATIQUE_WORKSPACE=https://... quadratique init --key ABC --name "My project"
+```
+
+`init` creates the remote project and refreshes `$XDG_CONFIG_HOME/quadratique/workspaces.json` with
+the workspace's canonical git remotes so future CLI and MCP commands in that repository auto-route
+remotely while your other repositories stay local. If a repository's remote matches more than one
+saved workspace (`AmbiguousRemote`), set `QUADRATIQUE_WORKSPACE=<url>` to choose one; if a remote
+changes later, update the binding with `quadratique project rebind --project ABC`.
+
 `init` writes the skill to `.agents/skills/quadratique/SKILL.md`, adds a
 line to `AGENTS.md` that points agents to the skill, and creates the project bound to the
 repository. Without `--key`, the key comes from the folder's name. The project's default branch
@@ -358,10 +376,12 @@ the main worktree. When none of these names a branch, as in a main worktree with
 `quadratique project update`.
 
 A skill file you changed is left as it is: `init` replaces only a file that holds a text an
-earlier build wrote (see "Update a repository's skill after an upgrade"). Of the setup files, `init` writes only the three
-above, all inside the repository, and writes no agent configuration. Like any command, it needs a
-running server (see "Start the server"): with none, it writes nothing and exits with status 4. The
-server keeps its store in the data folder (see "Backups"), outside the repository. `init` makes no commit. Its answer has an optional `commit` field: the
+earlier build wrote (see "Update a repository's skill after an upgrade"). Of the setup files, `init` writes only the files
+above, all inside the repository, and writes no agent configuration. In local mode, `init` needs a
+running server (see "Start the server"): with none, it writes nothing and exits with status 4 (pass
+`QUADRATIQUE_WORKSPACE=<url>` to target a hosted workspace instead, and never start a local server
+for it). The server keeps its store in the data folder (see "Backups") or in the hosted workspace's
+store, outside the repository. `init` makes no commit. Its answer has an optional `commit` field: the
 `git add` and `git commit` to run for the setup files that `init` wrote, or that hold exactly its
 own text and are not committed yet. A skill file you changed, which `init` left alone, is not in
 that command. When every setup file is already committed, the answer has no `commit` field.
@@ -625,9 +645,12 @@ not listed by `codex mcp list`, so this section names only the file in your home
 
 ## Agent tokens
 
-An agent token names one agent, by a label, for an agent that will work from another machine
-than the one that runs the server. No route accepts a token yet.
-Only the command line manages tokens: no web page and no MCP tool can.
+In local mode, Unix socket file permissions protect commands (`0600` socket inside a `0700` data
+folder). In **hosted workspaces**, CLI, MCP, and API callers authenticate with `Authorization: Bearer`
+tokens minted via `quadratique login --url <url>` (device-code OAuth, stored in
+`$XDG_CONFIG_HOME/quadratique/workspaces.json`), personal tokens, or workspace/machine tokens passed
+with `--token-file <path>`. Only the command line manages local/workspace tokens (`token create`,
+`token list`, `token revoke`): no MCP tool can.
 
 ```sh
 quadratique token create --label deploy --file /home/you/secrets/deploy.token
@@ -727,6 +750,51 @@ lacks. For an import that holds only some of them, pass `--complete=false`: it f
 `quadratique issue list --source linter` lists the issues of a source.
 Without `--project`, the project is the one bound to the repository. Only the command line and the web
 app can import issues; the MCP server of agents does not offer it.
+
+## Hosted workspaces (multiplayer)
+
+### Connect clients and agents
+
+1. Sign in once per machine as a human (`--no-open` prints the URL and code cleanly in headless SSH
+   sessions, and `--token-file <path>` saves an existing bearer token without browser login):
+
+   ```sh
+   quadratique login --url https://quadratique.example.com
+   ```
+
+   Credentials and cached canonical remotes are stored under `$XDG_CONFIG_HOME/quadratique/workspaces.json`
+   (`0700` dir, `0600` file) alongside a stable `machine-id`.
+2. In each repository bound to that hosted workspace, future `quadratique` and `quadratique mcp`
+   calls auto-route remotely by matching the repository's git remote; repositories without a matching
+   saved remote continue talking to the local server.
+3. To onboard a brand-new repository to a hosted workspace, an agent runs
+   `QUADRATIQUE_WORKSPACE=https://quadratique.example.com quadratique init --key ABC --name "My project"`.
+4. To move an existing store between local and hosted, export a bundle (`quadratique store export bundle.jsonl`)
+   and import it (`quadratique store import bundle.jsonl --force` — pass `QUADRATIQUE_WORKSPACE=https://...`
+   if exporting/importing explicitly by URL).
+
+### Self-hosted Docker / VPS
+
+`apps/quadratique/Dockerfile` builds `quadratique-server` with the web app embedded and runs as
+UID/GID `10001` with data in `/data` (`QUADRATIQUE_HOME=/data`). Use
+[`apps/quadratique/compose.yaml`](compose.yaml) and [`apps/quadratique/.env.example`](.env.example):
+
+- **Mode A (native TLS):** mount `cert.pem` and `key.pem` (`0400`, owned by `10001:10001`), set
+  `QUADRATIQUE_PUBLIC_ORIGIN`, and expose port `8443`.
+- **Mode B (reverse proxy):** unset `QUADRATIQUE_TLS_CERT` and `QUADRATIQUE_TLS_KEY`, set
+  `QUADRATIQUE_BEHIND_PROXY=true`, set `QUADRATIQUE_LISTEN=0.0.0.0:8080`, and forward `Host`,
+  `Origin`, and `Upgrade`/`Connection` (WebSockets) from Caddy or Nginx.
+- **Auth & forge webhooks:** configure built-in OAuth (`QUADRATIQUE_OAUTH_PROVIDER` + client ID/secret),
+  Cloudflare Access (`QUADRATIQUE_CF_ACCESS_ISSUER` + `QUADRATIQUE_CF_ACCESS_AUDIENCE`), or
+  `QUADRATIQUE_ALLOW_TOKEN_ONLY=true` (`QUADRATIQUE_BOOTSTRAP_TOKEN`). Configure forge credentials and
+  webhook secrets (`/webhooks/github`, `/webhooks/gitlab`, `/webhooks/forgejo`, `/webhooks/bitbucket`)
+  for automatic landing/check reconciliation.
+
+### Cloudflare Workers + Durable Objects
+
+[`apps/quadratique/worker/wrangler.toml`](worker/wrangler.toml) runs the compiled wasm worker (`worker-build --release`)
+with static assets (`../web/dist`) and SQLite-backed Durable Objects (`WorkspaceDo`), sharing the same
+`quadratique-core` application, AcidCat catalog, WebSockets, OAuth/CF Access auth, and forge webhooks.
 
 ## Upgrade
 
