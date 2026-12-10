@@ -7,7 +7,29 @@ from typing import Literal, TypedDict
 from qeval.written import counted_files
 
 TOOLS = ["quadratique", "lific", "beads"]
+EXTRA_TOOLS = ["quadratique-cf"]
+TOOL_LABELS = {
+    "quadratique": "Quadratique",
+    "quadratique-cf": "Quadratique (Cloudflare)",
+    "lific": "lific",
+    "beads": "Beads",
+}
 SCRIPTED_KEYS = ("setup", "tokens", "human", "history_default", "history_distinct", "races", "merge", "findings")
+
+
+def _order_tools(present: set[str]) -> list[str]:
+    if not present - set(TOOLS):
+        return list(TOOLS)
+    preferred = ["quadratique", *EXTRA_TOOLS, *(t for t in TOOLS if t != "quadratique")]
+    ordered = [t for t in preferred if t in present]
+    return ordered + sorted(present - set(ordered))
+
+
+def active_tools(sources: Sources) -> list[str]:
+    present = set(sources.get("agents", {}))
+    for group in sources.get("scripted", {}).values():
+        present.update(group)
+    return _order_tools(present)
 
 
 class Sources(TypedDict):
@@ -49,15 +71,24 @@ class Unmeasured:
 UNMEASURED = Unmeasured()
 
 
+def _baseline(tools: list[str]) -> str:
+    return "quadratique" if "quadratique" in tools else (tools[0] if tools else "quadratique")
+
+
 def verdict(row: Row) -> str:
     if not row["better"]:
         return ""
-    measured = {t: [v for v in row["values"][t] if v is not UNMEASURED] for t in TOOLS}
-    values = {t: [v for v in measured[t] if v is not None] for t in TOOLS}
-    unmeasured = [t for t in TOOLS if len(measured[t]) < len(row["values"][t])
+    tools = list(row["values"])
+    if not tools:
+        return ""
+    baseline = _baseline(tools)
+    others = [t for t in tools if t != baseline]
+    measured = {t: [v for v in row["values"][t] if v is not UNMEASURED] for t in tools}
+    values = {t: [v for v in measured[t] if v is not None] for t in tools}
+    unmeasured = [t for t in tools if len(measured[t]) < len(row["values"][t])
                   or (values[t] and None in measured[t])]
-    if not values["quadratique"]:
-        return "quadratique not measured" if "quadratique" in unmeasured else ""
+    if not values[baseline]:
+        return f"{baseline} not measured" if baseline in unmeasured else ""
     lower = row["better"] == "lower"
 
     def beats(ours, theirs) -> bool:
@@ -66,16 +97,16 @@ def verdict(row: Row) -> str:
         return min(_range(v)[0] for v in ours) > max(_range(v)[1] for v in theirs)
 
     lost, tied, apart = [], [], []
-    for tool in TOOLS[1:]:
+    for tool in others:
         if not values[tool]:
             if measured[tool] and tool not in unmeasured:
                 apart.append(tool)
             continue
-        if beats(values[tool], values["quadratique"]):
+        if beats(values[tool], values[baseline]):
             lost.append(tool)
-        elif not beats(values["quadratique"], values[tool]):
+        elif not beats(values[baseline], values[tool]):
             tied.append(tool)
-    compared = any(values[t] or t in unmeasured for t in TOOLS[1:])
+    compared = any(values[t] or t in unmeasured for t in others)
     won = "won" if not unmeasured else f"not won: {' and '.join(unmeasured)} not measured"
     label = (f"lost to {' and '.join(lost)}" if lost else f"tied with {' and '.join(tied)}" if tied
              else won if compared else "")
@@ -87,11 +118,12 @@ def verdict(row: Row) -> str:
 def rows(sources: Sources) -> list[Row]:
     agents_runs = sources["agents"]
     scripted = sources["scripted"]
+    tools = active_tools(sources)
     out: list[Row] = []
 
     def add(measure, better, how, cell, second=False, group="scripted", key=None):
         values, texts = {}, {}
-        for tool in TOOLS:
+        for tool in tools:
             runs = agents_runs.get(tool, []) if group == "agents" else scripted.get(key, {}).get(tool, [])
             pairs = []
             for run in runs:
@@ -181,7 +213,9 @@ def rows(sources: Sources) -> list[Row]:
             lambda run, t: each([x["start_total"] for x in tracker(run)]), second=True, group="agents")
         add("First request's input tokens, as billed", "lower",
             "Claude's own count from the first request's usage (input + cache creation + cache read), one value per session: a check that does not depend on the harness's classification.",
-            lambda run, t: each([x["first_request_input"] for x in tracker(run)]), second=True, group="agents")
+            lambda run, t: [(v, "not reported" if v is None else _number(v))
+                            for v in (x["first_request_input"] for x in tracker(run))],
+            second=True, group="agents")
 
     add("Tokens of the MCP tool list", "lower",
         "Scripted, o200k_base, tools/list as compact JSON, all tools. Beads: the separate beads-mcp package; its recommended path is the CLI. Quadratique's recommended path is the CLI too.",
@@ -258,7 +292,7 @@ def rows(sources: Sources) -> list[Row]:
     return out
 
 
-def load(specs: list[tuple[str, Path, list[str]]]) -> Sources:
+def load(specs: list[tuple[str, Path, list[str] | None]]) -> Sources:
     sources: Sources = {"agents": {}, "scripted": {}}
     for kind, run, tools in specs:
         results = run / "results.json"
@@ -270,7 +304,14 @@ def load(specs: list[tuple[str, Path, list[str]]]) -> Sources:
         except OSError as error:
             raise SystemExit(f"qeval report: cannot read {results}: {error.strerror or error}") from None
         data = json.loads(text)
-        for tool in tools:
+        if tools is None:
+            present = set(data.get("agents", {}))
+            for key in SCRIPTED_KEYS:
+                present.update(data.get(key, {}))
+            wanted = _order_tools(present)
+        else:
+            wanted = tools
+        for tool in wanted:
             if kind in ("agents", "all") and tool in data.get("agents", {}):
                 sources["agents"].setdefault(tool, []).append(data["agents"][tool])
             if kind in ("scripted", "all"):
@@ -281,27 +322,32 @@ def load(specs: list[tuple[str, Path, list[str]]]) -> Sources:
 
 
 def table(sources: Sources) -> str:
-    lines = ["| Measure | Quadratique | lific | Beads | Quadratique | How it was measured |", "|---|---|---|---|---|---|"]
+    tools = active_tools(sources)
+    headers = [TOOL_LABELS.get(t, t) for t in tools]
+    baseline = _baseline(tools)
+    baseline_header = TOOL_LABELS.get(baseline, baseline)
+    sep = "|".join(["---"] * (len(headers) + 3))
+    lines = [f"| Measure | {' | '.join(headers)} | {baseline_header} | How it was measured |", f"|{sep}|"]
     for row in rows(sources):
         if all(text == "–" for text in row["texts"].values()):
             continue
         label = row["measure"] + (" (second row)" if row["second"] else "")
-        cells = [row["texts"][t] for t in TOOLS]
+        cells = [row["texts"][t] for t in tools]
         lines.append(f"| {label} | {' | '.join(cells)} | {verdict(row)} | {row['how']} |")
     return "\n".join(lines) + "\n"
 
 
-def parse_from(spec: str) -> tuple[str, Path, list[str]]:
+def parse_from(spec: str) -> tuple[str, Path, list[str] | None]:
     kind, _, rest = spec.partition("=")
     path, _, tools = rest.partition(":")
     if kind not in ("agents", "scripted", "all") or not path:
         raise SystemExit(f"--from wants agents=, scripted= or all=<run folder>[:tool,...], not {spec!r}")
-    return kind, Path(path).expanduser(), tools.split(",") if tools else TOOLS
+    return kind, Path(path).expanduser(), tools.split(",") if tools else None
 
 
-def write(run: Path | None = None, specs: list[tuple[str, Path, list[str]]] | None = None,
+def write(run: Path | None = None, specs: list[tuple[str, Path, list[str] | None]] | None = None,
           out: Path | None = None) -> str:
-    text = table(load(specs or [("all", run, TOOLS)]))
+    text = table(load(specs or [("all", run, None)]))
     target = (out or run) / "results.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text)

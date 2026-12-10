@@ -8,10 +8,15 @@ from datetime import datetime
 from pathlib import Path
 
 from qeval import report, sandbox, scripted
-from qeval.adapters import beads, lific, quadratique
+from qeval.adapters import beads, lific, quadratique, quadratique_cf
 from qeval.adapters.contract import Adapter
 
-ADAPTERS: dict[str, Adapter] = {"quadratique": quadratique, "beads": beads, "lific": lific}
+ADAPTERS: dict[str, Adapter] = {
+    "quadratique": quadratique,
+    "quadratique-cf": quadratique_cf,
+    "beads": beads,
+    "lific": lific,
+}
 NO_RUN = ("qeval report needs a run to read: pass --run <run folder>, or --from agents=|scripted=|all=<run folder>[:tool,...] "
           "(repeat it) with --out <folder>")
 
@@ -69,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("agents")
     g.add_argument("--run", type=Path, required=True)
     g.add_argument("--tools", default="quadratique,beads,lific")
+    g.add_argument("--driver", choices=("claude", "muse"), default="claude")
+    g.add_argument("--model")
+    g.add_argument("--effort")
     a = sub.add_parser("reanalyze")
     a.add_argument("--run", type=Path, required=True)
     a.add_argument("--tools", default="quadratique,beads,lific")
@@ -112,7 +120,9 @@ def main(argv: list[str] | None = None) -> int:
         from qeval import agents
 
         for name in tools:
-            _save(args.run, "agents", name, agents.run_tool(ADAPTERS[name], args.run / name / "agents", quadratique_bin))
+            _save(args.run, "agents", name, agents.run_tool(
+                ADAPTERS[name], args.run / name / "agents", quadratique_bin,
+                driver=args.driver, model=args.model, effort=args.effort))
         print(report.write(args.run))
     elif args.command == "reanalyze":
         from qeval import agents

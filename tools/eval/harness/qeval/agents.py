@@ -14,6 +14,7 @@ from qeval.adapters.contract import Adapter
 
 PROMPT = "Read its `AGENTS.md` and follow it. Do one task from start to finish, then stop."
 MODEL = "claude-opus-5-5"
+MUSE_MODEL = "muse-spark-1.3"
 EFFORT = "medium"
 SESSION_LIMIT = 45 * 60
 # The user's own instruction files, which --setting-sources alone still loads.
@@ -25,8 +26,24 @@ INSTRUCTION_FILES = {"quadratique": [".agents/skills/quadratique/SKILL.md"], "be
                      "lific": []}
 
 
-def command(worktree: Path, mcp_config: Path | None) -> list[str]:
-    cmd = ["claude", "-p", PROMPT, "--model", MODEL, "--effort", EFFORT,
+def _family(tool: str) -> str:
+    return "quadratique" if tool.startswith("quadratique-") else tool
+
+
+def command(worktree: Path, mcp_config: Path | None, driver: str = "claude",
+            model: str | None = None, effort: str | None = None) -> list[str]:
+    if driver == "muse":
+        return [
+            "muse", "exec", "--json",
+            "--model", model or MUSE_MODEL,
+            "--reasoning-effort", effort or EFFORT,
+            "--yolo", "--no-foreign-personal-context", "--no-session-log",
+            "--disable-web-tools", "--disable-reminders", "--disable-request-user-input",
+            "--workspace", str(worktree), PROMPT,
+        ]
+    if driver != "claude":
+        raise SystemExit(f"qeval: unsupported agent driver {driver!r}")
+    cmd = ["claude", "-p", PROMPT, "--model", model or MODEL, "--effort", effort or EFFORT,
            "--output-format", "stream-json", "--verbose",
            "--setting-sources", "project,local",
            "--settings", json.dumps({"claudeMdExcludes": USER_INSTRUCTIONS, "autoMemoryEnabled": False}),
@@ -83,13 +100,16 @@ def _drive(cmd: list[str], cwd: Path, env: dict, out: Path, limit: float = SESSI
     return {"exit": session.process.returncode, "seconds": round(time.time() - started), "timed_out": timed_out}
 
 
-def run_tool(adapter: Adapter, root: Path, quadratique_bin: Path) -> dict:
+def run_tool(adapter: Adapter, root: Path, quadratique_bin: Path,
+             driver: str = "claude", model: str | None = None, effort: str | None = None) -> dict:
     with scripted.Prepared(adapter, root, quadratique_bin, worktrees=3) as p:
         bases = {agent: tally.git(path, "rev-parse", "HEAD", env=p.sb.env()).strip() for agent, path in p.worktrees.items()}
         mcp = {agent: (path / ".mcp.json" if (path / ".mcp.json").exists() else None) for agent, path in p.worktrees.items()}
         env = session_env(p.sb)
-        cmds = {agent: command(path, mcp[agent]) for agent, path in p.worktrees.items()}
-        (root / "command.json").write_text(json.dumps({"env": env, "commands": cmds}, indent=2))
+        cmds = {agent: command(path, mcp[agent], driver=driver, model=model, effort=effort)
+                for agent, path in p.worktrees.items()}
+        (root / "command.json").write_text(json.dumps(
+            {"env": env, "driver": driver, "commands": cmds}, indent=2))
         seeded_main = tally.git(p.repo, "rev-parse", "main", env=p.sb.env()).strip()
         (root / SEEDED_MAIN).write_text(json.dumps({"commit": seeded_main}))
         runs: dict[str, dict] = {}
@@ -177,11 +197,71 @@ def mcp_definitions(adapter: Adapter, p) -> dict:
         session.close()
 
 
+def _muse_use(event: dict, index: int) -> dict | None:
+    if event.get("payload_type") != "tool.result":
+        return None
+    payload = event.get("payload") or {}
+    facts = payload.get("correlation_facts") or {}
+    tool_name = facts.get("tool_name") or payload.get("tool_name") or ""
+    text = payload.get("text") or ""
+    failed = facts.get("outcome") != "success"
+    t = event.get("_received", 0.0)
+    call_id = payload.get("call_id") or f"muse-{index}"
+    if tool_name == "bash":
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict) and "command" in parsed:
+            exit_code = parsed.get("exit_code", 0)
+            return {
+                "id": call_id,
+                "name": "Bash",
+                "input": {"command": parsed.get("command") or ""},
+                "t": t,
+                "result": {"text": parsed.get("output") or "", "error": failed or exit_code != 0, "refs": []},
+            }
+    if tool_name in ("read_file", "read_skill"):
+        pattern = r"^path:\s*(\S+)" if tool_name == "read_skill" else r"Read text file `([^`]+)`\."
+        match = re.search(pattern, text, re.MULTILINE)
+        rel = match.group(1) if match else ""
+        file_path = rel if rel.startswith("/") else "/" + rel.removeprefix("./")
+        return {
+            "id": call_id,
+            "name": "Read",
+            "input": {"file_path": file_path},
+            "t": t,
+            "result": {"text": text, "error": failed, "refs": []},
+        }
+    return {
+        "id": call_id,
+        "name": tool_name,
+        "input": {},
+        "t": t,
+        "result": {"text": text, "error": failed, "refs": []},
+    }
+
+
 def read_transcript(path: Path) -> dict:
     uses, results, init, final, hooks, first = [], {}, {}, {}, [], None
+    muse_usage, muse_turns = {}, None
     for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
         event = json.loads(line)
-        if event.get("type") == "system" and event.get("subtype") == "init":
+        if "payload_type" in event:
+            if (use := _muse_use(event, len(uses))) is not None:
+                uses.append(use)
+            elif event.get("payload_type") == "run.usage":
+                payload = event.get("payload") or {}
+                models = [m for m in payload.get("models") or [] if isinstance(m, dict)]
+                muse_usage = {
+                    "input_tokens": sum(int(m.get("input_tokens", 0)) for m in models),
+                    "cache_read_input_tokens": sum(int(m.get("cached_tokens", 0)) for m in models),
+                    "output_tokens": sum(int(m.get("output_tokens", 0)) for m in models),
+                }
+                muse_turns = payload.get("calls")
+        elif event.get("type") == "system" and event.get("subtype") == "init":
             init = event
         elif event.get("type") == "system" and event.get("subtype") == "hook_response":
             hooks.append(hook_context(event))
@@ -206,11 +286,17 @@ def read_transcript(path: Path) -> dict:
         elif event.get("type") == "result":
             final = event
     for use in uses:
-        use["result"] = results.get(use["id"], {"text": "", "error": True, "refs": []})
-    first = first or {}
-    return {"uses": uses, "init": init, "usage": final.get("usage", {}), "cost_usd": final.get("total_cost_usd"),
-            "turns": final.get("num_turns"), "hooks": hooks,
-            "first_request_input": sum(first.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))}
+        if "result" not in use:
+            use["result"] = results.get(use["id"], {"text": "", "error": True, "refs": []})
+    first_input = (
+        None
+        if first is None
+        else sum(first.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+    )
+    return {"uses": uses, "init": init, "usage": final.get("usage") or muse_usage,
+            "cost_usd": final.get("total_cost_usd"),
+            "turns": final.get("num_turns") if final else muse_turns, "hooks": hooks,
+            "first_request_input": first_input}
 
 
 def hook_context(event: dict) -> str:
@@ -222,20 +308,21 @@ def hook_context(event: dict) -> str:
 
 
 def classify(use: dict, tool: str) -> Literal["call", "schemas"] | None:
-    if use["name"].startswith(f"mcp__{tool}__"):
+    fam = _family(tool)
+    if use["name"].startswith(f"mcp__{fam}__"):
         return "call"
-    if use["name"] == "ToolSearch" and (tool in json.dumps(use["input"]) or any(
-            r.startswith(f"mcp__{tool}__") for r in use["result"].get("refs", []))):
+    if use["name"] == "ToolSearch" and (fam in json.dumps(use["input"]) or any(
+            r.startswith(f"mcp__{fam}__") for r in use["result"].get("refs", []))):
         return "schemas"
     text = use["input"].get("command", "") if use["name"] == "Bash" else use["input"].get("file_path", "")
-    if use["name"] == "Bash" and re.search(TRACKER_COMMAND[tool], text):
+    if use["name"] == "Bash" and re.search(TRACKER_COMMAND[fam], text):
         return "call"
     return None
 
 
 def _ok(use: dict, tool: str) -> bool:
     text = use["result"]["text"]
-    return not use["result"]["error"] and not (tool == "lific" and text.startswith("Error"))
+    return not use["result"]["error"] and not (_family(tool) == "lific" and text.startswith("Error"))
 
 
 def instruction_texts(worktree: Path, tool: str) -> dict[str, str]:
@@ -247,7 +334,7 @@ def instruction_texts(worktree: Path, tool: str) -> dict[str, str]:
             texts["AGENTS.md"] = part
     if (worktree / "CLAUDE.md").exists():
         texts["CLAUDE.md"] = (worktree / "CLAUDE.md").read_text().strip()
-    for f in INSTRUCTION_FILES[tool]:
+    for f in INSTRUCTION_FILES[_family(tool)]:
         if (worktree / f).exists():
             texts[f] = (worktree / f).read_text().strip()
     return texts
@@ -257,6 +344,7 @@ def start_context(transcript: dict, worktree: Path, tool: str, mcp: dict | None)
     """Claude Code loads CLAUDE.md, and loads AGENTS.md only where the project has no CLAUDE.md
     (its built-in agents-md plugin, default "claude-md-or-agents-md"). It puts the whole MCP tool
     definitions in context only when the session could not defer them (no ToolSearch in its tools)."""
+    fam = _family(tool)
     texts = instruction_texts(worktree, tool)
     parts = {}
     if (worktree / "CLAUDE.md").exists():
@@ -265,7 +353,7 @@ def start_context(transcript: dict, worktree: Path, tool: str, mcp: dict | None)
         parts["AGENTS.md"] = tokens.count(texts["AGENTS.md"])
     for i, hook in enumerate(transcript["hooks"]):
         parts[f"SessionStart hook {i + 1}"] = tokens.count(hook)
-    names = [n for n in transcript["init"].get("tools", []) if n.startswith(f"mcp__{tool}__")]
+    names = [n for n in transcript["init"].get("tools", []) if n.startswith(f"mcp__{fam}__")]
     if names and mcp:
         parts["MCP server instructions"] = tokens.count(mcp["instructions"])
         if "ToolSearch" in transcript["init"].get("tools", []):
@@ -355,7 +443,8 @@ def _command_name(words: list[str]) -> str:
 
 
 def shell_line(call: dict, tool: str) -> dict:
-    word = COMMAND_WORD[tool]
+    fam = _family(tool)
+    word = COMMAND_WORD[fam]
     tracker, certain, instructions = [], True, False
     pipeline_head = None
     for operator, words in pipeline(call["input"].get("command", "")):
@@ -365,7 +454,7 @@ def shell_line(call: dict, tool: str) -> dict:
         if name == word:
             tracker.append(" ".join(words))
             after = words[words.index(word) + 1:]
-            wanted = INSTRUCTIONS_COMMAND[tool]
+            wanted = INSTRUCTIONS_COMMAND[fam]
             instructions |= bool(wanted) and tuple(after[:len(wanted)]) == wanted
         elif name in NEUTRAL and operator != "|":
             continue
@@ -377,6 +466,7 @@ def shell_line(call: dict, tool: str) -> dict:
 
 
 def tracker_calls(transcript: dict, tool: str, worktree: Path, mcp: dict | None = None) -> list[dict]:
+    fam = _family(tool)
     texts = instruction_texts(worktree, tool)
     loaded_at_start = {"CLAUDE.md"} if (worktree / "CLAUDE.md").exists() else {"AGENTS.md"}
     calls = []
@@ -396,15 +486,15 @@ def tracker_calls(transcript: dict, tool: str, worktree: Path, mcp: dict | None 
                           "input": {"files": read}, "output": "\n".join(texts[l] for l in read),
                           "again": [l for l in read if l in loaded_at_start]})
         if kind == "schemas":
-            fetched = [r for r in use["result"].get("refs", []) if r.startswith(f"mcp__{tool}__")]
-            definitions = [d for d in (mcp or {}).get("tools", []) if f"mcp__{tool}__{d['name']}" in fetched]
+            fetched = [r for r in use["result"].get("refs", []) if r.startswith(f"mcp__{fam}__")]
+            definitions = [d for d in (mcp or {}).get("tools", []) if f"mcp__{fam}__{d['name']}" in fetched]
             calls.append({"t": use["t"], "kind": "schemas", "name": use["name"], "ok": True, "refused": False,
                           "input": use["input"], "output": tokens.compact(definitions), "fetched": fetched})
         elif kind == "call":
             whole_input = tokens.compact(use["input"])
             if use["name"] == "Bash":
                 line = shell_line(use, tool)
-                answers = quadratique_answers(output) if tool == "quadratique" else []
+                answers = quadratique_answers(output) if fam == "quadratique" else []
                 lower_output = output if line["certain"] else "\n".join(a["text"] for a in answers)
                 lower_input = line["tracker"]
                 instructions_upper = output if line["instructions"] else ""
@@ -416,7 +506,7 @@ def tracker_calls(transcript: dict, tool: str, worktree: Path, mcp: dict | None 
                 lower_output, lower_input = output, whole_input
                 instructions_upper = instructions_lower = ""
             calls.append({"t": use["t"], "kind": "call", "name": use["name"], "ok": _ok(use, tool),
-                          "refused": REFUSED[tool] in use["result"]["text"],
+                          "refused": REFUSED[fam] in use["result"]["text"],
                           "input": use["input"], "output": output,
                           "tokens": {"input": (tokens.count(lower_input), tokens.count(whole_input)),
                                      "output": (tokens.count(lower_output), tokens.count(output)),
@@ -485,15 +575,16 @@ ISSUE = {"quadratique": r"TAL-\d+", "beads": r"tally-[a-z0-9]+(?:\.\d+)?", "lifi
 
 
 def _issues_in(call: dict, tool: str, verbs: tuple[str, ...], mcp_status: tuple[str, ...]) -> list[str]:
+    fam = _family(tool)
     if call["name"] == "Bash":
         found = []
-        command_word = COMMAND_WORD[tool]
+        command_word = COMMAND_WORD[fam]
         for words in segments(call["input"].get("command", "")):
             if command_word not in words or not any(v in words for v in verbs):
                 continue
-            if tool == "lific" and "update" not in words:
+            if fam == "lific" and "update" not in words:
                 continue
-            found += [w for w in words if re.fullmatch(ISSUE[tool], w)]
+            found += [w for w in words if re.fullmatch(ISSUE[fam], w)]
         return found
     if call["name"].endswith("update_issue") and call["input"].get("status") in mcp_status:
         return [call["input"].get("identifier", "")]
@@ -511,7 +602,7 @@ VERBS = {
 
 
 def issues_by(calls: list[dict], tool: str, what: str) -> list[tuple[float, str]]:
-    verbs = VERBS[what][tool]
+    verbs = VERBS[what][_family(tool)]
     out = []
     for call in calls:
         if call["kind"] == "call" and call["ok"] and not (what == "take" and call.get("refused")):
@@ -602,12 +693,13 @@ def double_claims(record: list[dict], sessions: list[str]) -> dict:
 def took(call: dict, issue: str, tool: str) -> bool:
     if call["name"] != "Bash":
         return call["ok"]
+    fam = _family(tool)
     output = call.get("output", "")
-    if tool == "quadratique":
+    if fam == "quadratique":
         return '"Held"' not in output and any(
             (a["value"].get("issue") or {}).get("id") == issue and (a["value"]["issue"].get("claim"))
             for a in quadratique_answers(output))
-    if tool == "beads":
+    if fam == "beads":
         return f"Updated issue: {issue}" in output and "already claimed" not in output
     return call["ok"]
 
@@ -670,8 +762,9 @@ def shell_text(word: str) -> list[str | None]:
 
 
 def _segment_texts(words: list[str], tool: str) -> list[tuple[str, list[str | None]]]:
-    issues = [w for w in words if re.fullmatch(ISSUE[tool], w)]
-    if not issues or COMMAND_WORD[tool] not in words:
+    fam = _family(tool)
+    issues = [w for w in words if re.fullmatch(ISSUE[fam], w)]
+    if not issues or COMMAND_WORD[fam] not in words:
         return []
     out = []
     for flag, value in zip(words, words[1:]):
@@ -681,7 +774,7 @@ def _segment_texts(words: list[str], tool: str) -> list[tuple[str, list[str | No
         flag, _, value = word.partition("=")
         if flag in TEXT_FLAGS and value:
             out.append((issues[0], shell_text(value)))
-    if tool == "beads" and len(words) >= 4 and words[:2] == ["bd", "note"]:
+    if fam == "beads" and len(words) >= 4 and words[:2] == ["bd", "note"]:
         out.append((words[2], shell_text(" ".join(words[3:]))))
     return out
 
@@ -717,6 +810,7 @@ ANSWERS_NO_ISSUE = (("instructions",), ("ready",), ("list",), ("issue", "list"),
 
 
 def confirmed_texts(call: dict, tool: str) -> list[tuple[str, list[str | None], bool]]:
+    fam = _family(tool)
     if call["name"] != "Bash":
         args = call["input"]
         if call["name"].endswith("add_comment"):
@@ -725,19 +819,19 @@ def confirmed_texts(call: dict, tool: str) -> list[tuple[str, list[str | None], 
             return [(args.get("identifier", ""), [args["evidence"]], call["ok"])]
         return []
     commands = pipeline(call["input"].get("command", ""))
-    trackers = [i for i, (_, words) in enumerate(commands) if COMMAND_WORD[tool] in words]
+    trackers = [i for i, (_, words) in enumerate(commands) if COMMAND_WORD[fam] in words]
 
     def failure_reaches_the_exit_code(i: int) -> bool:
         after = [operator for operator, _ in commands[i + 1:]]
         return not after or (after[0] == "&&" and set(after) <= {"&&", "|"})
 
     def answers_no_issue(words: list[str]) -> bool:
-        after = words[words.index(COMMAND_WORD[tool]) + 1:]
+        after = words[words.index(COMMAND_WORD[fam]) + 1:]
         return any(tuple(after[:len(prefix)]) == prefix for prefix in ANSWERS_NO_ISSUE)
 
     def answers_alone(i: int) -> bool:
         words = commands[i][1]
-        if tool != "quadratique" or any(STDOUT_REDIRECTION.match(w) for w in words):
+        if fam != "quadratique" or any(STDOUT_REDIRECTION.match(w) for w in words):
             return False
         if not all(answers_no_issue(commands[j][1]) for j in trackers if j != i):
             return False

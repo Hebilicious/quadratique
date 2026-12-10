@@ -33,6 +33,8 @@ class Prepared:
         env = self.sb.env()
         tally.create_repo(self.repo, env)
         self.base = tally.git(self.repo, "rev-parse", "HEAD", env=env).strip()
+        if prepare := getattr(self.adapter, "prepare_repo", None):
+            prepare(self.sb, self.repo)
         self.config_before = (self.repo / ".git" / "config").read_text()
         self.adapter.setup(self.sb, self.repo)
         self.committed_by_maintainer = tally.commit_all(self.repo, env, "Set up the issue tracker")
@@ -234,6 +236,8 @@ def merge_and_deploy(p: Prepared) -> dict:
     a.finish(sb, worktree, issue, env)
     before = a.status(sb, p.repo, issue)
     tally.git(p.repo, "merge", "-q", "--no-ff", "-m", "Merge agent-a", "agent-a", env=sb.env(), hooks=True)
+    if hook := getattr(a, "after_merge", None):
+        hook(sb, p.repo)
     first = a.status(sb, p.repo, issue)
     reads, shown = 1, first
     deadline = time.monotonic() + MERGE_LIMIT
