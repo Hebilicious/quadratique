@@ -65,3 +65,6 @@ all = { level = "warn", priority = -1 }
 # Being inside target/, it is also removed with the rest of the build when target/ is.
 [profile.cli-test]
 inherits = "dev"
+
+[profile.qeval]
+inherits = "release"

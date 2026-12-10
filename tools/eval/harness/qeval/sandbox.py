@@ -85,20 +85,16 @@ def fetch(name: str) -> Path:
     return binary
 
 
-# Its own target folder: `quadratique-install:install` builds another binary at target/release/quadratique.
-QUADRATIQUE_TARGET = QUADRATIQUE_SRC / "target" / "qeval"
-
-
 def build_quadratique() -> Path:
-    subprocess.run(["cargo", "build", "--release", "-p", "quadratique", "--target-dir", str(QUADRATIQUE_TARGET)],
+    subprocess.run(["cargo", "build", "--profile", "qeval", "-p", "quadratique"],
                    cwd=QUADRATIQUE_SRC, check=True)
-    return QUADRATIQUE_TARGET / "release" / "quadratique"
+    return QUADRATIQUE_SRC / "target" / "qeval" / "quadratique"
 
 
 # The PATH of the process that started the harness, before any sandbox narrows it.
 LAUNCH_PATH = os.environ.get("PATH", "")
 # Commands that sessions and setups call by name: their folders on LAUNCH_PATH join the narrow PATH.
-NAMED_TOOLS = ("git", "python3", "uv", "claude")
+NAMED_TOOLS = ("git", "python3", "uv", "claude", "muse")
 
 
 def proto_home() -> str:

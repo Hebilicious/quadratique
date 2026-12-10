@@ -20,9 +20,9 @@ Quadratique is evaluated in two ways:
   `pyproject.toml` asks for Python `>=3.14,<3.15`, and uv uses only a Python of the system); and
   network access to GitHub, to download those releases, and to the Python package index, from
   which `uv tool run` fetches the `beads-mcp` package for the MCP rows.
-- `git`, `python3`, `uv` and, for the agent sessions, a signed-in `claude`, on the `PATH` that
+- `git`, `python3`, `uv` and, for the agent sessions, a signed-in `claude` or `muse`, on the `PATH` that
   starts the harness. Each tracker command and each session runs with a narrow `PATH`: the
-  wrappers of the trackers, the folders where those four commands were found, then
+  wrappers of the trackers, the folders where those commands were found, then
   `/usr/local/bin`, `/usr/bin` and `/bin`. A missing `uv` stops the MCP rows with a message that
   names it.
 
@@ -33,10 +33,10 @@ agent session, so that the issues are created by the human. From `apps/quadratiq
 workspace, the folder with `Cargo.lock`):
 
 ```sh
-cargo build --release -p quadratique --target-dir target/qeval   # not target/release: the install builds there
+cargo build --profile qeval -p quadratique   # not target/release: the install builds there
 scratch="$(mktemp -d)"                    # a folder outside every repository
 export QUADRATIQUE_HOME="$scratch/home"     # never your real data folder
-export PATH="$PWD/target/qeval/release:$PATH"
+export PATH="$PWD/target/qeval:$PATH"
 env -u CLAUDECODE -u AI_AGENT nu ../../tools/eval/seed-tally.nu "$scratch/tally"
 env -u CLAUDECODE -u AI_AGENT nu ../../tools/eval/seed-pomo.nu "$scratch/pomo"
 git -C "$scratch/tally" worktree add -b agent-a "$scratch/tally-wt-a" main   # one per agent
@@ -75,10 +75,12 @@ From the root of the repository:
 moon run quadratique-eval:test                                  # the harness's own tests
 moon run quadratique-eval:scripted -- --rounds 50 --repeats 3   # no model; prints the run folder
 run="<the run folder that scripted printed>"
-moon run quadratique-eval:check-home                            # must pass before the paid sessions
-moon run quadratique-eval:agents -- --run "$run"                # nine paid Claude Code sessions
+moon run quadratique-eval:check-home                            # must pass before the agent sessions
+moon run quadratique-eval:agents -- --run "$run"                # three sessions per tracker (--driver claude|muse)
 moon run quadratique-eval:report -- --run "$run"                # results.json -> results.md
 ```
+
+To compare local SQLite (`quadratique`) against a deployed Cloudflare Worker (`quadratique-cf`), set `QEVAL_CF_URL`, `QEVAL_CF_TOKEN_FILE`, and `QEVAL_CF_WEBHOOK_SECRET_FILE` and pass `--tools quadratique,quadratique-cf`.
 
 The run folders are in `~/.cache/quadratique-eval/runs/`, or in the folder that `QEVAL_RUNS` names.
 While a sandbox runs, its Quadratique data folder is apart from its run folder: a private folder

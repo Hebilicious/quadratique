@@ -40,12 +40,12 @@ agent in both (another issue blocks it at the start, in all three).
 
 | File | What it does |
 |---|---|
-| `qeval/sandbox.py` | Downloads the pinned releases and checks their sha256; builds Quadratique into its own target folder, `target/qeval`; the run folder, the throwaway homes, the wrappers |
+| `qeval/sandbox.py` | Downloads the pinned releases and checks their sha256; builds Quadratique with Cargo's `qeval` profile into `target/qeval`; the run folder, the throwaway homes, the wrappers |
 | `qeval/tally.py` | The `tally` repository and its eight issues |
-| `qeval/adapters/{quadratique,lific,beads}.py` | One adapter per tracker; `adapters/contract.py` defines the interface each one implements, and `adapters/common.py` holds what they share |
+| `qeval/adapters/{quadratique,quadratique_cf,lific,beads}.py` | One adapter per tracker; `adapters/contract.py` defines the interface each one implements, and `adapters/common.py` holds what they share |
 | `qeval/scripted.py` | The measures without a model |
 | `qeval/written.py` | Which files the setup wrote into the repository, and how many count |
-| `qeval/agents.py` | The agent driver and what the transcripts show |
+| `qeval/agents.py` | The agent driver (`claude` or `muse`) and what the transcripts show |
 | `qeval/report.py` | The table |
 
 ## Safety
