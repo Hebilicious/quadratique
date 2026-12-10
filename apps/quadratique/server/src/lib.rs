@@ -7,6 +7,7 @@ pub use quadratique_core::domain;
 pub use quadratique_core::forge;
 pub mod git;
 pub mod home;
+pub mod hosted;
 pub mod hosted_auth;
 pub mod pairing;
 pub mod serve;

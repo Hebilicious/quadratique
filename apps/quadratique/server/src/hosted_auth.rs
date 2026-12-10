@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acid_cat_core::Application;
 use acid_cat_core::http::{HttpOptions, HttpSurface};
@@ -20,7 +20,7 @@ use quadratique_core::auth::csrf::{
     OAUTH_STATE_COOKIE_NAME, Origin, SESSION_COOKIE_NAME, clear_cookie, cookie_value,
     format_cookie, parse_https_or_loopback_uri, validate_origin,
 };
-use quadratique_core::auth::jwt::{CfAccessIdentity, verify_cf_access_jwt};
+use quadratique_core::auth::jwt::{CfAccessIdentity, JwtError, verify_cf_access_jwt};
 use quadratique_core::auth::oauth::{
     OAuthProviderConfig, build_authorize_url, parse_token_response, parse_userinfo,
     percent_encode_component, sanitize_redirect_to, token_exchange_body,
@@ -60,7 +60,9 @@ const WEBHOOK_MAX_BYTES: usize = 2 * 1024 * 1024;
 const OAUTH_STATE_TTL_SECS: i64 = 600;
 const DEVICE_CODE_TTL_SECS: i64 = 600;
 const DEFAULT_DEVICE_POLL_INTERVAL_SECS: i64 = 5;
-const DEFAULT_SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
+pub(crate) const DEFAULT_SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
+const DEFAULT_JWKS_TTL: Duration = Duration::from_secs(300);
+const DEFAULT_JWKS_MIN_REFRESH: Duration = Duration::from_secs(30);
 const WS_TICKET_TTL_SECS: i64 = 60;
 const HTTP_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_CLIENT_MAX_BYTES: usize = 1024 * 1024;
@@ -170,6 +172,10 @@ impl CancellationRegistry {
 
 pub trait JwksProvider: Send + Sync {
     fn jwks(&self) -> BoxFuture<'_, Result<String, String>>;
+
+    fn refresh_jwks(&self) -> BoxFuture<'_, Result<String, String>> {
+        self.jwks()
+    }
 }
 
 pub struct StaticJwks(pub String);
@@ -177,6 +183,78 @@ pub struct StaticJwks(pub String);
 impl JwksProvider for StaticJwks {
     fn jwks(&self) -> BoxFuture<'_, Result<String, String>> {
         Box::pin(std::future::ready(Ok(self.0.clone())))
+    }
+}
+
+#[derive(Default)]
+struct JwksCache {
+    entry: Option<(Instant, String)>,
+    last_refresh: Option<Instant>,
+}
+
+pub struct HttpJwksProvider {
+    url: String,
+    http: Arc<dyn OAuthHttpClient>,
+    ttl: Duration,
+    min_refresh_interval: Duration,
+    cache: tokio::sync::Mutex<JwksCache>,
+}
+
+impl HttpJwksProvider {
+    pub fn new(url: impl Into<String>, http: Arc<dyn OAuthHttpClient>) -> Self {
+        Self {
+            url: url.into(),
+            http,
+            ttl: DEFAULT_JWKS_TTL,
+            min_refresh_interval: DEFAULT_JWKS_MIN_REFRESH,
+            cache: tokio::sync::Mutex::new(JwksCache::default()),
+        }
+    }
+
+    pub fn for_cf_access(
+        issuer: &str,
+        jwks_url_override: Option<&str>,
+        http: Arc<dyn OAuthHttpClient>,
+    ) -> Self {
+        let url = jwks_url_override.map_or_else(
+            || format!("{}/cdn-cgi/access/certs", issuer.trim_end_matches('/')),
+            str::to_owned,
+        );
+        Self::new(url, http)
+    }
+}
+
+impl JwksProvider for HttpJwksProvider {
+    fn jwks(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            let mut guard = self.cache.lock().await;
+            if let Some((fetched_at, body)) = guard.entry.as_ref()
+                && fetched_at.elapsed() < self.ttl
+            {
+                return Ok(body.clone());
+            }
+            let body = self.http.get_json(&self.url, None).await?;
+            guard.entry = Some((Instant::now(), body.clone()));
+            Ok(body)
+        })
+    }
+
+    fn refresh_jwks(&self) -> BoxFuture<'_, Result<String, String>> {
+        Box::pin(async move {
+            let mut guard = self.cache.lock().await;
+            if guard
+                .last_refresh
+                .is_some_and(|at| at.elapsed() < self.min_refresh_interval)
+                && let Some((_, body)) = guard.entry.as_ref()
+            {
+                return Ok(body.clone());
+            }
+            let body = self.http.get_json(&self.url, None).await?;
+            let now = Instant::now();
+            guard.entry = Some((now, body.clone()));
+            guard.last_refresh = Some(now);
+            Ok(body)
+        })
     }
 }
 
@@ -200,17 +278,44 @@ pub struct NativeHttpClient {
 
 impl Default for NativeHttpClient {
     fn default() -> Self {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Self { tls: Arc::new(tls) }
+        Self::with_extra_root_certs(Vec::new()).expect("default TLS root certs are valid")
     }
 }
 
+fn build_client_tls_config(
+    extra: Vec<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<rustls::ClientConfig, String> {
+    let mut roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    for cert in extra {
+        roots
+            .add(cert)
+            .map_err(|error| format!("invalid extra root certificate: {error}"))?;
+    }
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("TLS config failed: {error}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+        .pipe_ok()
+}
+
+trait PipeOk: Sized {
+    fn pipe_ok<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+}
+
+impl PipeOk for rustls::ClientConfig {}
+
 impl NativeHttpClient {
+    pub fn with_extra_root_certs(
+        extra: Vec<rustls::pki_types::CertificateDer<'static>>,
+    ) -> Result<Self, String> {
+        let tls = build_client_tls_config(extra)?;
+        Ok(Self { tls: Arc::new(tls) })
+    }
     pub async fn post_json(
         &self,
         url: &str,
@@ -347,7 +452,7 @@ fn header_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn send_http1<IO>(
+pub(crate) async fn send_http1<IO>(
     io: IO,
     request: Request<Full<Bytes>>,
     uri: &Uri,
@@ -633,6 +738,20 @@ impl HostedAuth {
             };
             let verified = match verify_cf_access_jwt(jwt, &jwks, &cf.issuer, &cf.audience, now) {
                 Ok(v) => v,
+                Err(JwtError::KeyNotFound) => {
+                    let refreshed = match cf.jwks.refresh_jwks().await {
+                        Ok(jwks) => jwks,
+                        Err(error) => {
+                            return Ok(AuthOutcome::Unauthenticated(format!(
+                                "failed to refresh JWKS: {error}"
+                            )));
+                        }
+                    };
+                    match verify_cf_access_jwt(jwt, &refreshed, &cf.issuer, &cf.audience, now) {
+                        Ok(v) => v,
+                        Err(error) => return Ok(AuthOutcome::Unauthenticated(error.to_string())),
+                    }
+                }
                 Err(error) => return Ok(AuthOutcome::Unauthenticated(error.to_string())),
             };
             return match verified.identity {
@@ -2082,7 +2201,10 @@ fn redirect_with_cookies(location: &str, cookies: &[&str]) -> Response<ResponseB
     response
 }
 
-fn json_response(status: StatusCode, value: &serde_json::Value) -> Response<ResponseBody> {
+pub(crate) fn json_response(
+    status: StatusCode,
+    value: &serde_json::Value,
+) -> Response<ResponseBody> {
     no_store_response(status, "application/json", value.to_string())
 }
 

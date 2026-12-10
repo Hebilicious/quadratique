@@ -47,7 +47,7 @@ pub trait ForgeHttpClient: Send + Sync {
     ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>>;
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum ForgeAuth {
     GitHubApp {
         app_id: String,
@@ -55,6 +55,24 @@ pub enum ForgeAuth {
         private_key_pem: String,
     },
     Bearer(String),
+}
+
+impl std::fmt::Debug for ForgeAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ForgeAuth::GitHubApp {
+                app_id,
+                installation_id,
+                ..
+            } => f
+                .debug_struct("GitHubApp")
+                .field("app_id", app_id)
+                .field("installation_id", installation_id)
+                .field("private_key_pem", &"[REDACTED]")
+                .finish(),
+            ForgeAuth::Bearer(_) => f.debug_tuple("Bearer").field(&"[REDACTED]").finish(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +88,15 @@ pub struct ForgeCredentials {
 }
 
 impl ForgeCredentials {
+    pub fn default_github_api_base(host: &str) -> String {
+        let lower = host.to_ascii_lowercase();
+        if lower == "github.com" {
+            "https://api.github.com".to_owned()
+        } else {
+            format!("https://{lower}/api/v3")
+        }
+    }
+
     pub fn with_host(mut self, host: impl Into<String>, config: ForgeHostConfig) -> Self {
         self.hosts.insert(host.into().to_ascii_lowercase(), config);
         self
@@ -83,11 +110,7 @@ impl ForgeCredentials {
         private_key_pem: impl Into<String>,
     ) -> Self {
         let lower = host.to_ascii_lowercase();
-        let api_base = if lower == "github.com" {
-            "https://api.github.com".to_owned()
-        } else {
-            format!("https://{lower}/api/v3")
-        };
+        let api_base = Self::default_github_api_base(&lower);
         self.with_host(
             lower,
             ForgeHostConfig {

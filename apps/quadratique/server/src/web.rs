@@ -244,6 +244,10 @@ impl Handler for SameOrigin {
     }
 }
 
+pub fn files(web_app: WebApp) -> Arc<dyn Handler> {
+    Arc::new(Files(web_app))
+}
+
 struct Files(WebApp);
 
 impl Handler for Files {

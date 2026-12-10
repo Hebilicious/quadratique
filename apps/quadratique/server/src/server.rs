@@ -149,31 +149,38 @@ impl Paths {
     /// `QUADRATIQUE_HOME`, else the platform's folder for an application's data: `%LOCALAPPDATA%` on Windows,
     /// `~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` elsewhere.
     fn from_variables(read: impl Fn(&str) -> Option<OsString>) -> Result<Paths, ServerError> {
-        let variable = |name: &str| -> std::io::Result<Option<PathBuf>> {
-            read(name)
-                .filter(|value| !value.is_empty())
-                .map(std::path::absolute)
-                .transpose()
-        };
-        if let Some(home) = variable("QUADRATIQUE_HOME")? {
-            return Paths::in_home(&home);
-        }
-        let data = if cfg!(windows) {
-            variable("LOCALAPPDATA")?.ok_or(ServerError::NoHome)?
-        } else {
-            let user_home = variable("HOME")?.ok_or(ServerError::NoHome)?;
-            if cfg!(target_os = "macos") {
-                user_home.join("Library/Application Support")
-            } else {
-                variable("XDG_DATA_HOME")?.unwrap_or_else(|| user_home.join(".local/share"))
-            }
-        }
-        .join(DIRECTORY);
+        let (dir, explicit_home) = resolve_data_dir_from_variables(&read)?;
         Ok(Paths {
-            database: data.join(DATABASE_FILE),
-            home: None,
+            database: dir.join(DATABASE_FILE),
+            home: explicit_home.then_some(dir),
         })
     }
+}
+
+pub(crate) fn resolve_data_dir_from_variables(
+    read: &impl Fn(&str) -> Option<OsString>,
+) -> Result<(PathBuf, bool), ServerError> {
+    let variable = |name: &str| -> std::io::Result<Option<PathBuf>> {
+        read(name)
+            .filter(|value| !value.is_empty())
+            .map(std::path::absolute)
+            .transpose()
+    };
+    if let Some(home) = variable("QUADRATIQUE_HOME")? {
+        return Ok((home, true));
+    }
+    let data = if cfg!(windows) {
+        variable("LOCALAPPDATA")?.ok_or(ServerError::NoHome)?
+    } else {
+        let user_home = variable("HOME")?.ok_or(ServerError::NoHome)?;
+        if cfg!(target_os = "macos") {
+            user_home.join("Library/Application Support")
+        } else {
+            variable("XDG_DATA_HOME")?.unwrap_or_else(|| user_home.join(".local/share"))
+        }
+    }
+    .join(DIRECTORY);
+    Ok((data, false))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1094,14 +1101,14 @@ async fn read_answer(mut stream: impl AsyncRead + Unpin) -> Result<(String, Stri
 /// [`DRAIN`] and shuts the server down.
 pub async fn until_stopped(server: Server, cancelled: impl Future<Output = ()>) {
     tokio::select! {
-        () = stopped() => {}
+        () = wait_for_stop_signal() => {}
         () = server.stop_requested() => {}
         () = cancelled => {}
     }
     server.shutdown_draining(DRAIN).await;
 }
 
-async fn stopped() {
+pub(crate) async fn wait_for_stop_signal() {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

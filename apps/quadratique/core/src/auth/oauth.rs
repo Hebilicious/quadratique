@@ -13,7 +13,7 @@ pub enum OAuthProviderKind {
     Custom,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OAuthProviderConfig {
     pub kind: OAuthProviderKind,
     pub authorize_url: String,
@@ -23,6 +23,21 @@ pub struct OAuthProviderConfig {
     pub client_id: String,
     pub client_secret: String,
     pub scope: String,
+}
+
+impl fmt::Debug for OAuthProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthProviderConfig")
+            .field("kind", &self.kind)
+            .field("authorize_url", &self.authorize_url)
+            .field("token_url", &self.token_url)
+            .field("userinfo_url", &self.userinfo_url)
+            .field("emails_url", &self.emails_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[REDACTED]")
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 impl OAuthProviderConfig {
