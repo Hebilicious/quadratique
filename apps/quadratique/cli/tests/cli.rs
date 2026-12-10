@@ -33,6 +33,8 @@ mod socket_only;
 mod states;
 #[path = "cli/status.rs"]
 mod status;
+#[path = "cli/store.rs"]
+mod store;
 #[path = "cli/tokens.rs"]
 mod tokens;
 #[path = "cli/traces.rs"]

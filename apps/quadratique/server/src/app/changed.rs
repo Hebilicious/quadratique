@@ -51,6 +51,7 @@ struct Follower {
     input: IssueChangedInput,
     target_issue_id: Option<i64>,
     target_project_id: Option<i64>,
+    subscribed_seq: i64,
     commits: broadcast::Receiver<Commit>,
     max_age_ms: Option<u64>,
     phase: Phase,
@@ -75,14 +76,15 @@ fn follow(
     subscription: Subscription<Context>,
 ) -> BoxStream<'static, Result<Emitted<Payload>, Defect>> {
     let context = subscription.context_arc();
-    let commits = match context.store() {
-        Ok(store) => store.subscribe(),
+    let (subscribed_seq, commits) = match context.store() {
+        Ok(store) => store.subscribe_at(),
         Err(refused) => {
             return futures::stream::once(async move { Err(Defect::new(format!("{refused:?}"))) })
                 .boxed();
         }
     };
     let follower = Follower {
+        subscribed_seq,
         commits,
         context,
         input,
@@ -134,26 +136,18 @@ impl Follower {
     }
 
     async fn resume(&mut self, cursor: Option<String>) -> Result<Phase, Refused> {
-        let (snapshot, pending) = match cursor {
-            None => {
-                let snapshot = self.read_now(|view| Ok(view.board_snapshot()?)).await?;
-                (snapshot, None)
-            }
-            Some(cursor) => {
-                self.read_now(move |view| load_resume(view, &cursor))
-                    .await?
-            }
-        };
-        self.set_state(snapshot.seq, snapshot);
-        match pending {
-            Some(Resume::Ready(entries)) => Ok(Phase::Replaying {
-                pending: entries.into(),
-            }),
-            Some(Resume::Gap) => {
-                self.continuity = Continuity::AfterGap;
-                Ok(Phase::Live)
-            }
-            None => Ok(Phase::Live),
+        let subscribed_seq = self.subscribed_seq;
+        let (state, continuity, pending) = self
+            .read_now(move |view| load_initial(view, cursor.as_deref(), subscribed_seq))
+            .await?;
+        self.set_state(state.seq, state);
+        self.continuity = continuity;
+        if pending.is_empty() {
+            Ok(Phase::Live)
+        } else {
+            Ok(Phase::Replaying {
+                pending: pending.into(),
+            })
         }
     }
 
@@ -455,35 +449,51 @@ impl Follower {
     }
 }
 
-enum Resume {
-    Ready(Vec<DeltaEntry>),
-    Gap,
-}
-
-fn load_resume(
+fn load_initial(
     view: &View<'_>,
-    cursor: &str,
-) -> Result<(BoardSnapshotState, Option<Resume>), Refused> {
+    cursor: Option<&str>,
+    subscribed_seq: i64,
+) -> Result<(BoardSnapshotState, Continuity, Vec<DeltaEntry>), Refused> {
     let snapshot = view.board_snapshot()?;
-    let Some(cursor_seq) = view.commit_seq_by_prefix(cursor)? else {
-        return Ok((snapshot, Some(Resume::Gap)));
+    let (start_seq, mut continuity) = match cursor {
+        None => (subscribed_seq, Continuity::Unbroken),
+        Some(cursor) => match view.commit_seq_by_prefix(cursor)? {
+            Some(cursor_seq) => (cursor_seq, Continuity::Unbroken),
+            None => (subscribed_seq, Continuity::AfterGap),
+        },
     };
-    let entries: Vec<DeltaEntry> = view
-        .deltas_after(cursor_seq)?
+    let mut entries: Vec<DeltaEntry> = view
+        .deltas_after(start_seq)?
         .into_iter()
         .filter(|entry| entry.seq <= snapshot.seq)
         .collect();
-    if entries.iter().any(|entry| entry.delta.is_none()) {
-        return Ok((snapshot, Some(Resume::Gap)));
-    }
-    let mut at_cursor = snapshot;
-    for entry in entries.iter().rev() {
+    let (base_seq, tail) = match entries.iter().rposition(|entry| entry.delta.is_none()) {
+        Some(last_missing) => {
+            continuity = Continuity::AfterGap;
+            let after_missing = &entries[last_missing + 1..];
+            let post_sub = after_missing
+                .iter()
+                .position(|entry| entry.seq > subscribed_seq)
+                .unwrap_or(after_missing.len());
+            let tail_start = last_missing + 1 + post_sub;
+            let tail = entries.split_off(tail_start);
+            let base = if tail.is_empty() {
+                snapshot.seq
+            } else {
+                entries[tail_start - 1].seq
+            };
+            (base, tail)
+        }
+        None => (start_seq, entries),
+    };
+    let mut state = snapshot;
+    for entry in tail.iter().rev() {
         if let Some(delta) = &entry.delta {
-            at_cursor.apply_backward(delta);
+            state.apply_backward(delta);
         }
     }
-    at_cursor.seq = cursor_seq;
-    Ok((at_cursor, Some(Resume::Ready(entries))))
+    state.seq = base_seq;
+    Ok((state, continuity, tail))
 }
 
 fn too_old(max_age_ms: Option<u64>, at: &str) -> bool {
@@ -698,7 +708,7 @@ mod tests {
     #[tokio::test]
     async fn a_cursor_whose_commit_delta_is_missing_falls_back_with_truncated() {
         let home = tempfile::tempdir().expect("a temporary directory");
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),
@@ -716,20 +726,10 @@ mod tests {
 
         let first_commit = create_commit(&store, "One").await;
         let second_commit = create_commit(&store, "Two").await;
-        let call = Call::new(Author::new(HUMAN).expect("an author"), "store.prune");
-        let seq = second_commit.seq;
         store
-            .write(call, move |tx| {
-                tx.connection
-                    .execute(
-                        "DELETE FROM commit_deltas WHERE seq = ?",
-                        &[doltlite::Value::from(seq)],
-                    )
-                    .map(|_| ())
-                    .map_err(crate::store::StoreError::from)
-            })
+            .clear_delta_at(second_commit.seq)
             .await
-            .expect("delete commit_delta row");
+            .expect("clear changed_delta");
 
         let mut resumed = session
             .subscribe(
@@ -755,7 +755,7 @@ mod tests {
     #[tokio::test]
     async fn a_live_occurrence_older_than_max_age_is_skipped_and_the_next_one_is_truncated() {
         let home = tempfile::tempdir().expect("a temporary directory");
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),

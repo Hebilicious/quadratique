@@ -1,4 +1,4 @@
-use super::engine::{Cells, execute, text_param};
+use super::backend::{Cells, SqlRow, text_param};
 use super::error::StoreError;
 use super::tx::Tx;
 use super::view::View;
@@ -90,6 +90,12 @@ impl View<'_> {
         let Some(issue_id) = self.resolve_issue_id(issue)? else {
             return Ok(false);
         };
+        if let Some(details) = self.issue_details(issue_id)? {
+            return Ok(details
+                .git_landings
+                .iter()
+                .any(|l| l.git_commit == git_commit));
+        }
         Ok(self
             .row(
                 "SELECT 1 FROM git_landings WHERE issue_id = ? AND git_commit = ?",
@@ -114,35 +120,47 @@ impl View<'_> {
 
     /// The commits that landed `issue`, in this view.
     pub fn landings_of(&self, issue: &str) -> Result<Vec<GitLanding>, StoreError> {
-        if !self.is_v6() {
-            return self.landings_from_rows(&self.rows(
-                &format!(
-                    "SELECT issue, git_commit, project, branch, landed_in FROM {} \
-                     WHERE issue = ? ORDER BY git_commit",
-                    self.table("git_landings")
-                ),
-                &[issue.into()],
-            )?);
-        }
         let Some(issue_id) = self.resolve_issue_id(issue)? else {
             return Ok(Vec::new());
         };
+        if let Some(snapshot) = self.historical_snapshot() {
+            let details = self.issue_details(issue_id)?.unwrap_or_default();
+            let Some(slim) = snapshot.issues.get(&issue_id) else {
+                return Ok(Vec::new());
+            };
+            let Some(proj) = snapshot.projects.get(&slim.project_id) else {
+                return Ok(Vec::new());
+            };
+            let issue_display = format!("{}-{}", proj.key, slim.number);
+            let mut out = Vec::with_capacity(details.git_landings.len());
+            for row in details.git_landings {
+                let landed_project = snapshot
+                    .projects
+                    .get(&row.project_id)
+                    .map(|p| p.key.clone())
+                    .or_else(|| self.live_project_key(row.project_id).ok().flatten())
+                    .unwrap_or_else(|| proj.key.clone());
+                out.push(GitLanding {
+                    issue: issue_display.clone(),
+                    git_commit: row.git_commit,
+                    project: landed_project,
+                    branch: row.branch,
+                    landed_in: row.landed_in,
+                });
+            }
+            return Ok(out);
+        }
         self.landings_from_rows(&self.rows(
-            &format!(
-                "SELECT p.key || '-' || i.number, g.git_commit, p.key, g.branch, g.landed_in \
-                 FROM {} g \
-                 JOIN {} i ON i.id = g.issue_id \
-                 JOIN {} p ON p.id = g.project_id \
-                 WHERE g.issue_id = ? ORDER BY g.git_commit",
-                self.table("git_landings"),
-                self.table("issues"),
-                self.table("projects"),
-            ),
+            "SELECT p.key || '-' || i.number, g.git_commit, p.key, g.branch, g.landed_in \
+             FROM git_landings g \
+             JOIN issues i ON i.id = g.issue_id \
+             JOIN projects p ON p.id = g.project_id \
+             WHERE g.issue_id = ? ORDER BY g.git_commit",
             &[issue_id.into()],
         )?)
     }
 
-    fn landings_from_rows(&self, rows: &[doltlite::Row]) -> Result<Vec<GitLanding>, StoreError> {
+    fn landings_from_rows(&self, rows: &[SqlRow]) -> Result<Vec<GitLanding>, StoreError> {
         Ok(rows
             .iter()
             .map(|row| {
@@ -190,6 +208,23 @@ impl View<'_> {
     }
 
     pub fn held_merges(&self) -> Result<Vec<String>, StoreError> {
+        if let Some(snapshot) = self.historical_snapshot() {
+            let mut items: Vec<(&str, i64, String)> = snapshot
+                .held_merges
+                .iter()
+                .filter_map(|id| {
+                    let slim = snapshot.issues.get(id)?;
+                    let proj = snapshot.projects.get(&slim.project_id)?;
+                    Some((
+                        proj.key.as_str(),
+                        slim.number,
+                        format!("{}-{}", proj.key, slim.number),
+                    ))
+                })
+                .collect();
+            items.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+            return Ok(items.into_iter().map(|(_, _, id)| id).collect());
+        }
         Ok(self
             .rows(
                 "SELECT p.key || '-' || i.number FROM held_merges h \
@@ -207,26 +242,21 @@ impl View<'_> {
 impl Tx<'_> {
     pub fn save_git_watch(&mut self, project: &str, watch: &GitWatch) -> Result<(), StoreError> {
         let project_id = self.require_project_id(project)?;
-        let connection = self.connection;
-        execute(
-            connection,
+        self.execute(
             "DELETE FROM git_work WHERE project_id = ?",
             &[project_id.into()],
         )?;
-        execute(
-            connection,
+        self.execute(
             "DELETE FROM git_upstream WHERE project_id = ?",
             &[project_id.into()],
         )?;
         if let Some(upstream) = &watch.upstream {
-            execute(
-                connection,
+            self.execute(
                 "INSERT INTO git_upstream (project_id, tip) VALUES (?, ?)",
                 &[project_id.into(), upstream.as_str().into()],
             )?;
         }
-        execute(
-            connection,
+        self.execute(
             "INSERT INTO git_watch (project_id, repository, default_branch, tip) VALUES (?, ?, ?, ?) \
              ON CONFLICT (project_id) DO UPDATE SET repository = excluded.repository, \
              default_branch = excluded.default_branch, tip = excluded.tip",
@@ -238,8 +268,7 @@ impl Tx<'_> {
             ],
         )?;
         for work in &watch.work {
-            execute(
-                connection,
+            self.execute(
                 "INSERT INTO git_work (project_id, branch, tip) VALUES (?, ?, ?)",
                 &[
                     project_id.into(),
@@ -255,8 +284,7 @@ impl Tx<'_> {
         let Some(issue_id) = self.resolve_issue_id(&start.issue)? else {
             return Ok(false);
         };
-        Ok(execute(
-            self.connection,
+        Ok(self.execute(
             "INSERT OR REPLACE INTO claim_starts (issue_id, claim_key, since, repository, tip) \
              SELECT id, claim_key, claim_since, ?, ? FROM issues \
              WHERE id = ? AND claim_key = ? AND claim_since = ?",
@@ -273,8 +301,9 @@ impl Tx<'_> {
     pub fn record_git_landing(&mut self, landing: &GitLanding) -> Result<bool, StoreError> {
         let issue_id = self.require_issue_id(&landing.issue)?;
         let project_id = self.require_project_id(&landing.project)?;
-        let inserted = execute(
-            self.connection,
+        self.track_landing(issue_id, &landing.git_commit)?;
+        self.track_issue(issue_id)?;
+        let inserted = self.execute(
             "INSERT OR IGNORE INTO git_landings (issue_id, git_commit, project_id, branch, landed_in) \
              VALUES (?, ?, ?, ?, ?)",
             &[
@@ -285,9 +314,8 @@ impl Tx<'_> {
                 landing.landed_in.as_str().into(),
             ],
         )? == 1;
-        if inserted && self.is_v7() {
-            execute(
-                self.connection,
+        if inserted {
+            self.execute(
                 "UPDATE issues SET last_landing_seq = ? WHERE id = ?",
                 &[self.next_seq().into(), issue_id.into()],
             )?;
@@ -297,8 +325,8 @@ impl Tx<'_> {
 
     pub fn hold_merge(&mut self, issue: &str) -> Result<bool, StoreError> {
         let issue_id = self.require_issue_id(issue)?;
-        Ok(execute(
-            self.connection,
+        self.track_held_merge(issue_id)?;
+        Ok(self.execute(
             "INSERT OR IGNORE INTO held_merges (issue_id) VALUES (?)",
             &[issue_id.into()],
         )? == 1)
@@ -308,8 +336,8 @@ impl Tx<'_> {
         let Some(issue_id) = self.resolve_issue_id(issue)? else {
             return Ok(false);
         };
-        Ok(execute(
-            self.connection,
+        self.track_held_merge(issue_id)?;
+        Ok(self.execute(
             "DELETE FROM held_merges WHERE issue_id = ?",
             &[issue_id.into()],
         )? == 1)

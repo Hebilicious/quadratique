@@ -1,13 +1,12 @@
 //! The human's saved views: named filters of the web app, in their order, kept with the issues so
 //! that they follow the person across ports and browsers.
 
-use super::engine::{Cells, execute, text_param};
+use serde::{Deserialize, Serialize};
+
+use super::backend::{Cells, SqlValue, text_param};
 use super::error::StoreError;
 use super::tx::Tx;
 use super::view::View;
-use doltlite::Value;
-
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedViewRecord {
@@ -26,25 +25,18 @@ pub struct SavedViewList {
 }
 
 impl View<'_> {
-    /// The saved views, in their order, with their revision.
     pub fn saved_views(&self) -> Result<SavedViewList, StoreError> {
-        let sql = if self.is_v6() {
-            format!(
-                "SELECT sv.id, sv.name, COALESCE(p.key, sv.project_key), sv.filter
-                 FROM {} sv
-                 LEFT JOIN {} p ON p.id = sv.project_id
-                 ORDER BY sv.position",
-                self.table("saved_views"),
-                self.table("projects")
-            )
-        } else {
-            format!(
-                "SELECT id, name, project, filter FROM {} ORDER BY position",
-                self.table("saved_views")
-            )
-        };
+        if let Some(snapshot) = self.historical_snapshot() {
+            return Ok(snapshot.to_saved_view_list());
+        }
         let views = self
-            .rows(&sql, &[])?
+            .rows(
+                "SELECT sv.id, sv.name, COALESCE(p.key, sv.project_key), sv.filter \
+                 FROM saved_views sv \
+                 LEFT JOIN projects p ON p.id = sv.project_id \
+                 ORDER BY sv.position",
+                &[],
+            )?
             .iter()
             .map(|row| {
                 let cells = Cells(row);
@@ -62,14 +54,9 @@ impl View<'_> {
         })
     }
 
-    /// The next view id's number and the list's revision.
     fn saved_view_state(&self) -> Result<(i64, i64), StoreError> {
-        let sql = format!(
-            "SELECT next_id, revision FROM {}",
-            self.table("saved_view_state")
-        );
         let row = self
-            .row(&sql, &[])?
+            .row("SELECT next_id, revision FROM saved_view_state", &[])?
             .ok_or_else(|| StoreError::Engine("saved_view_state has no row".into()))?;
         let cells = Cells(&row);
         Ok((cells.int(0), cells.int(1)))
@@ -80,9 +67,9 @@ impl Tx<'_> {
     /// A saved view id that no view of this store had: ids are never reused, so a page that shows
     /// a deleted view cannot rename or delete a newer one.
     pub fn new_saved_view_id(&mut self) -> Result<String, StoreError> {
+        self.track_saved_views()?;
         let (next, _) = self.saved_view_state()?;
-        execute(
-            self.connection,
+        self.execute(
             "UPDATE saved_view_state SET next_id = ?",
             &[(next + 1).into()],
         )?;
@@ -95,7 +82,8 @@ impl Tx<'_> {
         if self.saved_views()?.views == views {
             return Ok(());
         }
-        execute(self.connection, "DELETE FROM saved_views", &[])?;
+        self.track_saved_views()?;
+        self.execute("DELETE FROM saved_views", &[])?;
         for (position, view) in views.iter().enumerate() {
             let resolved = view
                 .project
@@ -104,12 +92,11 @@ impl Tx<'_> {
                 .transpose()?
                 .flatten();
             let (project_id, project_key) = match (resolved, view.project.as_deref()) {
-                (Some(id), _) => (id.into(), Value::Null),
-                (None, Some(key)) => (Value::Null, text_param(Some(key))),
-                (None, None) => (Value::Null, Value::Null),
+                (Some(id), _) => (id.into(), SqlValue::Null),
+                (None, Some(key)) => (SqlValue::Null, text_param(Some(key))),
+                (None, None) => (SqlValue::Null, SqlValue::Null),
             };
-            execute(
-                self.connection,
+            self.execute(
                 "INSERT INTO saved_views (id, name, project_id, project_key, filter, position) VALUES (?, ?, ?, ?, ?, ?)",
                 &[
                     view.id.as_str().into(),
@@ -121,11 +108,7 @@ impl Tx<'_> {
                 ],
             )?;
         }
-        execute(
-            self.connection,
-            "UPDATE saved_view_state SET revision = revision + 1",
-            &[],
-        )?;
+        self.execute("UPDATE saved_view_state SET revision = revision + 1", &[])?;
         Ok(())
     }
 }

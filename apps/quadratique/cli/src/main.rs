@@ -8,6 +8,7 @@ mod mcp;
 mod process;
 mod route;
 mod shipped;
+mod store;
 mod upgrade;
 
 use std::sync::Arc;

@@ -13,7 +13,7 @@ use quadratique_server::store::{AsOf, StoreError};
 
 const THE_WRITERS_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-// The unix VFS of SQLite, which doltlite keeps, takes a writer's exclusive lock as a POSIX
+// SQLite's unix VFS takes a writer's exclusive lock as a POSIX
 // write lock on the 510 bytes of the shared range, from offset 0x40000002.
 const HOLD_THE_EXCLUSIVE_LOCK: &str = "\
 import fcntl, os, sys

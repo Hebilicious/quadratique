@@ -1,20 +1,27 @@
-use super::error::StoreError;
-use doltlite::{Connection, OpenFlags, Row, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use rusqlite::types::{ToSql, ToSqlOutput, ValueRef};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params_from_iter};
+
+use super::backend::{Cells, SqlBackend, SqlRow, SqlValue, TxFailure};
+use super::error::StoreError;
 
 pub(crate) const SCHEMA: &str = include_str!("schema.sql");
 
-const SQLITE_BUSY: i32 = 5;
-const SQLITE_LOCKED: i32 = 6;
-const SQLITE_CORRUPT: i32 = 11;
-const SQLITE_NOTADB: i32 = 26;
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+const DOLTLITE_MAGIC: &[u8; 4] = b"CTLD";
 
-const WRITER_BUSY_TIMEOUT_MS: i32 = 5_000;
-
-// A doltlite reader whose snapshot is behind takes the shared lock to refresh, so it waits while the
-// writer publishes.
-const READER_BUSY_TIMEOUT_MS: i32 = 60_000;
+const WRITER_BUSY_TIMEOUT_MS: u64 = 5_000;
+const READER_BUSY_TIMEOUT_MS: u64 = 60_000;
 const _: () = assert!(READER_BUSY_TIMEOUT_MS > WRITER_BUSY_TIMEOUT_MS);
+
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
 
 pub(crate) fn database_path(path: &Path) -> Result<PathBuf, StoreError> {
     let file_name = path.file_name().ok_or_else(|| {
@@ -23,19 +30,12 @@ pub(crate) fn database_path(path: &Path) -> Result<PathBuf, StoreError> {
             format!("{} names no file", path.display()),
         ))
     })?;
-    let directory = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
+    let directory = parent_dir(path);
     refuse_git_work_tree(directory)?;
     std::fs::create_dir_all(directory)?;
     Ok(canonical_folder(directory)?.join(file_name))
 }
 
-/// The folder's canonical path, in the form doltlite can open. On Windows `canonicalize` gives a verbatim path
-/// (`\\?\C:\...`), with which doltlite creates a store that has no `HEAD`; this gives `C:\...` wherever that names
-/// the same folder. Every path that names the store must come from here, so that the server's and the command line's
-/// paths of one store compare equal.
 pub fn canonical_folder(folder: &Path) -> std::io::Result<PathBuf> {
     dunce::canonicalize(folder)
 }
@@ -61,137 +61,269 @@ fn holds_git(dot_git: &Path) -> bool {
     dot_git.is_file() || dot_git.join("HEAD").symlink_metadata().is_ok()
 }
 
-pub(crate) fn open_writer(path: &Path) -> Result<Connection, StoreError> {
-    let connection = Connection::open(path)?;
-    connection.busy_timeout(WRITER_BUSY_TIMEOUT_MS)?;
-    check_store(path, &connection)?;
-    Ok(connection)
-}
-
-pub(crate) fn open_reader(path: &Path) -> Result<Connection, StoreError> {
-    let connection = Connection::open_with_flags(path, OpenFlags::READ_ONLY)?;
-    connection.busy_timeout(READER_BUSY_TIMEOUT_MS)?;
-    check_store(path, &connection)?;
-    Ok(connection)
-}
-
-fn check_store(path: &Path, connection: &Connection) -> Result<(), StoreError> {
-    connection
-        .query_row("SELECT dolt_version()", &[])
-        .map_err(|error| engine_refusal(path, error))?;
-    connection
-        .query_row("SELECT dolt_hashof('HEAD')", &[])
-        .map_err(|error| match error.code {
-            SQLITE_BUSY | SQLITE_LOCKED => StoreError::from(error),
-            _ => damaged(path, error),
-        })?;
+pub(crate) fn check_not_doltlite(path: &Path) -> Result<(), StoreError> {
+    if has_doltlite_magic(path)? {
+        let target_path = if path.file_name() == Some(std::ffi::OsStr::new("workspace.db")) {
+            path.with_file_name("workspace.sqlite")
+        } else {
+            path.to_path_buf()
+        };
+        return Err(StoreError::UnmigratedDoltlite {
+            old_path: path.to_path_buf(),
+            target_path,
+        });
+    }
+    if !path.exists() && path.file_name() == Some(std::ffi::OsStr::new("workspace.sqlite")) {
+        let legacy = path.with_file_name("workspace.db");
+        if has_doltlite_magic(&legacy)? {
+            return Err(StoreError::UnmigratedDoltlite {
+                old_path: legacy,
+                target_path: path.to_path_buf(),
+            });
+        }
+    }
     Ok(())
 }
 
-fn engine_refusal(path: &Path, error: doltlite::Error) -> StoreError {
-    match error.code {
-        SQLITE_CORRUPT | SQLITE_NOTADB => damaged(path, error),
-        _ => StoreError::NotDoltlite(error.to_string()),
+fn has_doltlite_magic(path: &Path) -> Result<bool, StoreError> {
+    if !path.is_file() {
+        return Ok(false);
     }
+    let mut header = [0u8; 4];
+    let mut file = std::fs::File::open(path)?;
+    Ok(file.read_exact(&mut header).is_ok() && &header == DOLTLITE_MAGIC)
 }
 
-fn damaged(path: &Path, error: doltlite::Error) -> StoreError {
-    StoreError::Damaged {
-        path: path.to_path_buf(),
-        reason: error.to_string(),
+fn verify_existing_sqlite_file(path: &Path) -> Result<(), StoreError> {
+    let mut header = [0u8; 16];
+    let mut file = std::fs::File::open(path)?;
+    if file.read_exact(&mut header).is_err() {
+        return Err(StoreError::Damaged {
+            path: path.to_path_buf(),
+            reason: "file is shorter than a SQLite header".to_owned(),
+        });
     }
+    if &header != SQLITE_MAGIC {
+        return Err(StoreError::Damaged {
+            path: path.to_path_buf(),
+            reason: "file is not a SQLite database".to_owned(),
+        });
+    }
+    Ok(())
 }
 
-pub(crate) fn query(
-    connection: &Connection,
-    sql: &str,
-    params: &[Value],
-) -> Result<Vec<Row>, StoreError> {
-    Ok(connection.query(sql, params)?)
+pub(crate) struct RusqliteBackend {
+    connection: Connection,
 }
 
-pub(crate) fn query_one(
-    connection: &Connection,
-    sql: &str,
-    params: &[Value],
-) -> Result<Option<Row>, StoreError> {
-    Ok(connection.query_row(sql, params)?)
-}
-
-pub(crate) fn execute(
-    connection: &Connection,
-    sql: &str,
-    params: &[Value],
-) -> Result<usize, StoreError> {
-    Ok(connection.execute(sql, params)?)
-}
-
-pub(crate) fn text_param(value: Option<&str>) -> Value {
-    value.map_or(Value::Null, Value::from)
-}
-
-pub(crate) struct Cells<'r>(pub &'r Row);
-
-impl Cells<'_> {
-    pub(crate) fn opt_text(&self, index: usize) -> Option<String> {
-        match self.0.get(index)? {
-            Value::Text(text) => Some(text.clone()),
-            Value::Integer(number) => Some(number.to_string()),
-            Value::Real(number) => Some(number.to_string()),
-            Value::Null | Value::Blob(_) => None,
+impl RusqliteBackend {
+    pub(crate) fn open_writer(path: &Path) -> Result<Self, StoreError> {
+        check_not_doltlite(path)?;
+        let existed = path.exists();
+        if existed {
+            verify_existing_sqlite_file(path)?;
         }
-    }
-
-    pub(crate) fn text(&self, index: usize) -> String {
-        self.opt_text(index).unwrap_or_default()
-    }
-
-    pub(crate) fn opt_int(&self, index: usize) -> Option<i64> {
-        self.0.get(index)?.as_i64()
-    }
-
-    pub(crate) fn int(&self, index: usize) -> i64 {
-        self.opt_int(index).unwrap_or_default()
-    }
-
-    pub(crate) fn opt_real(&self, index: usize) -> Option<f64> {
-        self.0.get(index)?.as_f64()
-    }
-
-    pub(crate) fn real(&self, index: usize) -> f64 {
-        self.opt_real(index).unwrap_or_default()
-    }
-
-    pub(crate) fn value(&self, index: usize) -> Value {
-        self.0.get(index).cloned().unwrap_or(Value::Null)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn failure(code: i32, message: &str) -> doltlite::Error {
-        doltlite::Error {
-            code,
-            message: message.into(),
-        }
-    }
-
-    #[test]
-    fn a_build_whose_sqlite_lacks_dolt_version_is_told_apart_from_a_damaged_file() {
-        let path = Path::new("/data/workspace.db");
-
-        let plain = engine_refusal(path, failure(1, "no such function: dolt_version"));
-        let malformed = engine_refusal(
+        let connection = Connection::open_with_flags(
             path,
-            failure(SQLITE_CORRUPT, "database disk image is malformed"),
-        );
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )
+        .map_err(|error| map_open_error(path, error))?;
+        connection
+            .busy_timeout(std::time::Duration::from_millis(WRITER_BUSY_TIMEOUT_MS))
+            .map_err(|error| map_open_error(path, error))?;
+        let backend = Self { connection };
+        if existed {
+            verify_store(path, &backend, true)?;
+        }
+        Ok(backend)
+    }
 
-        assert!(matches!(plain, StoreError::NotDoltlite(_)), "{plain:?}");
-        assert!(
-            matches!(malformed, StoreError::Damaged { .. }),
-            "{malformed:?}"
-        );
+    pub(crate) fn open_reader(path: &Path) -> Result<Self, StoreError> {
+        check_not_doltlite(path)?;
+        if !path.exists() {
+            return Err(StoreError::Damaged {
+                path: path.to_path_buf(),
+                reason: "store file does not exist".to_owned(),
+            });
+        }
+        verify_existing_sqlite_file(path)?;
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| map_open_error(path, error))?;
+        connection
+            .busy_timeout(std::time::Duration::from_millis(READER_BUSY_TIMEOUT_MS))
+            .map_err(|error| map_open_error(path, error))?;
+        let backend = Self { connection };
+        verify_store(path, &backend, false)?;
+        Ok(backend)
+    }
+}
+
+pub(crate) fn quick_check(path: &Path, backend: &dyn SqlBackend) -> Result<(), StoreError> {
+    let check = backend
+        .query_one("PRAGMA quick_check(1)", &[])
+        .map_err(|error| damaged_from_store_error(path, error))?;
+    let ok = check.is_some_and(|row| Cells(&row).text(0) == "ok");
+    if !ok {
+        return Err(StoreError::Damaged {
+            path: path.to_path_buf(),
+            reason: "PRAGMA quick_check failed".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn verify_store(
+    path: &Path,
+    backend: &RusqliteBackend,
+    run_quick_check: bool,
+) -> Result<(), StoreError> {
+    if run_quick_check {
+        quick_check(path, backend)?;
+    }
+    let has_meta = backend
+        .query_one(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
+            &[],
+        )
+        .map_err(|error| damaged_from_store_error(path, error))?
+        .is_some();
+    if !has_meta {
+        return Err(StoreError::Damaged {
+            path: path.to_path_buf(),
+            reason: "SQLite database lacks Quadratique metadata".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn is_sqlite_lock(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    )
+}
+
+fn map_open_error(path: &Path, error: rusqlite::Error) -> StoreError {
+    if is_sqlite_lock(&error) {
+        StoreError::from(error)
+    } else {
+        StoreError::Damaged {
+            path: path.to_path_buf(),
+            reason: error.to_string(),
+        }
+    }
+}
+
+fn damaged_from_store_error(path: &Path, error: StoreError) -> StoreError {
+    match error {
+        StoreError::Engine(reason)
+            if !reason.contains("database is locked")
+                && !reason.contains("database table is locked") =>
+        {
+            StoreError::Damaged {
+                path: path.to_path_buf(),
+                reason,
+            }
+        }
+        other => other,
+    }
+}
+
+struct SqlParam<'a>(&'a SqlValue);
+
+impl ToSql for SqlParam<'_> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        match self.0 {
+            SqlValue::Null => Ok(ToSqlOutput::Borrowed(ValueRef::Null)),
+            SqlValue::Integer(n) => Ok(ToSqlOutput::Borrowed(ValueRef::Integer(*n))),
+            SqlValue::Real(r) => Ok(ToSqlOutput::Borrowed(ValueRef::Real(*r))),
+            SqlValue::Text(s) => Ok(ToSqlOutput::Borrowed(ValueRef::Text(s.as_bytes()))),
+            SqlValue::Blob(b) => Ok(ToSqlOutput::Borrowed(ValueRef::Blob(b.as_slice()))),
+        }
+    }
+}
+
+fn read_row(row: &rusqlite::Row<'_>, column_count: usize) -> rusqlite::Result<SqlRow> {
+    let mut values = Vec::with_capacity(column_count);
+    for index in 0..column_count {
+        let value = match row.get_ref(index)? {
+            ValueRef::Null => SqlValue::Null,
+            ValueRef::Integer(n) => SqlValue::Integer(n),
+            ValueRef::Real(r) => SqlValue::Real(r),
+            ValueRef::Text(bytes) => SqlValue::Text(String::from_utf8_lossy(bytes).into_owned()),
+            ValueRef::Blob(bytes) => SqlValue::Blob(bytes.to_vec()),
+        };
+        values.push(value);
+    }
+    Ok(SqlRow(values))
+}
+
+struct RollbackGuard<'a> {
+    connection: &'a Connection,
+    disarmed: bool,
+}
+
+impl Drop for RollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            let _ = self.connection.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+impl SqlBackend for RusqliteBackend {
+    fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, StoreError> {
+        let mut statement = self.connection.prepare_cached(sql)?;
+        let column_count = statement.column_count();
+        let rows = statement
+            .query_map(params_from_iter(params.iter().map(SqlParam)), |row| {
+                read_row(row, column_count)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, StoreError> {
+        let mut statement = self.connection.prepare_cached(sql)?;
+        let column_count = statement.column_count();
+        let mut rows = statement.query(params_from_iter(params.iter().map(SqlParam)))?;
+        match rows.next()? {
+            Some(row) => Ok(Some(read_row(row, column_count)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<usize, StoreError> {
+        let mut statement = self.connection.prepare_cached(sql)?;
+        Ok(statement.execute(params_from_iter(params.iter().map(SqlParam)))?)
+    }
+
+    fn execute_batch(&self, sql: &str) -> Result<(), StoreError> {
+        self.connection.execute_batch(sql)?;
+        Ok(())
+    }
+
+    fn last_insert_rowid(&self) -> i64 {
+        self.connection.last_insert_rowid()
+    }
+
+    fn run_in_transaction(
+        &self,
+        work: &mut dyn FnMut(&dyn SqlBackend) -> Result<(), TxFailure>,
+    ) -> Result<(), StoreError> {
+        self.connection.execute_batch("BEGIN IMMEDIATE")?;
+        let mut guard = RollbackGuard {
+            connection: &self.connection,
+            disarmed: false,
+        };
+        match work(self) {
+            Ok(()) => {
+                self.connection.execute_batch("COMMIT")?;
+                guard.disarmed = true;
+                Ok(())
+            }
+            Err(TxFailure::Aborted) => Ok(()),
+            Err(TxFailure::Store(error)) => Err(error),
+        }
     }
 }

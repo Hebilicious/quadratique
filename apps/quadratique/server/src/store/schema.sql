@@ -1,162 +1,206 @@
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS projects (
-  key            TEXT PRIMARY KEY,
+  id             INTEGER PRIMARY KEY,
+  key            TEXT NOT NULL UNIQUE,
   name           TEXT NOT NULL,
   repository     TEXT UNIQUE,
   default_branch TEXT NOT NULL,
   moves          TEXT NOT NULL,
   extra          TEXT NOT NULL DEFAULT '{}',
-  next_number    INTEGER NOT NULL DEFAULT 1
+  next_number    INTEGER NOT NULL DEFAULT 1,
+  bound_since    INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS project_old_keys (
+  key        TEXT PRIMARY KEY,
+  project_id INTEGER NOT NULL
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS statuses (
-  project  TEXT NOT NULL,
-  key      TEXT NOT NULL,
-  name     TEXT NOT NULL,
-  category TEXT NOT NULL CHECK (category IN ('backlog', 'unstarted', 'started', 'completed', 'canceled')),
-  position INTEGER NOT NULL,
-  PRIMARY KEY (project, key)
-);
+  project_id INTEGER NOT NULL,
+  key        TEXT NOT NULL,
+  name       TEXT NOT NULL,
+  category   TEXT NOT NULL CHECK (category IN ('backlog', 'unstarted', 'started', 'completed', 'canceled')),
+  position   INTEGER NOT NULL,
+  PRIMARY KEY (project_id, key)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS issues (
-  id             TEXT PRIMARY KEY,
-  project        TEXT NOT NULL,
-  number         INTEGER NOT NULL,
-  title          TEXT NOT NULL,
-  status         TEXT NOT NULL,
-  priority       INTEGER NOT NULL DEFAULT 0,
-  assignee       TEXT,
-  parent         TEXT,
-  milestone      TEXT,
-  sort_order     REAL NOT NULL,
-  due            TEXT,
-  description    TEXT,
-  acceptance     TEXT,
-  notes          TEXT,
-  evidence       TEXT,
-  claim_holder   TEXT,
-  claim_key      TEXT,
-  claim_branch   TEXT,
-  claim_worktree TEXT,
-  claim_since    TEXT,
-  revision       INTEGER NOT NULL DEFAULT 1,
-  client_key     TEXT UNIQUE,
-  client_request TEXT,
-  created_by     TEXT NOT NULL,
-  created_at     TEXT NOT NULL,
-  updated_at     TEXT NOT NULL,
-  UNIQUE (project, number)
+  id                INTEGER PRIMARY KEY,
+  project_id        INTEGER NOT NULL,
+  number            INTEGER NOT NULL,
+  title             TEXT NOT NULL,
+  status            TEXT NOT NULL,
+  priority          INTEGER NOT NULL DEFAULT 0,
+  assignee          TEXT,
+  parent_id         INTEGER,
+  milestone         TEXT,
+  sort_order        REAL NOT NULL,
+  due               TEXT,
+  description       TEXT,
+  acceptance        TEXT,
+  evidence          TEXT,
+  labels            TEXT NOT NULL DEFAULT '[]',
+  claim_holder      TEXT,
+  claim_key         TEXT,
+  claim_branch      TEXT,
+  claim_worktree    TEXT,
+  claim_since       TEXT,
+  last_claim_branch TEXT,
+  last_claim_seq    INTEGER,
+  last_landing_seq  INTEGER,
+  revision          INTEGER NOT NULL DEFAULT 1,
+  client_key        TEXT,
+  client_request    TEXT,
+  created_by        TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  UNIQUE (project_id, number)
 );
-CREATE INDEX IF NOT EXISTS issues_by_order ON issues (sort_order, project, number);
-CREATE INDEX IF NOT EXISTS issues_by_parent ON issues (parent);
+CREATE INDEX IF NOT EXISTS issues_by_order ON issues (sort_order, project_id, number);
+CREATE INDEX IF NOT EXISTS issues_by_parent ON issues (parent_id) WHERE parent_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS issues_by_client_key ON issues (client_key) WHERE client_key IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS notes (
-  issue  TEXT NOT NULL,
-  number INTEGER NOT NULL,
-  text   TEXT NOT NULL,
-  author TEXT NOT NULL,
-  at     TEXT NOT NULL,
-  PRIMARY KEY (issue, number)
-);
-
-INSERT INTO notes (issue, number, text, author, at)
-  SELECT id, 1, notes, '{"harness":"quadratique","kind":"agent","name":"quadratique"}', updated_at
-  FROM issues WHERE notes IS NOT NULL;
-UPDATE issues SET notes = NULL WHERE notes IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS labels (
-  issue TEXT NOT NULL,
-  label TEXT NOT NULL,
-  PRIMARY KEY (issue, label)
-);
-CREATE INDEX IF NOT EXISTS labels_by_label ON labels (label);
+  issue_id INTEGER NOT NULL,
+  number   INTEGER NOT NULL,
+  text     TEXT NOT NULL,
+  author   TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  PRIMARY KEY (issue_id, number)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS relations (
-  source TEXT NOT NULL,
-  kind   TEXT NOT NULL CHECK (kind IN ('blocks', 'related', 'duplicate', 'discovered-from', 'stacked-on')),
-  target TEXT NOT NULL,
-  PRIMARY KEY (source, kind, target)
-);
-CREATE INDEX IF NOT EXISTS relations_by_target ON relations (target);
+  source_id INTEGER NOT NULL,
+  kind      TEXT NOT NULL CHECK (kind IN ('blocks', 'related', 'duplicate', 'discovered-from', 'stacked-on')),
+  target_id INTEGER NOT NULL,
+  PRIMARY KEY (source_id, kind, target_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS relations_by_target ON relations (target_id);
 
 CREATE TABLE IF NOT EXISTS sources (
-  issue    TEXT PRIMARY KEY,
-  project  TEXT NOT NULL,
-  tool     TEXT NOT NULL,
-  key      TEXT NOT NULL,
-  decision INTEGER NOT NULL DEFAULT 0,
+  issue_id          INTEGER PRIMARY KEY,
+  project_id        INTEGER NOT NULL,
+  name              TEXT NOT NULL,
+  key               TEXT NOT NULL,
   finished_evidence TEXT,
-  UNIQUE (project, tool, key)
+  UNIQUE (project_id, name, key)
 );
 
-CREATE TABLE IF NOT EXISTS finding_links (
-  issue TEXT NOT NULL,
-  kind  TEXT NOT NULL,
-  id    TEXT NOT NULL,
-  PRIMARY KEY (issue, kind, id)
-);
+CREATE TABLE IF NOT EXISTS imported_links (
+  issue_id INTEGER NOT NULL,
+  kind     TEXT NOT NULL,
+  id       TEXT NOT NULL,
+  PRIMARY KEY (issue_id, kind, id)
+) WITHOUT ROWID;
 
-CREATE TABLE IF NOT EXISTS finding_blocks (
-  source TEXT NOT NULL,
-  target TEXT NOT NULL,
-  PRIMARY KEY (source, target)
-);
+CREATE TABLE IF NOT EXISTS imported_relations (
+  source_id INTEGER NOT NULL,
+  kind      TEXT NOT NULL CHECK (kind IN ('blocks', 'related', 'duplicate')),
+  target_id INTEGER NOT NULL,
+  PRIMARY KEY (source_id, kind, target_id)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS git_landings (
-  issue      TEXT NOT NULL,
+  issue_id   INTEGER NOT NULL,
   git_commit TEXT NOT NULL,
-  project    TEXT NOT NULL,
+  project_id INTEGER NOT NULL,
   branch     TEXT,
   landed_in  TEXT NOT NULL,
-  PRIMARY KEY (issue, git_commit)
-);
+  PRIMARY KEY (issue_id, git_commit)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS held_merges (
-  issue TEXT PRIMARY KEY
+  issue_id INTEGER PRIMARY KEY
 );
 
+CREATE TABLE IF NOT EXISTS saved_views (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  project_id  INTEGER,
+  project_key TEXT,
+  filter      TEXT NOT NULL,
+  position    INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS saved_view_state (
+  one      INTEGER PRIMARY KEY CHECK (one = 1),
+  next_id  INTEGER NOT NULL,
+  revision INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO saved_view_state (one, next_id, revision) VALUES (1, 1, 0);
+
+CREATE TABLE IF NOT EXISTS events (
+  seq            INTEGER PRIMARY KEY,
+  commit_id      TEXT NOT NULL,
+  schema_version INTEGER NOT NULL,
+  at             TEXT NOT NULL,
+  author         TEXT NOT NULL,
+  operation      TEXT NOT NULL,
+  reason         TEXT,
+  branch         TEXT,
+  worktree       TEXT,
+  patch          TEXT NOT NULL,
+  changed_delta  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS imported_commits (
+  commit_id TEXT PRIMARY KEY,
+  seq       INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS event_subjects (
+  issue_id INTEGER NOT NULL,
+  seq      INTEGER NOT NULL,
+  PRIMARY KEY (issue_id, seq)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS event_project_subjects (
+  project_id INTEGER NOT NULL,
+  seq        INTEGER NOT NULL,
+  PRIMARY KEY (project_id, seq)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS snapshots (
+  seq            INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  chunk_count    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snapshot_chunks (
+  seq  INTEGER NOT NULL,
+  idx  INTEGER NOT NULL,
+  data BLOB NOT NULL,
+  PRIMARY KEY (seq, idx)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS git_watch (
-  project        TEXT PRIMARY KEY,
+  project_id     INTEGER PRIMARY KEY,
   repository     TEXT NOT NULL,
   default_branch TEXT NOT NULL,
   tip            TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS git_upstream (
-  project TEXT PRIMARY KEY,
-  tip     TEXT NOT NULL
+  project_id INTEGER PRIMARY KEY,
+  tip        TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS git_work (
-  project TEXT NOT NULL,
-  branch  TEXT NOT NULL,
-  tip     TEXT NOT NULL,
-  PRIMARY KEY (project, branch)
-);
+  project_id INTEGER NOT NULL,
+  branch     TEXT NOT NULL,
+  tip        TEXT NOT NULL,
+  PRIMARY KEY (project_id, branch)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS claim_starts (
-  issue      TEXT PRIMARY KEY,
+  issue_id   INTEGER PRIMARY KEY,
   claim_key  TEXT NOT NULL,
   since      TEXT NOT NULL,
   repository TEXT NOT NULL,
   tip        TEXT NOT NULL
 );
-
-CREATE TABLE IF NOT EXISTS commit_index (
-  seq     INTEGER PRIMARY KEY,
-  hash    TEXT NOT NULL UNIQUE,
-  parent  TEXT NOT NULL,
-  at      TEXT NOT NULL,
-  message TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS commit_subjects (
-  seq     INTEGER NOT NULL,
-  project TEXT NOT NULL,
-  issue   TEXT NOT NULL,
-  PRIMARY KEY (seq, project, issue)
-);
-CREATE INDEX IF NOT EXISTS commit_subjects_by_issue ON commit_subjects (issue, seq);
-CREATE INDEX IF NOT EXISTS commit_subjects_by_project ON commit_subjects (project, seq);
-
-INSERT OR IGNORE INTO dolt_ignore (pattern, ignored) VALUES ('commit_index', 1), ('commit_subjects', 1),
-  ('git_watch', 1), ('git_upstream', 1), ('git_work', 1), ('claim_starts', 1);

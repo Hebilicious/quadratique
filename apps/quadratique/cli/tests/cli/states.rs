@@ -70,7 +70,7 @@ fn database_of(home: &Home) -> PathBuf {
     home.path()
         .canonicalize()
         .expect("a real path")
-        .join("workspace.db")
+        .join("workspace.sqlite")
 }
 
 fn identity(home: &Home, interface: &str, control: u32, controls: &[u32]) -> Value {
@@ -552,14 +552,17 @@ fn row_a_server_of_another_database_is_never_replaced_nor_stopped() {
     let home = Home::new();
     let _held = hold_the_home(&home);
     let mut elsewhere = this_build(&home);
-    elsewhere["database"] = json!("/elsewhere/workspace.db");
+    elsewhere["database"] = json!("/elsewhere/workspace.sqlite");
     let fake = Fake::start(
         fake_socket(&home),
         http("200 OK", &elsewhere.to_string()),
         None,
     );
 
-    assert_eq!(status(&home)["otherDatabase"], "/elsewhere/workspace.db");
+    assert_eq!(
+        status(&home)["otherDatabase"],
+        "/elsewhere/workspace.sqlite"
+    );
     let ensured = run(&home, &["project", "list"]);
     let stopped = run(&home, &["server", "stop"]);
     let started = run(&home, &["server", "start"]);
@@ -568,7 +571,7 @@ fn row_a_server_of_another_database_is_never_replaced_nor_stopped() {
     for refused in [&ensured, &stopped, &started, &foreground] {
         assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
         assert!(
-            message(refused).contains("serves another database, /elsewhere/workspace.db"),
+            message(refused).contains("serves another database, /elsewhere/workspace.sqlite"),
             "{refused:?}"
         );
     }
@@ -870,14 +873,17 @@ fn a_newer_server_of_another_database_or_without_a_generation_is_never_stopped()
     let _held = hold_the_home(&home);
     let interface = quadratique_server::app::interface();
     let mut elsewhere = identity(&home, &interface, 3, &[2, 3]);
-    elsewhere["database"] = json!("/elsewhere/workspace.db");
+    elsewhere["database"] = json!("/elsewhere/workspace.sqlite");
     let other_database = Fake::start(
         fake_socket(&home),
         http("200 OK", &elsewhere.to_string()),
         None,
     );
 
-    assert_eq!(status(&home)["otherDatabase"], "/elsewhere/workspace.db");
+    assert_eq!(
+        status(&home)["otherDatabase"],
+        "/elsewhere/workspace.sqlite"
+    );
     let refused = run(&home, &["server", "stop"]);
     assert_eq!(refused.code, UNAVAILABLE, "{refused:?}");
     assert!(

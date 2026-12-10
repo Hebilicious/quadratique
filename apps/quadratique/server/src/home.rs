@@ -715,29 +715,22 @@ mod unix {
         }
     }
 
-    /// Binds the socket of a prepared home. Call it only while holding the home's lock. A socket of this account at
-    /// the name is removed only once a connection to it is refused: a process that listens there without the lock
-    /// keeps it, and the server refuses to start. Any other entry is refused. Returns once the socket has mode 0600,
-    /// without changing the process's umask. The listener queues connections from `bind` on; the caller accepts them
-    /// only when it is ready.
-    pub async fn bind_socket(
-        home: &Prepared,
-    ) -> Result<(tokio::net::UnixListener, SocketFile), HomeError> {
+    fn socket_entry_error(path: &Path, what: String) -> HomeError {
+        HomeError::SocketEntry {
+            path: path.to_path_buf(),
+            what,
+        }
+    }
+
+    /// Checks the socket path and removes a stale socket of this account whose connections are refused.
+    pub async fn clear_stale_socket(home: &Prepared) -> Result<(), HomeError> {
         let me = own_account();
         let path = home.socket();
-        let io = |error| HomeError::Io {
-            path: path.clone(),
-            error,
-        };
-        let entry = |what: String| HomeError::SocketEntry {
-            path: path.clone(),
-            what,
-        };
         check_socket_path(&path)?;
         match std::fs::symlink_metadata(&path) {
             Ok(meta) => {
                 if let Some(what) = foreign_entry(meta.file_type(), meta.uid(), me) {
-                    return Err(entry(what));
+                    return Err(socket_entry_error(&path, what));
                 }
                 let probe =
                     tokio::time::timeout(STALE_PROBE, tokio::net::UnixStream::connect(&path)).await;
@@ -746,35 +739,56 @@ mod unix {
                         match std::fs::remove_file(&path) {
                             Ok(()) => {}
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(io(error)),
+                            Err(error) => return Err(at(&path)(error)),
                         }
                     }
                     Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Ok(Ok(_)) => {
-                        return Err(entry(
+                        return Err(socket_entry_error(
+                            &path,
                             "a socket on which a process of this account listens without holding the home's lock"
                                 .to_owned(),
                         ));
                     }
                     Ok(Err(error)) => {
-                        return Err(entry(format!(
-                            "a socket that may still be in use: connecting to it failed with {error}"
-                        )));
+                        return Err(socket_entry_error(
+                            &path,
+                            format!(
+                                "a socket that may still be in use: connecting to it failed with {error}"
+                            ),
+                        ));
                     }
                     Err(_) => {
-                        return Err(entry(format!(
-                            "a socket that may still be in use: it neither accepted nor refused a connection within {STALE_PROBE:?}"
-                        )));
+                        return Err(socket_entry_error(
+                            &path,
+                            format!(
+                                "a socket that may still be in use: it neither accepted nor refused a connection within {STALE_PROBE:?}"
+                            ),
+                        ));
                     }
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io(error)),
+            Err(error) => return Err(at(&path)(error)),
         }
-        let listener = tokio::net::UnixListener::bind(&path).map_err(io)?;
-        let bound = std::fs::symlink_metadata(&path).map_err(io)?;
+        Ok(())
+    }
+
+    /// Binds the socket of a prepared home. Call it only while holding the home's lock. A socket of this account at
+    /// the name is removed only once a connection to it is refused: a process that listens there without the lock
+    /// keeps it, and the server refuses to start. Any other entry is refused. Returns once the socket has mode 0600,
+    /// without changing the process's umask. The listener queues connections from `bind` on; the caller accepts them
+    /// only when it is ready.
+    pub async fn bind_socket(
+        home: &Prepared,
+    ) -> Result<(tokio::net::UnixListener, SocketFile), HomeError> {
+        clear_stale_socket(home).await?;
+        let me = own_account();
+        let path = home.socket();
+        let listener = tokio::net::UnixListener::bind(&path).map_err(at(&path))?;
+        let bound = std::fs::symlink_metadata(&path).map_err(at(&path))?;
         if let Some(what) = foreign_entry(bound.file_type(), bound.uid(), me) {
-            return Err(entry(what));
+            return Err(socket_entry_error(&path, what));
         }
         let file = SocketFile {
             path: path.clone(),
@@ -782,13 +796,14 @@ mod unix {
             inode: bound.ino(),
         };
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(SOCKET_MODE))
-            .map_err(io)?;
-        let checked = std::fs::symlink_metadata(&path).map_err(io)?;
+            .map_err(at(&path))?;
+        let checked = std::fs::symlink_metadata(&path).map_err(at(&path))?;
         let mode = checked.permissions().mode() & 0o777;
         if checked.dev() != file.device || checked.ino() != file.inode || mode != SOCKET_MODE {
-            return Err(entry(format!(
-                "a socket with mode {mode:o} after it was set to {SOCKET_MODE:o}"
-            )));
+            return Err(socket_entry_error(
+                &path,
+                format!("a socket with mode {mode:o} after it was set to {SOCKET_MODE:o}"),
+            ));
         }
         Ok((listener, file))
     }

@@ -479,7 +479,7 @@ fn a_relative_home_names_one_directory_for_the_command_and_its_server() {
     assert_eq!(in_relative(&["server", "start"])["started"], true);
     assert_eq!(in_relative(&["project", "list"]), json!({ "items": [] }));
     let directory = home.path().join(relative);
-    assert!(directory.join("workspace.db").exists());
+    assert!(directory.join("workspace.sqlite").exists());
     assert!(!directory.join(relative).exists());
     assert_eq!(in_relative(&["server", "stop"])["stopped"], true);
 }

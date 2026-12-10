@@ -1,7 +1,3 @@
-// doltlite links zlib by name, and this is the zlib it finds on Windows.
-#[cfg(windows)]
-use libz_sys as _;
-
 pub mod app;
 /// The declarations and types of the catalog, which `acid-cat generate --core rust` writes from it.
 #[rustfmt::skip]

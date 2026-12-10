@@ -1,12 +1,3 @@
-//! Which repositories of the home's projects hold a skill older than this build, and what to run
-//! in each. When a server runs for the home, it lists the projects and the command opens no store
-//! file. Otherwise, when a store exists, the command reads it once, read-only; the store engine
-//! may leave its lock sidecar (`.workspace.db-lock`) beside it, which it creates for any reader.
-//! With no store, nothing is touched. No server is started and no store is created or migrated.
-//! Each project's main checkout is read as
-//! `init --dry-run` reads it, and no repository is written: a repository may take changes only
-//! through a branch and a pull request.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 

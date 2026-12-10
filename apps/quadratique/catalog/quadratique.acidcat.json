@@ -7,7 +7,7 @@
       "surfaces": [
         "cli"
       ],
-      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.init`, `workspace.init-text`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
+      "description": "The `quadratique` command line, for the human and for agents in their worktrees. It runs its own commands (`server.*`, `workspace.*`, `program.upgrade`, `mcp.serve`) in its process, and calls the server for each other capability and event, through the target socket. It never starts the server: `server.start` does.",
       "options": {
         "cli": {
           "aliases": {
@@ -52,6 +52,21 @@
             },
             "show": {
               "capability": "issue.get"
+            },
+            "store export": {
+              "arguments": [
+                "output"
+              ],
+              "capability": "workspace.export"
+            },
+            "store import": {
+              "arguments": [
+                "input"
+              ],
+              "capability": "workspace.import"
+            },
+            "store verify": {
+              "capability": "workspace.verify"
             },
             "upgrade": {
               "capability": "program.upgrade"
@@ -3055,7 +3070,7 @@
       ]
     },
     "program.upgrade": {
-      "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only, and the store engine may leave its lock file (.workspace.db-lock) beside it.",
+      "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only.",
       "audience": [
         "cli"
       ],
@@ -3813,6 +3828,53 @@
         }
       }
     },
+    "workspace.export": {
+      "description": "Export the store at the active Quadratique home to a portable JSONL bundle (current state plus full event history). Writes to `output`, or standard output when omitted or `--output -`. Safe to run with or without a running server.",
+      "audience": [
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "output": {
+            "description": "Destination file path, or `-` with `--output -` (omitted writes to standard output).",
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "WorkspaceExportInput",
+        "type": "object"
+      },
+      "readOnly": true
+    },
+    "workspace.import": {
+      "description": "Import a portable JSONL bundle (from `store export` or `quadratique-migrate-doltlite`) into this home's SQLite store. Refuses while a server of this home runs, and refuses an existing SQLite store unless `force` is passed. Reads from `input`, or standard input when omitted or `--input -`.",
+      "audience": [
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "description": "Replace an existing SQLite store atomically.",
+            "type": "boolean"
+          },
+          "input": {
+            "description": "Source JSONL bundle path, or `-` with `--input -` (omitted reads from standard input).",
+            "maxLength": 4096,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "title": "WorkspaceImportInput",
+        "type": "object"
+      },
+      "output": {
+        "title": "StoreImport",
+        "type": "object"
+      }
+    },
     "workspace.init": {
       "description": "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.",
       "audience": [
@@ -3930,6 +3992,17 @@
           "actor"
         ],
         "title": "Instructions",
+        "type": "object"
+      },
+      "readOnly": true
+    },
+    "workspace.verify": {
+      "description": "Verify the SQLite store at the active Quadratique home (`PRAGMA quick_check(1)`, latest snapshot tail replay, and full event-log replay when event 1 is present). Runs read-only.",
+      "audience": [
+        "cli"
+      ],
+      "output": {
+        "title": "StoreVerify",
         "type": "object"
       },
       "readOnly": true

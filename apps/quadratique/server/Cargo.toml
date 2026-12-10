@@ -1,6 +1,6 @@
 [package]
 name = "quadratique-server"
-description = "The Quadratique server: the issue lifecycle, the doltlite store and the AcidCat application."
+description = "The Quadratique server: the issue lifecycle, the plain SQLite event-log store and the AcidCat application."
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -23,8 +23,8 @@ embedded-web = []
 acid-cat-core.workspace = true
 base64.workspace = true
 bytes.workspace = true
-doltlite.workspace = true
 dunce.workspace = true
+flate2.workspace = true
 futures.workspace = true
 http.workspace = true
 http-body-util.workspace = true
@@ -33,6 +33,7 @@ hyper-util.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 jsonschema.workspace = true
+rusqlite.workspace = true
 saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -52,10 +53,6 @@ rustix = { workspace = true, features = ["net"] }
 # macOS keeps ACLs out of reach of getxattr: the home policy reads them through exacl.
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl.workspace = true
-
-# doltlite links zlib by name and Windows has none: this builds one from source for it to link.
-[target.'cfg(windows)'.dependencies]
-libz-sys.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

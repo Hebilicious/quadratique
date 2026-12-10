@@ -1,7 +1,7 @@
 use quadratique_server::store::{Store, StoreError, canonical_folder};
 
 fn assert_refused_inside_a_git_work_tree(directory: &std::path::Path) {
-    let path = directory.join("nested").join("workspace.db");
+    let path = directory.join("nested").join("workspace.sqlite");
 
     let refused = Store::open(&path).err();
 
@@ -70,7 +70,7 @@ fn a_database_inside_a_linked_git_worktree_is_refused() {
 fn a_database_under_an_empty_git_folder_is_opened() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     std::fs::create_dir(directory.path().join(".git")).expect("an empty .git folder");
-    let path = directory.path().join("nested").join("workspace.db");
+    let path = directory.path().join("nested").join("workspace.sqlite");
 
     let opened = Store::open(&path);
 
@@ -79,11 +79,11 @@ fn a_database_under_an_empty_git_folder_is_opened() {
 
 fn refusal_of(contents: &[u8]) -> (std::path::PathBuf, Option<StoreError>) {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let path = directory.path().join("workspace.db");
+    let path = directory.path().join("workspace.sqlite");
     std::fs::write(&path, contents).expect("the file");
     let refused = Store::open(&path).err();
     let canonical = canonical_folder(directory.path()).expect("the folder's path");
-    (canonical.join("workspace.db"), refused)
+    (canonical.join("workspace.sqlite"), refused)
 }
 
 fn assert_damaged(path: &std::path::Path, refused: Option<StoreError>) {
@@ -106,19 +106,13 @@ fn a_file_that_is_not_a_database_is_refused_as_damaged_naming_the_file_and_the_r
     assert_damaged(&path, refused);
 }
 
-#[test]
-fn a_store_with_overwritten_bytes_is_refused_as_damaged_naming_the_file_and_the_restore() {
-    let directory = tempfile::tempdir().expect("a temporary directory");
-    let path = directory.path().join("workspace.db");
-    let store = doltlite::Connection::open(&path).expect("a doltlite store");
-    store
-        .execute_batch("CREATE TABLE t (id TEXT PRIMARY KEY); INSERT INTO t VALUES ('x')")
-        .expect("a row");
-    store
-        .query_row("SELECT dolt_commit('-Am', 'a row')", &[])
-        .expect("a commit");
-    drop(store);
+#[tokio::test]
+async fn a_store_with_overwritten_bytes_is_refused_as_damaged_naming_the_file_and_the_restore() {
+    let board = crate::support::open();
+    board.project("DEM").await;
+    let path = board.store.path().to_path_buf();
     let mut bytes = std::fs::read(&path).expect("the store file");
+    drop(board);
     let third = bytes.len() / 3;
     for byte in &mut bytes[third..2 * third] {
         *byte ^= 0x5a;
@@ -127,6 +121,26 @@ fn a_store_with_overwritten_bytes_is_refused_as_damaged_naming_the_file_and_the_
     let (path, refused) = refusal_of(&bytes);
 
     assert_damaged(&path, refused);
+}
+
+#[test]
+fn an_unmigrated_doltlite_store_is_refused_with_migration_command() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let legacy = directory.path().join("workspace.db");
+    let target = directory.path().join("workspace.sqlite");
+    std::fs::write(&legacy, b"CTLD\x00\x00\x00\x01placeholder").expect("legacy file");
+
+    let Err(error @ StoreError::UnmigratedDoltlite { .. }) = Store::open(&target) else {
+        panic!("expected UnmigratedDoltlite error");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("quadratique-migrate-doltlite")
+            && message.contains("quadratique store import")
+            && message.contains("workspace.db")
+            && message.contains("workspace.sqlite"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -151,7 +165,7 @@ fn a_plain_sqlite_database_is_refused_as_damaged_naming_the_file_and_the_restore
 fn a_dropped_store_has_closed_every_file_it_opened() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let folder = directory.path().canonicalize().expect("the folder's path");
-    let store = Store::open(folder.join("workspace.db")).expect("the store opens");
+    let store = Store::open(folder.join("workspace.sqlite")).expect("the store opens");
 
     drop(store);
 
@@ -170,7 +184,7 @@ async fn what_a_store_holds_stays_held_until_its_files_are_closed_with_a_read_in
 
     let directory = tempfile::tempdir().expect("a temporary directory");
     let folder = directory.path().canonicalize().expect("the folder's path");
-    let store = Store::open(folder.join("workspace.db")).expect("the store opens");
+    let store = Store::open(folder.join("workspace.sqlite")).expect("the store opens");
     let lock_path = folder.join("server.lock");
     let held = std::fs::File::create(&lock_path).expect("a lock file");
     held.try_lock().expect("the lock");

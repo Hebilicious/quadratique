@@ -19,7 +19,6 @@ quadratique-server = { path = "server", version = "0.12.4" }
 acid-cat-core = "=0.17.0"
 base64 = "0.22"
 bytes = "1"
-doltlite = "=0.51.13"
 dunce = "1"
 exacl = "0.13"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -29,10 +28,10 @@ http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
-libz-sys = { version = "1", default-features = false, features = ["static"] }
 jsonschema = { version = "0.58", default-features = false }
 jiff = "0.2"
 proptest = "1.7"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
 rustix = { version = "1", features = ["process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 saphyr = { version = "0.4", default-features = false }
@@ -52,9 +51,6 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-
-[profile.dev.package.doltlite]
-opt-level = 3
 
 # The command line's tests (`moon run quadratique-cli:test`) build with this profile, which is the dev profile under
 # another name: cargo test links another quadratique binary than cargo build, and this profile puts it in

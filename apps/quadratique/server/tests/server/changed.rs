@@ -170,7 +170,7 @@ mod in_process {
 
     async fn board() -> Board {
         let home = crate::support::private_home();
-        let store = Store::open(home.path().join("workspace.db")).expect("the store opens");
+        let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let app = application().expect("the application");
         let human = Caller {
             actor: serde_json::from_str(HUMAN).expect("an actor"),

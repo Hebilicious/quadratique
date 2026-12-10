@@ -15,7 +15,7 @@
 ![Vue](https://img.shields.io/badge/Vue-4FC08D?logo=vuedotjs&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-server-111111)
 [![AcidCat](https://img.shields.io/badge/built_with-AcidCat-ff69b4)](https://github.com/Hebilicious/acidcat)
-[![doltlite](https://img.shields.io/badge/store-doltlite-2c6eb5)](https://github.com/dolthub/doltlite)
+[![SQLite](https://img.shields.io/badge/store-SQLite-003B57?logo=sqlite&logoColor=white)](https://sqlite.org)
 ![Moon](https://img.shields.io/badge/monorepo-moon-6E56CF)
 
 </div>
@@ -147,7 +147,7 @@ An agent that finds no server starts one itself (`quadratique server start`, or 
 flowchart LR
   agents["🤖 Agents<br/>quadratique CLI · MCP"] -- "Unix socket" --> server
   web["🌐 Web app<br/>Vue Vapor · Effect · XState"] -- "HTTP + token<br/>live channel" --> server
-  server["🦀 Quadratique server<br/>Rust · AcidCat"] --> store[("🗃️ doltlite<br/>one file, one commit per change")]
+  server["🦀 Quadratique server<br/>Rust · AcidCat"] --> store[("🗃️ SQLite<br/>one file, append-only event log")]
   server -. "reads refs and commit messages" .-> git["🌿 git repository"]
 ```
 
@@ -156,7 +156,7 @@ One process, the **server**, owns everything. Every other part is a client of it
 | Part | What it is |
 | --- | --- |
 | 🦀 **Server** | Rust, on Tokio and hyper. It holds the issue lifecycle: ready work, atomic claims, statuses, relations. It is the only process that opens the store. It listens on a Unix socket for commands, and on `127.0.0.1` for the web app only when you start it with `--ui` |
-| 🗃️ **Store** | [doltlite](https://github.com/dolthub/doltlite): SQLite with git-style version control, in one file. Each change is one database commit. Its author is the agent or the human, and its message is the event (`issue.claim ABC-12`). So each issue has its full history: who changed what, when, and the exact row diff |
+| 🗃️ **Store** | Plain [SQLite](https://sqlite.org) with an append-only event log and periodic compressed snapshots, in one file. Each mutation records its author, timestamp, operation, reason and structural patch in sequence. So each issue has its full history: who changed what, when, and the exact field diff |
 | 🐱 **Catalog** | [AcidCat](https://github.com/Hebilicious/acidcat) describes every operation of Quadratique once, in Pkl: its input, its output and its failures. The server, the command line, the MCP tools and the web app all use this one catalog. So a command and the MCP tool of the same name take the same input and give the same errors |
 | 💻 **Command line** | `quadratique`. A thin client of the server. Every command prints JSON. `quadratique --help` lists them |
 | 🤖 **MCP server** | `quadratique mcp`. It gives agents the same operations as MCP tools. An agent that finds no server starts one with the tool `server.start` |

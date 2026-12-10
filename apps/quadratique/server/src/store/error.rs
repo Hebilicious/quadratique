@@ -23,22 +23,34 @@ pub enum StoreError {
     #[error("the database engine failed: {0}")]
     Engine(String),
     #[error(
-        "the linked SQLite is not doltlite ({0}); is a crate that links libsqlite3-sys in the build?"
+        "found an unmigrated doltlite store at {} and no SQLite store at {}.\n\
+         Migrate it with:\n  \
+         quadratique-migrate-doltlite {} bundle.jsonl && quadratique store import bundle.jsonl\n\
+         ({} stays untouched as a backup.)",
+        old_path.display(),
+        target_path.display(),
+        crate::home::shell_word(&old_path.display().to_string()),
+        old_path.display(),
     )]
-    NotDoltlite(String),
+    UnmigratedDoltlite {
+        old_path: PathBuf,
+        target_path: PathBuf,
+    },
     #[error(
-        "the store file {path} is damaged or is not a Quadratique store ({reason}). Stop the server, check that it stopped, and copy a backup over the file: see \"Backups\" in Quadratique's README."
+        "the store file {} is damaged or is not a Quadratique store ({reason}). Stop the server, check that it stopped, and copy a backup over the file: see \"Backups\" in Quadratique's README.",
+        path.display()
     )]
     Damaged { path: PathBuf, reason: String },
     #[error(
-        "the store file {path} has schema version {found}, and this binary knows versions up to {known}. Nothing was written: install a newer binary."
+        "the store file {} has schema version {found}, and this binary knows versions up to {known}. Nothing was written: install a newer binary.",
+        path.display()
     )]
     NewerStore {
         path: PathBuf,
         found: i64,
         known: i64,
     },
-    #[error("refusing a database inside the git working tree at {0}")]
+    #[error("refusing a database inside the git working tree at {}", .0.display())]
     InsideGitWorkTree(PathBuf),
     #[error("cannot use the database path: {0}")]
     Io(#[from] std::io::Error),
@@ -58,20 +70,18 @@ pub enum StoreError {
     KeyReserved(String),
     #[error("the repository is bound to the project {0}")]
     RepositoryBound(String),
-    #[error("a commit message of the store cannot be read: {0}")]
+    #[error("the event log or bundle is corrupt: {0}")]
     Corrupt(String),
+    #[error("invalid bundle: {0}")]
+    Bundle(String),
+    #[error("store already exists at {} (pass --force to replace it)", .0.display())]
+    StoreExists(PathBuf),
     #[error("the store stopped before it answered: it closed, or the work panicked")]
     Closed,
 }
 
-impl StoreError {
-    pub(crate) fn is_missing_table(&self, table: &str) -> bool {
-        matches!(self, StoreError::Engine(message) if message.contains(&format!("table not found: {table}")))
-    }
-}
-
-impl From<doltlite::Error> for StoreError {
-    fn from(error: doltlite::Error) -> Self {
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
         StoreError::Engine(error.to_string())
     }
 }

@@ -121,7 +121,7 @@ impl FoundThenGone {
                 .path()
                 .canonicalize()
                 .expect("a real path")
-                .join("workspace.db"),
+                .join("workspace.sqlite"),
             interface: Some(quadratique_server::app::interface()),
             schema: Some(quadratique_server::store::SCHEMA_VERSION),
             generation: Some("0123456789abcdef0123456789abcdef".to_owned()),

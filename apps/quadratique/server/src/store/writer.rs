@@ -1,19 +1,27 @@
-use super::clock::Clock;
-use super::engine::{Cells, query_one};
-use super::error::StoreError;
-use super::index;
-use super::message::{Message, committer};
-use super::migrate::{self, Migration, Version, schema_version};
-use super::tx::Tx;
-use super::types::{Author, Call, Commit, Written};
-use super::view::View;
-use doltlite::{Connection, Value};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::{Arc, RwLock};
+
 use tokio::sync::{broadcast, mpsc};
 
+use super::backend::{Cells, SqlBackend, in_transaction, read_head_seq};
+use super::bundle::{EventWrite, insert_event_with_subjects};
+use super::clock::Clock;
+use super::commit_id;
+use super::engine::RusqliteBackend;
+use super::error::StoreError;
+use super::migrate::{self, Migration, Version, schema_version};
+use super::readiness::ReadinessGraph;
+use super::snapshot::{
+    DEFAULT_SNAPSHOT_EVERY, RETAINED_HOT_SNAPSHOTS, SNAPSHOT_CHUNK_SIZE, prune_hot_snapshots,
+    read_live_slim_state, write_snapshot,
+};
+use super::tx::Tx;
+use super::types::{Call, Commit, Written};
+use super::view::View;
+
 pub(crate) type Job = Box<dyn FnOnce(&mut Writer) + Send>;
-pub(crate) type Held = std::sync::Arc<dyn Send + Sync>;
+pub(crate) type Held = Arc<dyn Send + Sync>;
 
 pub(crate) struct Jobs {
     queue: mpsc::UnboundedSender<Job>,
@@ -38,71 +46,92 @@ impl Drop for Joined {
     }
 }
 
-pub(crate) struct Writer {
-    connection: Connection,
-    clock: Clock,
-    between_jobs: BetweenJobs,
-    commits: broadcast::Sender<Commit>,
-    commits_since_collection: u32,
-    collect_every: u32,
-    #[cfg(test)]
-    fail_next_index: bool,
-    #[cfg(test)]
-    pause_after_seal: Option<Pause>,
-    #[cfg(test)]
-    next_commit_at: Option<String>,
-    held: Vec<Held>,
-}
-
 #[cfg(test)]
 pub(crate) struct Pause {
-    pub(crate) sealed: std::sync::mpsc::Sender<()>,
+    pub(crate) paused: std::sync::mpsc::Sender<()>,
     pub(crate) resume: std::sync::mpsc::Receiver<()>,
 }
 
-enum BetweenJobs {
-    Settled,
-    Unreconciled,
+pub(crate) struct CommitStream {
+    published_seq: std::sync::Mutex<i64>,
+    sender: broadcast::Sender<Commit>,
 }
 
-struct Durable {
-    parent: String,
-    hash: String,
+impl CommitStream {
+    pub(crate) fn new(capacity: usize) -> Self {
+        let (sender, _) = broadcast::channel(capacity);
+        Self {
+            published_seq: std::sync::Mutex::new(0),
+            sender,
+        }
+    }
+
+    pub(crate) fn set_initial(&self, seq: i64) {
+        let mut published = self
+            .published_seq
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *published = seq;
+    }
+
+    pub(crate) fn publish(&self, commit: Commit) {
+        let mut published = self
+            .published_seq
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *published = commit.seq;
+        let _ = self.sender.send(commit);
+    }
+
+    pub(crate) fn subscribe(&self) -> (i64, broadcast::Receiver<Commit>) {
+        let published = self
+            .published_seq
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (*published, self.sender.subscribe())
+    }
 }
 
-/// doltlite only appends chunks to the store's file: every commit leaves the chunks of the working state it
-/// replaced, and of the tables in `dolt_ignore`, which change on every commit without being versioned. `dolt_gc`
-/// rewrites the file with only the chunks a branch reaches, which keeps every commit. On a real store a commit leaves
-/// about 40 kB of garbage and a collection takes about a second, so collecting after this many commits keeps the
-/// garbage near 10 MB and costs the writer a few milliseconds a commit. Commits are what make garbage, so a store
-/// that nobody writes is never collected for nothing.
-const COLLECT_EVERY: u32 = 256;
+pub(crate) struct Writer {
+    backend: RusqliteBackend,
+    readiness: Arc<RwLock<Option<ReadinessGraph>>>,
+    clock: Clock,
+    commits: Arc<CommitStream>,
+    current_schema: i64,
+    migrations: Vec<Migration>,
+    snapshot_every: i64,
+    held: Vec<Held>,
+    #[cfg(test)]
+    next_commit_at: Option<String>,
+    #[cfg(test)]
+    pause_before_commit: Option<Pause>,
+}
 
 const STORE_ACTOR: &str = r#"{"harness":"quadratique","kind":"agent","name":"quadratique"}"#;
 
 impl Writer {
     pub(crate) fn start(
-        connection: Connection,
-        commits: broadcast::Sender<Commit>,
+        backend: RusqliteBackend,
+        readiness: Arc<RwLock<Option<ReadinessGraph>>>,
+        commits: Arc<CommitStream>,
         path: &Path,
         migrations: &[Migration],
     ) -> Result<Jobs, StoreError> {
         let mut writer = Writer {
-            connection,
+            backend,
+            readiness,
             clock: Clock::default(),
-            between_jobs: BetweenJobs::Settled,
             commits,
-            commits_since_collection: 0,
-            collect_every: COLLECT_EVERY,
-            #[cfg(test)]
-            fail_next_index: false,
-            #[cfg(test)]
-            pause_after_seal: None,
+            current_schema: migrations.len() as i64,
+            migrations: migrations.to_vec(),
+            snapshot_every: DEFAULT_SNAPSHOT_EVERY,
+            held: Vec::new(),
             #[cfg(test)]
             next_commit_at: None,
-            held: Vec::new(),
+            #[cfg(test)]
+            pause_before_commit: None,
         };
-        writer.prepare(path, migrations)?;
+        writer.prepare(path)?;
         let (jobs, mut queue) = mpsc::unbounded_channel::<Job>();
         let thread = std::thread::Builder::new()
             .name("quadratique-store-writer".into())
@@ -110,11 +139,14 @@ impl Writer {
                 while let Some(job) = queue.blocking_recv() {
                     let served = catch_unwind(AssertUnwindSafe(|| job(&mut writer)));
                     if served.is_err() {
-                        writer.rollback();
-                        writer.between_jobs = BetweenJobs::Unreconciled;
-                    }
-                    if writer.commits_since_collection >= writer.collect_every {
-                        writer.collect();
+                        if let Ok(mut guard) = writer.readiness.write() {
+                            *guard = None;
+                        }
+                        if let Ok(rehydrated) = ReadinessGraph::hydrate(&writer.backend)
+                            && let Ok(mut guard) = writer.readiness.write()
+                        {
+                            *guard = Some(rehydrated);
+                        }
                     }
                 }
             })?;
@@ -128,180 +160,65 @@ impl Writer {
         self.held.push(held);
     }
 
-    fn prepare(&mut self, path: &Path, migrations: &[Migration]) -> Result<(), StoreError> {
-        let found = schema_version(&self.connection)?;
-        match migrate::compare(found, migrations) {
+    fn prepare(&mut self, path: &Path) -> Result<(), StoreError> {
+        let found = schema_version(&self.backend)?;
+        match migrate::compare(found, &self.migrations) {
             Version::Current => {}
             Version::Behind(version) => {
-                if self.has_commit_index()? {
-                    self.between_jobs = BetweenJobs::Unreconciled;
-                    self.reconcile()?;
-                    self.clock = Clock::after(index::last_at(&self.connection)?.as_deref());
+                let mut start_index = version;
+                if version == 0 {
+                    let first = self
+                        .migrations
+                        .first()
+                        .copied()
+                        .ok_or_else(|| StoreError::Corrupt("no v1 migration defined".into()))?;
+                    in_transaction(&self.backend, |tx_backend| {
+                        (first.apply)(tx_backend)?;
+                        migrate::set_schema_version(tx_backend, 1)
+                    })?;
+                    start_index = 1;
                 }
-                for (version, migration) in migrate::numbered(migrations).skip(version) {
-                    self.migrate(version, migration)?;
+                let remaining: Vec<Migration> = self.migrations[start_index..].to_vec();
+                for migration in remaining {
+                    self.migrate_step(&migration)?;
                 }
             }
             Version::Ahead(found) => {
                 return Err(StoreError::NewerStore {
                     path: path.to_path_buf(),
                     found,
-                    known: migrations.len() as i64,
+                    known: self.migrations.len() as i64,
                 });
             }
         }
-        self.between_jobs = BetweenJobs::Unreconciled;
-        self.reconcile()?;
-        self.clock = Clock::after(index::last_at(&self.connection)?.as_deref());
-        self.collect();
+        let last_at = self
+            .backend
+            .query_one("SELECT max(at) FROM events", &[])?
+            .and_then(|row| Cells(&row).opt_text(0));
+        self.clock = Clock::after(last_at.as_deref());
+        let hydrated = ReadinessGraph::hydrate(&self.backend)?;
+        self.commits.set_initial(hydrated.seq());
+        if let Ok(mut guard) = self.readiness.write() {
+            *guard = Some(hydrated);
+        }
         Ok(())
     }
 
-    /// Runs between jobs, outside any transaction: `dolt_gc` refuses to run inside one. A collection that fails
-    /// loses nothing, it only leaves the garbage until the next one.
-    fn collect(&mut self) {
-        if let Err(error) = self.collect_garbage() {
-            eprintln!("quadratique server: could not collect the store's garbage: {error}");
-        }
-    }
-
-    pub(crate) fn collect_garbage(&mut self) -> Result<String, StoreError> {
-        self.commits_since_collection = 0;
-        let row = query_one(&self.connection, "SELECT dolt_gc()", &[])?;
-        Ok(row.map(|row| Cells(&row).text(0)).unwrap_or_default())
-    }
-
-    fn has_commit_index(&self) -> Result<bool, StoreError> {
-        Ok(query_one(
-            &self.connection,
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'commit_index'",
-            &[],
-        )?
-        .is_some())
-    }
-
-    fn migrate(&mut self, version: usize, migration: &Migration) -> Result<(), StoreError> {
-        let call = Call::new(Author::new(STORE_ACTOR)?, "store.migrate")
-            .reason(format!("schema version {version}: {}", migration.name));
-        self.write(&call, |tx: &mut Tx<'_>| {
-            tx.connection.execute_batch(migration.sql)?;
-            if version == 7 {
-                backfill_hot_columns(tx)?;
-            }
-            tx.connection
-                .execute_batch(&format!("PRAGMA user_version = {version}"))
-                .map_err(StoreError::from)
-        })?;
-        Ok(())
-    }
-
-    fn reconcile(&mut self) -> Result<Vec<Commit>, StoreError> {
-        if let BetweenJobs::Settled = self.between_jobs {
-            return Ok(Vec::new());
-        }
-        let recovered = index::catch_up(&self.connection)?
-            .into_iter()
-            .map(|recorded| {
-                let message = Message::decode(&recorded.message)?;
-                let (issues, projects) = recorded.subjects.display(&self.connection)?;
-                Ok(Commit {
-                    seq: recorded.seq,
-                    hash: recorded.hash,
-                    at: message.at,
-                    author: message.actor,
-                    operation: message.operation,
-                    reason: message.reason,
-                    branch: message.branch,
-                    worktree: message.worktree,
-                    issues,
-                    projects,
-                    delta: recorded.delta,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        self.between_jobs = BetweenJobs::Settled;
-        for commit in &recovered {
-            self.publish(commit);
-        }
-        Ok(recovered)
-    }
-
-    pub(crate) fn write<T, E, F>(&mut self, call: &Call, work: F) -> Result<Written<T>, E>
-    where
-        E: From<StoreError>,
-        F: for<'c> FnOnce(&mut Tx<'c>) -> Result<T, E>,
-    {
-        self.reconcile()?;
-        let at = self.commit_time();
-        self.connection
-            .execute_batch("BEGIN IMMEDIATE")
-            .map_err(StoreError::from)?;
-        let (value, reason) = match self.run(&at, work) {
-            Ok(ran) => ran,
-            Err(error) => {
-                self.rollback();
-                return Err(error);
-            }
-        };
-        let decided;
-        let call = match reason {
-            Some(reason) => {
-                decided = Call {
-                    reason: Some(reason),
-                    ..call.clone()
-                };
-                &decided
-            }
-            None => call,
-        };
-        let message = Message::of(call, &at).encode();
-        let durable = match self.seal(call, &message) {
-            Ok(Some(durable)) => durable,
-            Ok(None) => {
-                return Ok(Written {
-                    value,
-                    commit: None,
-                });
-            }
-            Err(error) => {
-                self.rollback();
-                return Err(error.into());
-            }
-        };
-        self.commits_since_collection += 1;
-        #[cfg(test)]
-        if let Some(pause) = self.pause_after_seal.take() {
-            let _ = pause.sealed.send(());
-            let _ = pause
-                .resume
-                .recv_timeout(std::time::Duration::from_secs(60));
-        }
-        let commit = match self.index(call, &at, &message, &durable) {
-            Ok(commit) => {
-                self.publish(&commit);
-                commit
-            }
-            Err(_) => {
-                self.rollback();
-                self.between_jobs = BetweenJobs::Unreconciled;
-                self.reconcile()?
-                    .into_iter()
-                    .find(|commit| commit.hash == durable.hash)
-                    .ok_or_else(|| {
-                        StoreError::Engine(format!(
-                            "the commit {} is durable but the index lacks it",
-                            durable.hash
-                        ))
-                    })?
-            }
-        };
-        Ok(Written {
-            value,
-            commit: Some(commit),
+    fn migrate_step(&mut self, migration: &Migration) -> Result<(), StoreError> {
+        let at = self.next_at();
+        in_transaction(&self.backend, |tx_backend| {
+            migrate::apply_upgrade_step(
+                tx_backend,
+                migration,
+                &at,
+                STORE_ACTOR,
+                SNAPSHOT_CHUNK_SIZE,
+            )?;
+            prune_hot_snapshots(tx_backend, RETAINED_HOT_SNAPSHOTS)
         })
     }
 
-    fn commit_time(&mut self) -> String {
+    fn next_at(&mut self) -> String {
         #[cfg(test)]
         if let Some(at) = self.next_commit_at.take() {
             return at;
@@ -309,156 +226,133 @@ impl Writer {
         self.clock.next()
     }
 
-    fn run<T, E, F>(&self, at: &str, work: F) -> Result<(T, Option<String>), E>
+    pub(crate) fn write<T, E, F>(&mut self, call: &Call, work: F) -> Result<Written<T>, E>
     where
         E: From<StoreError>,
         F: for<'c> FnOnce(&mut Tx<'c>) -> Result<T, E>,
     {
-        let next_seq = self.next_seq()?;
-        let mut tx = Tx::new(View::now(&self.connection), at.to_owned(), next_seq);
-        let value = work(&mut tx)?;
-        let reason = tx.finish()?;
-        Ok((value, reason))
-    }
-
-    fn next_seq(&self) -> Result<i64, StoreError> {
-        if !self.has_commit_index()? {
-            return Ok(1);
-        }
-        Ok(query_one(
-            &self.connection,
-            "SELECT coalesce(max(seq), 0) + 1 FROM commit_index",
-            &[],
-        )?
-        .map(|row| Cells(&row).int(0))
-        .unwrap_or(1))
-    }
-
-    fn seal(&mut self, call: &Call, message: &str) -> Result<Option<Durable>, StoreError> {
-        if !self.dirty()? {
-            self.connection.execute_batch("COMMIT")?;
-            return Ok(None);
-        }
-        let parent = index::head(&self.connection)?;
-        let row = query_one(
-            &self.connection,
-            "SELECT dolt_commit('-Am', ?, '--author', ?)",
-            &[message.into(), Value::from(committer(call.author.name()))],
-        )?
-        .ok_or_else(|| StoreError::Engine("dolt_commit returned no hash".into()))?;
-        Ok(Some(Durable {
-            parent,
-            hash: Cells(&row).text(0),
-        }))
-    }
-
-    fn index(
-        &mut self,
-        call: &Call,
-        at: &str,
-        message: &str,
-        durable: &Durable,
-    ) -> Result<Commit, StoreError> {
+        let at = self.next_at();
         #[cfg(test)]
-        if std::mem::take(&mut self.fail_next_index) {
-            return Err(StoreError::Engine("the index step fails once".into()));
+        let pause = self.pause_before_commit.take();
+
+        let schema = self.current_schema;
+        let migrations = &self.migrations;
+        let snapshot_every = self.snapshot_every;
+        let mut work = Some(work);
+        #[cfg(test)]
+        let mut pause = pause;
+
+        let outcome = in_transaction(&self.backend, |tx_backend| -> Result<_, E> {
+            let head_seq = read_head_seq(tx_backend).map_err(E::from)?;
+            let next_seq = head_seq + 1;
+            let view = View::live_with_cache(tx_backend, None, schema, migrations, true)
+                .map_err(E::from)?;
+            let mut tx = Tx::new(view, at.clone(), next_seq);
+            let value = (work.take().expect("write closure runs once"))(&mut tx)?;
+            let Some(finished) = tx.finish().map_err(E::from)? else {
+                return Ok((value, None));
+            };
+            let commit_id = commit_id::generate(next_seq).map_err(E::from)?;
+            let reason = finished.reason.or_else(|| call.reason.clone());
+            let patch_json = serde_json::to_string(&finished.patch)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))
+                .map_err(E::from)?;
+            let delta_json = serde_json::to_string(&finished.delta)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))
+                .map_err(E::from)?;
+
+            insert_event_with_subjects(
+                tx_backend,
+                &EventWrite {
+                    seq: next_seq,
+                    commit_id: &commit_id,
+                    schema_version: schema,
+                    at: &at,
+                    author: call.author.record(),
+                    operation: &call.operation,
+                    reason: reason.as_deref(),
+                    branch: call.branch.as_deref(),
+                    worktree: call.worktree.as_deref(),
+                    patch_json: &patch_json,
+                    delta_json: &delta_json,
+                    subject_issues: &finished.subject_issues,
+                    subject_projects: &finished.subject_projects,
+                },
+            )
+            .map_err(E::from)?;
+
+            if snapshot_every > 0 && next_seq % snapshot_every == 0 {
+                let snap = read_live_slim_state(tx_backend).map_err(E::from)?;
+                write_snapshot(tx_backend, &snap, SNAPSHOT_CHUNK_SIZE).map_err(E::from)?;
+                prune_hot_snapshots(tx_backend, RETAINED_HOT_SNAPSHOTS).map_err(E::from)?;
+            }
+
+            #[cfg(test)]
+            if let Some(pause) = pause.take() {
+                let _ = pause.paused.send(());
+                let _ = pause.resume.recv();
+            }
+
+            let commit = Commit {
+                seq: next_seq,
+                hash: commit_id,
+                at: at.clone(),
+                author: call.author.record().to_owned(),
+                operation: call.operation.clone(),
+                reason,
+                branch: call.branch.clone(),
+                worktree: call.worktree.clone(),
+                issues: finished.issue_keys,
+                projects: finished.project_keys,
+                delta: Some(Arc::new(finished.delta)),
+            };
+            Ok((value, Some((commit, finished.patch))))
+        })?;
+
+        let (value, committed) = outcome;
+        if let Some((commit, patch)) = committed {
+            if let Ok(mut guard) = self.readiness.write() {
+                match guard.as_mut() {
+                    Some(graph) if graph.seq() + 1 == commit.seq => {
+                        if graph.apply_patch(commit.seq, &patch).is_err() {
+                            *guard = None;
+                        }
+                    }
+                    _ => *guard = None,
+                }
+            }
+            self.commits.publish(commit.clone());
+            return Ok(Written {
+                value,
+                commit: Some(commit),
+            });
         }
-        let first =
-            query_one(&self.connection, "SELECT 1 FROM commit_index LIMIT 1", &[])?.is_none();
-        let outcome = index::record_commit(
-            &self.connection,
-            first,
-            &index::CommitMeta {
-                parent: &durable.parent,
-                hash: &durable.hash,
-                message,
-                at,
-                operation: &call.operation,
-                reason: call.reason.as_deref(),
-            },
-        )?;
-        let (issues, projects) = outcome.subjects.display(&self.connection)?;
-        self.connection.execute_batch("COMMIT")?;
-        Ok(Commit {
-            seq: outcome.seq,
-            hash: durable.hash.clone(),
-            at: at.to_owned(),
-            author: call.author.record().to_owned(),
-            operation: call.operation.clone(),
-            reason: call.reason.clone(),
-            branch: call.branch.clone(),
-            worktree: call.worktree.clone(),
-            issues,
-            projects,
-            delta: outcome.delta,
+        Ok(Written {
+            value,
+            commit: None,
         })
     }
 
-    fn publish(&self, commit: &Commit) {
-        let _ = self.commits.send(commit.clone());
+    #[cfg(test)]
+    pub(crate) fn clear_delta_at(&mut self, seq: i64) -> Result<(), StoreError> {
+        self.backend.execute(
+            "UPDATE events SET changed_delta = '' WHERE seq = ?",
+            &[seq.into()],
+        )?;
+        Ok(())
     }
 
-    fn dirty(&self) -> Result<bool, StoreError> {
-        Ok(query_one(&self.connection, "SELECT 1 FROM dolt_status LIMIT 1", &[])?.is_some())
+    #[cfg(test)]
+    pub(crate) fn set_snapshot_every(&mut self, commits: i64) {
+        self.snapshot_every = commits;
     }
 
-    fn rollback(&self) {
-        let _ = self.connection.execute_batch("ROLLBACK");
-    }
-}
-
-fn backfill_hot_columns(tx: &Tx<'_>) -> Result<(), StoreError> {
-    for row in tx.rows("SELECT id, key FROM projects", &[])? {
-        let cells = Cells(&row);
-        let project_id = cells.int(0);
-        let key = cells.text(1);
-        if let Some(since) = tx.bound_since(&key)? {
-            super::engine::execute(
-                tx.connection,
-                "UPDATE projects SET bound_since = ? WHERE id = ?",
-                &[since.into(), project_id.into()],
-            )?;
-        }
-    }
-    for row in tx.rows(
-        "SELECT i.id, p.key || '-' || i.number FROM issues i JOIN projects p ON p.id = i.project_id",
-        &[],
-    )? {
-        let cells = Cells(&row);
-        let issue_id = cells.int(0);
-        let display_id = cells.text(1);
-        let last_claim = tx.last_claim(&display_id)?;
-        let last_landing = tx.last_landing(&display_id)?;
-        if last_claim.is_some() || last_landing.is_some() {
-            let (branch, claim_seq) = match last_claim {
-                Some((branch, seq)) => (Value::from(branch), Value::from(seq)),
-                None => (Value::Null, Value::Null),
-            };
-            let landing_seq = last_landing.map_or(Value::Null, Value::from);
-            super::engine::execute(
-                tx.connection,
-                "UPDATE issues SET last_claim_branch = ?, last_claim_seq = ?, last_landing_seq = ? WHERE id = ?",
-                &[branch, claim_seq, landing_seq, issue_id.into()],
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-impl Writer {
-    pub(crate) fn fail_next_index(&mut self) {
-        self.fail_next_index = true;
+    #[cfg(test)]
+    pub(crate) fn pause_before_next_commit(&mut self, pause: Pause) {
+        self.pause_before_commit = Some(pause);
     }
 
-    pub(crate) fn pause_after_next_seal(&mut self, pause: Pause) {
-        self.pause_after_seal = Some(pause);
-    }
-
-    pub(crate) fn collect_every(&mut self, commits: u32) {
-        self.collect_every = commits;
-    }
-
+    #[cfg(test)]
     pub(crate) fn date_next_commit(&mut self, at: jiff::Timestamp) {
         self.next_commit_at = Some(super::clock::format(at));
     }

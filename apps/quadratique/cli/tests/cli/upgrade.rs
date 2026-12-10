@@ -458,7 +458,7 @@ impl Installed {
     }
 
     fn store(&self) -> PathBuf {
-        self.home.path().join("workspace.db")
+        self.home.path().join("workspace.sqlite")
     }
 }
 
@@ -1129,7 +1129,7 @@ impl FakeServer {
         let meta = std::fs::metadata(&installed.binary).unwrap();
         let identity = json!({
             "pid": 4242,
-            "database": installed.home.path().canonicalize().unwrap().join("workspace.db"),
+            "database": installed.home.path().canonicalize().unwrap().join("workspace.sqlite"),
             "interface": quadratique_server::app::interface(),
             "schema": 1,
             "generation": GENERATION,
