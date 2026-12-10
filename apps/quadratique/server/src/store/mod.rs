@@ -9,13 +9,15 @@ pub(crate) use quadratique_core::store::{bundle, commit_id, json};
 
 pub use engine::{canonical_folder, refuse_git_work_tree};
 pub use quadratique_core::store::{
-    AsOf, AssigneeFilter, Author, BoardSnapshotState, Call, Change, ChangedDelta, Claim,
+    AsOf, AssigneeFilter, Author, BoardSnapshotState, Bundle, Call, Change, ChangedDelta, Claim,
     ClaimFilter, ClaimStart, ClaimedWork, ColumnFilter, Commit, DeltaEntry, Direction, FieldChange,
     GitLanding, GitWatch, GitWork, Graph, HistoryStore, HolderSession, ImportedLink, IssueColumn,
     IssueCreated, IssueDelta, IssueFields, IssueFilter, IssueRecord, IssueSnapshot, KeyOwner,
-    KeyedIssue, Kind, Link, NewIssue, NoteRecord, Page, Project, ProjectChanges, ProjectDelta,
-    RelationRecord, SCHEMA_VERSION, SavedViewList, SavedViewRecord, SourceRecord, SqlBackend,
-    StoreError, StoredEvent, Subject, Tx, View, WaitNode, Workflow, WorkflowStatus, Written,
+    KeyedIssue, Kind, Link, MAX_IMPORT_COMPRESSED_BYTES, MAX_IMPORT_UNCOMPRESSED_BYTES, NewIssue,
+    NoteRecord, Page, Project, ProjectChanges, ProjectDelta, RelationRecord, SCHEMA_VERSION,
+    SavedViewList, SavedViewRecord, SourceRecord, SqlBackend, StoreError, StoredEvent, Subject, Tx,
+    View, WaitNode, Workflow, WorkflowStatus, Written, export_summary_from_jsonl, gunzip_limited,
+    gzip_bytes, is_gzip_bytes,
 };
 pub use recorded::{Recorded, read_recorded};
 pub use transfer::{
@@ -271,6 +273,37 @@ impl StoreDriver for Store {
         work: quadratique_core::store::BackendWork,
     ) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>> {
         Box::pin(self.auth_write(work))
+    }
+
+    fn export_bundle<'a>(
+        &'a self,
+        gzip: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<(Vec<u8>, ExportReport), StoreError>> + Send + 'a>>
+    {
+        Box::pin(self.auth_read(move |backend| {
+            let schema = migrate::schema_version(backend)?;
+            quadratique_core::store::export_backend_bytes(backend, schema, gzip)
+        }))
+    }
+
+    fn import_bundle<'a>(
+        &'a self,
+        bundle: Bundle,
+        force: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<ImportReport, StoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.dispatch(move |writer| writer.import_bundle(&bundle, force))
+                .await?
+        })
+    }
+
+    fn verify_bundle<'a>(
+        &'a self,
+    ) -> Pin<Box<dyn Future<Output = Result<VerifyReport, StoreError>> + Send + 'a>> {
+        Box::pin(self.auth_read(|backend| {
+            let schema = migrate::schema_version(backend)?;
+            quadratique_core::store::transfer::verify_backend(backend, schema)
+        }))
     }
 }
 

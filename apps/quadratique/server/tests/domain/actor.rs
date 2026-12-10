@@ -418,3 +418,17 @@ fn a_human_has_no_agent_session_whatever_fields_it_declares() {
     assert_eq!(human.kind, ActorKind::Human);
     assert_eq!(human.agent_session(), None);
 }
+
+#[test]
+fn muse_run_directly_detects_muse_and_session() {
+    let actor = detect(
+        &[("MUSE_SESSION_ID", "019a-muse-1")],
+        Binding::Cli,
+        FIX_LOGIN,
+    );
+    assert_eq!(actor.kind, ActorKind::Agent);
+    assert_eq!(actor.harness.as_deref(), Some("muse"));
+    assert_eq!(actor.session.as_deref(), Some("019a-muse-1"));
+    assert_eq!(actor.name, "muse@fix-login");
+    assert_eq!(actor.agent_session(), Some(("muse", "019a-muse-1")));
+}

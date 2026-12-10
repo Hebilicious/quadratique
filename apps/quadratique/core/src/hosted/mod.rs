@@ -36,12 +36,14 @@ use crate::auth::store::{
 use crate::auth::{format_utc_seconds, hex_lower, new_api_token_value, plus_seconds};
 use crate::domain::{Actor, Binding, Caller, Principal, WorkingCopy, is_valid_token_label};
 use crate::forge::{ForgeService, WebhookError};
-use crate::store::Store;
+use crate::store::{MAX_IMPORT_COMPRESSED_BYTES, Store, StoreError, prepare_import_bytes};
 
 pub const API_BASE: &str = "/api";
 pub const API_TARGET: &str = "socket";
 pub const AUTH_BASE: &str = "/auth";
+pub const STORE_BASE: &str = "/api/store";
 pub const WEBHOOKS_BASE: &str = "/webhooks";
+pub const STORE_IMPORT_MAX_BYTES: usize = MAX_IMPORT_COMPRESSED_BYTES;
 
 pub struct SurfaceTarget {
     pub target: &'static str,
@@ -241,6 +243,7 @@ pub struct HostedCoreConfig {
     pub token_files: Option<Arc<dyn TokenFileCreator>>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<Arc<ForgeService>>,
+    pub bootstrap_token: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -404,15 +407,20 @@ impl HostedCore {
     }
 
     pub async fn bootstrap(&self) -> Result<(), AuthError> {
-        let Some(oauth) = &self.config.oauth else {
-            return Ok(());
-        };
-        let Some(admin_login) = oauth.admin_login.clone() else {
-            return Ok(());
-        };
         let now = Timestamp::now();
+        let admin_login = self
+            .config
+            .oauth
+            .as_ref()
+            .and_then(|o| o.admin_login.clone());
+        let bootstrap_token = self.config.bootstrap_token.clone();
         self.store
-            .unversioned_write(move |db| AuthStore::bootstrap_admin(db, &admin_login, now))
+            .unversioned_write(move |db| {
+                if let Some(login) = admin_login.as_deref() {
+                    AuthStore::bootstrap_admin(db, login, now)?;
+                }
+                AuthStore::sync_bootstrap_token(db, bootstrap_token.as_deref(), now)
+            })
             .await
     }
 
@@ -598,11 +606,13 @@ impl HostedCore {
                 .expires_at
                 .as_deref()
                 .and_then(parse_exp_secs);
+            let login = verified.user.as_ref().map(|u| u.login.clone());
+            let role = AuthStore::role_for_token(&verified.token.id, verified.user.map(|u| u.role));
             return Ok(AuthOutcome::Authenticated(AuthenticatedIdentity {
                 principal: verified.principal,
                 user_id: verified.token.user_id,
-                login: verified.user.as_ref().map(|u| u.login.clone()),
-                role: verified.user.map(|u| u.role),
+                login,
+                role,
                 session_id: None,
                 token_id: Some(verified.token.id),
                 auth_exp,
@@ -731,6 +741,7 @@ impl HostedCore {
             })
         };
         match (&parts.method, suffix) {
+            (&Method::GET, "/session") => self.handle_session_status(parts).await,
             (&Method::GET, "/login") => self.handle_oauth_login(parts).await,
             (&Method::GET, "/callback") => self.handle_oauth_callback(parts).await,
             (&Method::POST, "/logout") => self.handle_logout(parts).await,
@@ -825,6 +836,145 @@ impl HostedCore {
             Err(WebhookError::Internal(_)) => HostedResponse::text(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "webhook processing failed",
+            ),
+        }
+    }
+
+    pub fn is_store_import(method: &Method, path: &str) -> bool {
+        method == Method::POST && path.strip_prefix(STORE_BASE) == Some("/import")
+    }
+
+    pub fn store_body_limit(method: &Method, path: &str) -> Option<usize> {
+        Self::is_store_import(method, path).then_some(STORE_IMPORT_MAX_BYTES)
+    }
+
+    pub async fn handle_store_request(
+        &self,
+        parts: &http::request::Parts,
+        body: Option<&[u8]>,
+    ) -> HostedResponse {
+        let is_unsafe = !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
+        let require_origin = has_session_cookie(&parts.headers) && is_unsafe;
+        if let Err(response) = self.require_admin(parts, require_origin).await {
+            return *response;
+        }
+        let suffix = parts.uri.path().strip_prefix(STORE_BASE).unwrap_or("");
+        match (&parts.method, suffix) {
+            (&Method::GET, "/export") => {
+                let wants_gzip = accepts_gzip(&parts.headers);
+                match self.store.export_bundle(wants_gzip).await {
+                    Ok((bytes, _report)) => HostedResponse {
+                        status: StatusCode::OK,
+                        headers: if wants_gzip {
+                            vec![(header::CONTENT_ENCODING, "gzip".into())]
+                        } else {
+                            Vec::new()
+                        },
+                        content_type: "application/x-ndjson",
+                        body: bytes,
+                    },
+                    Err(error) => HostedResponse::json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &json!({ "kind": "internal", "message": error.to_string() }),
+                    ),
+                }
+            }
+            (&Method::POST, "/import") => {
+                let Some(bytes) = body else {
+                    return HostedResponse::text(StatusCode::BAD_REQUEST, "invalid request body");
+                };
+                let force = query_param(&parts.uri, "force").as_deref() == Some("true");
+                let is_gzip = is_gzip_encoded(&parts.headers);
+                let bundle = match prepare_import_bytes(bytes, is_gzip) {
+                    Ok(bundle) => bundle,
+                    Err(error) => {
+                        return HostedResponse::json(
+                            StatusCode::BAD_REQUEST,
+                            &json!({ "kind": "invalid-input", "message": error.to_string() }),
+                        );
+                    }
+                };
+                match self.store.import_bundle(bundle, force).await {
+                    Ok(report) => {
+                        if let Some(forge) = &self.config.forge {
+                            forge.clear_caches();
+                        }
+                        HostedResponse::json(
+                            StatusCode::OK,
+                            &json!({
+                                "sourceEngine": report.source_engine,
+                                "sourceSchemaVersion": report.source_schema_version,
+                                "schemaVersion": report.schema_version,
+                                "eventCount": report.event_count,
+                                "projectCount": report.project_count,
+                                "issueCount": report.issue_count,
+                                "headCommitId": report.head_commit_id,
+                            }),
+                        )
+                    }
+                    Err(StoreError::StoreExists(path)) => HostedResponse::json(
+                        StatusCode::CONFLICT,
+                        &json!({
+                            "kind": "invalid-input",
+                            "message": StoreError::StoreExists(path).to_string(),
+                        }),
+                    ),
+                    Err(error) => HostedResponse::json(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &json!({ "kind": "internal", "message": error.to_string() }),
+                    ),
+                }
+            }
+            (&Method::GET, "/verify") => match self.store.verify_bundle().await {
+                Ok(report) => HostedResponse::json(
+                    StatusCode::OK,
+                    &json!({
+                        "schemaVersion": report.schema_version,
+                        "eventCount": report.event_count,
+                        "minSeq": report.min_seq,
+                        "headSeq": report.head_seq,
+                        "fullReplayVerified": report.full_replay_verified,
+                        "snapshotTailVerified": report.snapshot_tail_verified,
+                    }),
+                ),
+                Err(error @ (StoreError::Corrupt(_) | StoreError::Damaged { .. })) => {
+                    HostedResponse::json(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &json!({ "kind": "unavailable", "message": error.to_string() }),
+                    )
+                }
+                Err(error) => HostedResponse::json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &json!({ "kind": "internal", "message": error.to_string() }),
+                ),
+            },
+            _ => HostedResponse::text(StatusCode::NOT_FOUND, "unknown store route"),
+        }
+    }
+
+    async fn handle_session_status(&self, parts: &http::request::Parts) -> HostedResponse {
+        let oauth = self.config.oauth.is_some();
+        let cf_access = self.config.cf_access.is_some();
+        match self.authenticate(parts, false).await {
+            Ok(AuthOutcome::Authenticated(identity)) => HostedResponse::json(
+                StatusCode::OK,
+                &json!({
+                    "hosted": true,
+                    "authenticated": true,
+                    "oauth": oauth,
+                    "cfAccess": cf_access,
+                    "login": identity.login,
+                    "role": identity.role.map(|r| r.as_str()),
+                }),
+            ),
+            Ok(AuthOutcome::Unauthenticated(_)) | Err(_) => HostedResponse::json(
+                StatusCode::OK,
+                &json!({
+                    "hosted": true,
+                    "authenticated": false,
+                    "oauth": oauth,
+                    "cfAccess": cf_access,
+                }),
             ),
         }
     }
@@ -1895,6 +2045,30 @@ fn accepts_json(headers: &http::HeaderMap) -> bool {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .any(|v| v.to_ascii_lowercase().contains("application/json"))
+}
+
+fn accepts_gzip(headers: &http::HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| {
+            v.split(',').any(|enc| {
+                enc.split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .eq_ignore_ascii_case("gzip")
+            })
+        })
+}
+
+fn is_gzip_encoded(headers: &http::HeaderMap) -> bool {
+    headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("gzip"))
 }
 
 fn html_escape(raw: &str) -> String {

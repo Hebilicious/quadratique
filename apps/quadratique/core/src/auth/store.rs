@@ -216,6 +216,9 @@ impl From<StoreError> for AuthError {
     }
 }
 
+pub const BOOTSTRAP_TOKEN_ID: &str = "tok_bootstrap";
+pub const BOOTSTRAP_TOKEN_LABEL: &str = "bootstrap";
+
 const SESSION_LAST_SEEN_STEP_SECS: i64 = 60;
 const MAX_PENDING_OAUTH_STATES: i64 = 1024;
 const MAX_PENDING_DEVICE_CODES: i64 = 1024;
@@ -237,6 +240,26 @@ pub fn normalize_user_code(raw: &str) -> Option<String> {
 pub struct AuthStore;
 
 impl AuthStore {
+    pub fn role_for_token(token_id: &str, user_role: Option<Role>) -> Option<Role> {
+        if token_id == BOOTSTRAP_TOKEN_ID {
+            Some(Role::Admin)
+        } else {
+            user_role
+        }
+    }
+
+    fn invalidate_token_ws_tickets(
+        tx: &dyn SqlBackend,
+        token_id: &str,
+        now_str: &str,
+    ) -> Result<(), AuthError> {
+        tx.execute(
+            "UPDATE ws_tickets SET used_at = ?2 WHERE token_id = ?1 AND used_at IS NULL",
+            &[SqlValue::from(token_id), SqlValue::from(now_str)],
+        )?;
+        Ok(())
+    }
+
     pub fn bootstrap_admin(
         backend: &dyn SqlBackend,
         admin_login: &str,
@@ -261,6 +284,84 @@ impl AuthStore {
                     &[SqlValue::from(login), SqlValue::from(now_str)],
                 )?;
             }
+            Ok(())
+        })
+    }
+
+    pub fn sync_bootstrap_token(
+        backend: &dyn SqlBackend,
+        raw_token: Option<&str>,
+        now: Timestamp,
+    ) -> Result<(), AuthError> {
+        let now_str = format_utc_seconds(now);
+        let token = raw_token.map(str::trim).filter(|s| !s.is_empty());
+        in_transaction(backend, |tx| {
+            let Some(raw) = token else {
+                tx.execute(
+                    "UPDATE auth_tokens SET revoked_at = ?1 WHERE id = ?2 AND revoked_at IS NULL",
+                    &[
+                        SqlValue::from(now_str.as_str()),
+                        SqlValue::from(BOOTSTRAP_TOKEN_ID),
+                    ],
+                )?;
+                Self::invalidate_token_ws_tickets(tx, BOOTSTRAP_TOKEN_ID, &now_str)?;
+                return Ok(());
+            };
+            let token_hash = hash_secret(raw);
+            let unchanged = tx
+                .query_one(
+                    "SELECT 1 FROM auth_tokens
+                     WHERE id = ?1 AND token_hash = ?2 AND revoked_at IS NULL AND expires_at IS NULL",
+                    &[
+                        SqlValue::from(BOOTSTRAP_TOKEN_ID),
+                        SqlValue::from(token_hash.as_str()),
+                    ],
+                )?
+                .is_some();
+            if unchanged {
+                return Ok(());
+            }
+            if tx
+                .query_one(
+                    "SELECT 1 FROM auth_tokens WHERE token_hash = ?1 AND id != ?2",
+                    &[
+                        SqlValue::from(token_hash.as_str()),
+                        SqlValue::from(BOOTSTRAP_TOKEN_ID),
+                    ],
+                )?
+                .is_some()
+            {
+                return Err(AuthError::Conflict(
+                    "bootstrap token matches an existing token".into(),
+                ));
+            }
+            tx.execute(
+                "UPDATE auth_tokens SET revoked_at = ?1
+                 WHERE user_id IS NULL AND label = ?2 AND id != ?3 AND revoked_at IS NULL",
+                &[
+                    SqlValue::from(now_str.as_str()),
+                    SqlValue::from(BOOTSTRAP_TOKEN_LABEL),
+                    SqlValue::from(BOOTSTRAP_TOKEN_ID),
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO auth_tokens (id, user_id, label, token_hash, created_at, expires_at, revoked_at)
+                 VALUES (?1, NULL, ?2, ?3, ?4, NULL, NULL)
+                 ON CONFLICT(id) DO UPDATE SET
+                   user_id = NULL,
+                   label = excluded.label,
+                   token_hash = excluded.token_hash,
+                   created_at = excluded.created_at,
+                   expires_at = NULL,
+                   revoked_at = NULL",
+                &[
+                    SqlValue::from(BOOTSTRAP_TOKEN_ID),
+                    SqlValue::from(BOOTSTRAP_TOKEN_LABEL),
+                    SqlValue::from(token_hash),
+                    SqlValue::from(now_str.as_str()),
+                ],
+            )?;
+            Self::invalidate_token_ws_tickets(tx, BOOTSTRAP_TOKEN_ID, &now_str)?;
             Ok(())
         })
     }
@@ -957,10 +1058,7 @@ impl AuthStore {
                     SqlValue::from(now_str.as_str()),
                 ],
             )?;
-            tx.execute(
-                "UPDATE ws_tickets SET used_at = ?2 WHERE token_id = ?1 AND used_at IS NULL",
-                &[SqlValue::from(id.as_str()), SqlValue::from(now_str)],
-            )?;
+            Self::invalidate_token_ws_tickets(tx, &id, &now_str)?;
             Ok((
                 RevocationEffect {
                     token_ids: vec![id],
@@ -1055,13 +1153,17 @@ impl AuthStore {
                 }
             }
 
-            let role = if kind == "user" {
+            let user_role = if kind == "user" {
                 let Some(user) = get_user_by_id(tx, &principal_id)? else {
                     return Ok(None);
                 };
                 Some(user.role)
             } else {
                 None
+            };
+            let role = match token_id.as_deref() {
+                Some(tid) => Self::role_for_token(tid, user_role),
+                None => user_role,
             };
 
             let updated = tx.execute(

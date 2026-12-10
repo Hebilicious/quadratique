@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::path::PathBuf;
 
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use serde::Serialize;
 
 use super::SCHEMA;
@@ -18,6 +22,77 @@ use super::snapshot::{
     decode_event_patch, prune_hot_snapshots, read_live_slim_state, read_snapshot,
     replay_forward_range, visit_contiguous_events, write_snapshot,
 };
+
+pub const MAX_IMPORT_COMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_IMPORT_UNCOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+
+const CLEAR_WORKSPACE_SQL: &str = "
+DELETE FROM snapshot_chunks;
+DELETE FROM snapshots;
+DELETE FROM event_project_subjects;
+DELETE FROM event_subjects;
+DELETE FROM imported_commits;
+DELETE FROM events;
+DELETE FROM claim_starts;
+DELETE FROM git_work;
+DELETE FROM git_upstream;
+DELETE FROM git_watch;
+DELETE FROM held_merges;
+DELETE FROM git_landings;
+DELETE FROM imported_relations;
+DELETE FROM imported_links;
+DELETE FROM sources;
+DELETE FROM relations;
+DELETE FROM notes;
+DELETE FROM issues;
+DELETE FROM statuses;
+DELETE FROM project_old_keys;
+DELETE FROM projects;
+DELETE FROM saved_views;
+DELETE FROM saved_view_state;
+DELETE FROM webhook_deliveries;
+";
+
+pub fn is_gzip_bytes(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x1f, 0x8b])
+}
+
+pub fn gzip_bytes(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(bytes)?;
+    encoder.finish()
+}
+
+pub fn gunzip_limited(bytes: &[u8], max_bytes: u64) -> Result<Vec<u8>, StoreError> {
+    let mut limited = LimitedReader {
+        inner: GzDecoder::new(Cursor::new(bytes)),
+        remaining: max_bytes,
+    };
+    let mut out = Vec::new();
+    limited.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+struct LimitedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? == 0 {
+                return Ok(0);
+            }
+            return Err(io::Error::other("bundle exceeds maximum uncompressed size"));
+        }
+        let max_len = buf.len().min(self.remaining as usize);
+        let read = self.inner.read(&mut buf[..max_len])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExportReport {
@@ -87,25 +162,68 @@ pub fn export_backend<W: Write>(
     })
 }
 
+pub fn export_backend_bytes(
+    backend: &dyn SqlBackend,
+    found_schema: i64,
+    gzip: bool,
+) -> Result<(Vec<u8>, ExportReport), StoreError> {
+    if gzip {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        let report = export_backend(backend, found_schema, &mut encoder)?;
+        let bytes = encoder.finish()?;
+        Ok((bytes, report))
+    } else {
+        let mut bytes = Vec::new();
+        let report = export_backend(backend, found_schema, &mut bytes)?;
+        Ok((bytes, report))
+    }
+}
+
+pub fn export_summary_from_jsonl<R: BufRead>(reader: R) -> Result<ExportReport, StoreError> {
+    let (meta, state, _) = Bundle::read_header(reader)?;
+    Ok(ExportReport {
+        schema_version: meta.schema_version,
+        event_count: meta.event_count,
+        project_count: state.projects.len(),
+        issue_count: state.issues.len(),
+        head_commit_id: meta.head_commit_id,
+    })
+}
+
 pub fn prepare_import<R: BufRead>(reader: R) -> Result<Bundle, StoreError> {
     let mut bundle = Bundle::read_jsonl(reader)?;
     validate_and_normalize_bundle(&mut bundle)?;
     Ok(bundle)
 }
 
-pub fn import_into_backend(
-    backend: &dyn SqlBackend,
-    bundle: &Bundle,
-) -> Result<ImportReport, StoreError> {
-    in_transaction(backend, |tx| -> Result<(), StoreError> {
-        tx.execute_batch(SCHEMA)?;
-        set_schema_version(tx, TARGET_SCHEMA_VERSION)?;
-        write_full_state(tx, &bundle.state)?;
-        write_bundle_events(tx, &bundle.events)?;
-        Ok(())
-    })?;
+pub fn prepare_import_bytes(bytes: &[u8], gzip: bool) -> Result<Bundle, StoreError> {
+    if gzip || is_gzip_bytes(bytes) {
+        let decoder = GzDecoder::new(Cursor::new(bytes));
+        let limited = LimitedReader {
+            inner: decoder,
+            remaining: MAX_IMPORT_UNCOMPRESSED_BYTES,
+        };
+        prepare_import(BufReader::new(limited))
+    } else {
+        if (bytes.len() as u64) > MAX_IMPORT_UNCOMPRESSED_BYTES {
+            return Err(StoreError::Bundle(
+                "bundle exceeds maximum uncompressed size".to_owned(),
+            ));
+        }
+        prepare_import(BufReader::new(Cursor::new(bytes)))
+    }
+}
 
-    Ok(ImportReport {
+fn write_bundle_contents(tx: &dyn SqlBackend, bundle: &Bundle) -> Result<(), StoreError> {
+    tx.execute_batch(SCHEMA)?;
+    set_schema_version(tx, TARGET_SCHEMA_VERSION)?;
+    write_full_state(tx, &bundle.state)?;
+    write_bundle_events(tx, &bundle.events)?;
+    Ok(())
+}
+
+fn import_report_from_bundle(bundle: &Bundle) -> ImportReport {
+    ImportReport {
         source_engine: bundle.meta.source_engine.clone(),
         source_schema_version: bundle.meta.source_schema_version,
         schema_version: TARGET_SCHEMA_VERSION,
@@ -113,7 +231,37 @@ pub fn import_into_backend(
         project_count: bundle.state.projects.len(),
         issue_count: bundle.state.issues.len(),
         head_commit_id: bundle.meta.head_commit_id.clone(),
-    })
+    }
+}
+
+pub fn import_into_backend(
+    backend: &dyn SqlBackend,
+    bundle: &Bundle,
+) -> Result<ImportReport, StoreError> {
+    in_transaction(backend, |tx| write_bundle_contents(tx, bundle))?;
+    Ok(import_report_from_bundle(bundle))
+}
+
+pub fn replace_backend_with_bundle(
+    backend: &dyn SqlBackend,
+    bundle: &Bundle,
+    force: bool,
+) -> Result<ImportReport, StoreError> {
+    in_transaction(backend, |tx| -> Result<(), StoreError> {
+        if !force {
+            let has_events = read_head_seq(tx)? > 0;
+            let has_projects = tx
+                .query_one("SELECT 1 FROM projects LIMIT 1", &[])?
+                .is_some();
+            if has_events || has_projects {
+                return Err(StoreError::StoreExists(PathBuf::from("workspace")));
+            }
+        }
+        tx.execute_batch(CLEAR_WORKSPACE_SQL)?;
+        write_bundle_contents(tx, bundle)
+    })?;
+
+    Ok(import_report_from_bundle(bundle))
 }
 
 pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyReport, StoreError> {
@@ -337,4 +485,26 @@ fn write_bundle_events(backend: &dyn SqlBackend, events: &[BundleEvent]) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gunzip_limited_allows_within_cap_and_rejects_oversized_payload() {
+        let payload = vec![b'a'; 1024];
+        let gz = gzip_bytes(&payload).expect("compress payload");
+        assert!(is_gzip_bytes(&gz));
+
+        let round_trip = gunzip_limited(&gz, 1024).expect("within exact limit");
+        assert_eq!(round_trip, payload);
+
+        let err = gunzip_limited(&gz, 1023).expect_err("must reject payload exceeding cap");
+        assert!(
+            err.to_string()
+                .contains("exceeds maximum uncompressed size"),
+            "unexpected error: {err}"
+        );
+    }
 }

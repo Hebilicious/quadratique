@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use super::backend::{Cells, SqlBackend, TxControl, in_transaction, read_head_seq};
-use super::bundle::{EventWrite, insert_event_with_subjects};
+use super::bundle::{Bundle, EventWrite, insert_event_with_subjects};
 use super::clock::Clock;
 use super::commit_id;
 use super::error::StoreError;
@@ -11,6 +11,10 @@ use super::readiness::ReadinessGraph;
 use super::snapshot::{
     DEFAULT_SNAPSHOT_EVERY, RETAINED_HOT_SNAPSHOTS, SNAPSHOT_CHUNK_SIZE, prune_hot_snapshots,
     read_live_slim_state, write_snapshot,
+};
+use super::transfer::{
+    ExportReport, ImportReport, VerifyReport, export_backend_bytes, replace_backend_with_bundle,
+    verify_backend,
 };
 use super::tx::Tx;
 use super::types::{AsOf, Call, Commit, Written};
@@ -93,6 +97,39 @@ impl<B: SqlBackend> StoreCore<B> {
         }
     }
 
+    pub fn rehydrate_after_import(&mut self) -> Result<(), StoreError> {
+        let last_at = self
+            .backend
+            .query_one("SELECT max(at) FROM events", &[])?
+            .and_then(|row| Cells(&row).opt_text(0));
+        self.clock = Clock::after(last_at.as_deref());
+        let hydrated = ReadinessGraph::hydrate(&self.backend)?;
+        if let Ok(mut guard) = self.readiness.write() {
+            *guard = Some(hydrated);
+        }
+        Ok(())
+    }
+
+    pub fn export_bundle(&self, gzip: bool) -> Result<(Vec<u8>, ExportReport), StoreError> {
+        let schema = schema_version(&self.backend)?;
+        export_backend_bytes(&self.backend, schema, gzip)
+    }
+
+    pub fn import_bundle(
+        &mut self,
+        bundle: &Bundle,
+        force: bool,
+    ) -> Result<ImportReport, StoreError> {
+        let report = replace_backend_with_bundle(&self.backend, bundle, force)?;
+        self.rehydrate_after_import()?;
+        Ok(report)
+    }
+
+    pub fn verify(&self) -> Result<VerifyReport, StoreError> {
+        let schema = schema_version(&self.backend)?;
+        verify_backend(&self.backend, schema)
+    }
+
     fn prepare(&mut self, path: &Path) -> Result<(), StoreError> {
         let found = schema_version(&self.backend)?;
         match migrate::compare(found, &self.migrations) {
@@ -124,16 +161,7 @@ impl<B: SqlBackend> StoreCore<B> {
                 });
             }
         }
-        let last_at = self
-            .backend
-            .query_one("SELECT max(at) FROM events", &[])?
-            .and_then(|row| Cells(&row).opt_text(0));
-        self.clock = Clock::after(last_at.as_deref());
-        let hydrated = ReadinessGraph::hydrate(&self.backend)?;
-        if let Ok(mut guard) = self.readiness.write() {
-            *guard = Some(hydrated);
-        }
-        Ok(())
+        self.rehydrate_after_import()
     }
 
     fn migrate_step(&mut self, migration: &Migration) -> Result<(), StoreError> {

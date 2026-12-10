@@ -6,12 +6,12 @@ use futures::lock::Mutex as AsyncMutex;
 use jiff::Timestamp;
 use serde::Serialize;
 
-use super::ForgeCommit;
 use super::api::{ForgeApi, ForgeCredentials, ForgeHttpClient};
 use super::webhook::{
     ForgeEvent, ForgeWebhookSecrets, MergedPullRequest, WebhookDeliveryResult, WebhookError,
     delete_webhook_delivery, is_zero_sha, record_webhook_delivery, verify_and_parse,
 };
+use super::{ForgeCommit, ForgeError};
 use crate::app::{
     AdvanceGitError, DeployedCommitHistory, GitRuntime, checks,
     landings::{self, Watched},
@@ -59,6 +59,21 @@ impl ForgeService {
             base_tips: Mutex::new(HashMap::new()),
             project_locks: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn clear_caches(&self) {
+        self.tree_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.ancestry_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.base_tips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub fn runtime(self: &Arc<Self>) -> Arc<ForgeGitRuntime> {
@@ -573,16 +588,24 @@ impl ForgeService {
                 if verdicts.contains_key(commit) {
                     continue;
                 }
-                let expects = self
-                    .api
-                    .expects_actions(canonical, commit, &self.tree_cache)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let found = self
-                    .api
-                    .commit_checks(canonical, commit, &project.default_branch)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let Some(expects) = Self::optional_unconfigured(self.api.expects_actions(
+                    canonical,
+                    commit,
+                    &self.tree_cache,
+                ))
+                .await?
+                else {
+                    return Ok(false);
+                };
+                let Some(found) = Self::optional_unconfigured(self.api.commit_checks(
+                    canonical,
+                    commit,
+                    &project.default_branch,
+                ))
+                .await?
+                else {
+                    return Ok(false);
+                };
                 verdicts.insert(commit.clone(), Verdict::of(commit.clone(), found, expects));
             }
         }
@@ -599,6 +622,16 @@ impl ForgeService {
             .map_err(|e| format!("{e:?}"))?;
         }
         Ok(true)
+    }
+
+    async fn optional_unconfigured<T>(
+        fut: impl std::future::Future<Output = Result<T, ForgeError>>,
+    ) -> Result<Option<T>, String> {
+        match fut.await {
+            Ok(value) => Ok(Some(value)),
+            Err(ForgeError::Unconfigured { .. }) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     async fn project_git_info(

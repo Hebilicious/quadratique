@@ -19,9 +19,10 @@ use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpRespon
 pub use quadratique_core::hosted::{
     API_BASE, API_TARGET, AUTH_BASE, AuthOutcome, AuthenticatedIdentity, CfAccessConfig,
     DEFAULT_SESSION_TTL_SECS, HostedCore, HostedCoreConfig, HostedResponse, HttpJwksProvider,
-    JwksProvider, OAuthConfig, OAuthHttpClient, RevocationSink, SURFACE_TARGETS, StaticJwks,
-    SurfaceTarget, TokenFileCreator, TokenFileHold, WEBHOOK_MAX_BYTES, WEBHOOKS_BASE,
-    check_origin_header, has_session_cookie, header_pairs, is_ws_upgrade_parts, query_param,
+    JwksProvider, OAuthConfig, OAuthHttpClient, RevocationSink, STORE_BASE, STORE_IMPORT_MAX_BYTES,
+    SURFACE_TARGETS, StaticJwks, SurfaceTarget, TokenFileCreator, TokenFileHold, WEBHOOK_MAX_BYTES,
+    WEBHOOKS_BASE, check_origin_header, has_session_cookie, header_pairs, is_ws_upgrade_parts,
+    query_param,
 };
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -128,6 +129,19 @@ impl CancellationRegistry {
         }
     }
 
+    pub fn revoke_all(&self) {
+        let mut cancelled = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            for (_, entries) in state.by_tag.drain() {
+                cancelled.extend(entries.into_values());
+            }
+        }
+        for token in cancelled {
+            token.cancel();
+        }
+    }
+
     pub fn active_registrations(&self) -> usize {
         self.state
             .lock()
@@ -173,6 +187,21 @@ fn build_client_tls_config(
     .map_err(|error| format!("TLS config failed: {error}"))?
     .with_root_certificates(roots)
     .with_no_client_auth())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HttpLimits {
+    pub timeout: Duration,
+    pub max_bytes: usize,
+}
+
+impl Default for HttpLimits {
+    fn default() -> Self {
+        Self {
+            timeout: HTTP_CLIENT_TIMEOUT,
+            max_bytes: HTTP_CLIENT_MAX_BYTES,
+        }
+    }
 }
 
 impl NativeHttpClient {
@@ -224,13 +253,37 @@ impl NativeHttpClient {
         bearer: Option<&str>,
         extra_headers: &[(&str, &str)],
     ) -> Result<(StatusCode, Vec<(String, String)>, String), String> {
+        let (status, resp_headers, bytes) = self
+            .send_bytes(
+                method,
+                url,
+                body.map(|(ct, s)| (ct, s.into_bytes())),
+                bearer,
+                extra_headers,
+                HttpLimits::default(),
+            )
+            .await?;
+        let text =
+            String::from_utf8(bytes).map_err(|_| format!("{url} returned non-UTF-8 response"))?;
+        Ok((status, resp_headers, text))
+    }
+
+    pub async fn send_bytes(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<(&str, Vec<u8>)>,
+        bearer: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        limits: HttpLimits,
+    ) -> Result<(StatusCode, Vec<(String, String)>, Vec<u8>), String> {
         let owned_headers: Vec<(String, String)> = extra_headers
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         let url_owned = url.to_owned();
         let bearer_owned = bearer.map(str::to_owned);
-        tokio::time::timeout(HTTP_CLIENT_TIMEOUT, async move {
+        tokio::time::timeout(limits.timeout, async move {
             let uri: Uri = url_owned
                 .parse()
                 .map_err(|error| format!("invalid URL {url_owned}: {error}"))?;
@@ -293,14 +346,13 @@ impl NativeHttpClient {
             };
             let status = response.status();
             let resp_headers = header_pairs(response.headers());
-            let bytes = Limited::new(response.into_body(), HTTP_CLIENT_MAX_BYTES)
+            let bytes = Limited::new(response.into_body(), limits.max_bytes)
                 .collect()
                 .await
                 .map_err(|error| format!("reading response from {uri} failed: {error}"))?
-                .to_bytes();
-            let text = String::from_utf8(bytes.to_vec())
-                .map_err(|_| format!("{uri} returned non-UTF-8 response"))?;
-            Ok((status, resp_headers, text))
+                .to_bytes()
+                .to_vec();
+            Ok((status, resp_headers, bytes))
         })
         .await
         .map_err(|_| format!("{url} timed out"))?
@@ -405,6 +457,7 @@ pub struct HostedAuthConfig {
     pub data_folder: Option<PathBuf>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<Arc<ForgeService>>,
+    pub bootstrap_token: Option<String>,
 }
 
 impl HostedAuthConfig {
@@ -452,6 +505,7 @@ impl HostedAuth {
                 token_files: Some(token_files),
                 device_poll_interval_secs: config.device_poll_interval_secs,
                 forge: config.forge,
+                bootstrap_token: config.bootstrap_token,
             },
             Arc::clone(&revocations) as Arc<dyn RevocationSink>,
         ));
@@ -472,10 +526,16 @@ impl HostedAuth {
 
     pub fn routes(&self, extra_public: Routes) -> Routes {
         let shared = Arc::new(self.clone());
-        let mut routes: Routes = vec![(
-            AUTH_BASE.into(),
-            Arc::new(AuthRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
-        )];
+        let mut routes: Routes = vec![
+            (
+                AUTH_BASE.into(),
+                Arc::new(AuthRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
+            ),
+            (
+                STORE_BASE.into(),
+                Arc::new(StoreRoutes(Arc::clone(&shared))) as Arc<dyn Handler>,
+            ),
+        ];
         for surface in &SURFACE_TARGETS {
             routes.push((surface.base.into(), shared.protected_surface(surface)));
         }
@@ -598,6 +658,62 @@ impl Handler for AuthRoutes {
     }
 }
 
+async fn read_checked_body(
+    body: RequestBody,
+    limit: usize,
+    too_large_message: &str,
+    invalid_message: &str,
+) -> Result<Vec<u8>, Box<Response<ResponseBody>>> {
+    match read_bounded_checked(body, limit).await {
+        Ok(bytes) => Ok(bytes),
+        Err(BodyError::TooLarge) => Err(Box::new(text_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            too_large_message,
+        ))),
+        Err(BodyError::Invalid) => Err(Box::new(text_response(
+            StatusCode::BAD_REQUEST,
+            invalid_message,
+        ))),
+    }
+}
+
+struct StoreRoutes(Arc<HostedAuth>);
+
+impl Handler for StoreRoutes {
+    fn handle(&self, request: Request<RequestBody>) -> BoxFuture<'static, Response<ResponseBody>> {
+        let auth = Arc::clone(&self.0);
+        Box::pin(async move {
+            let (parts, body) = request.into_parts();
+            let bytes = if let Some(limit) =
+                HostedCore::store_body_limit(&parts.method, parts.uri.path())
+            {
+                match read_checked_body(
+                    body,
+                    limit,
+                    "store bundle payload too large",
+                    "invalid request body",
+                )
+                .await
+                {
+                    Ok(bytes) => Some(bytes),
+                    Err(resp) => return *resp,
+                }
+            } else {
+                None
+            };
+            let is_import = HostedCore::is_store_import(&parts.method, parts.uri.path());
+            let response = auth
+                .core
+                .handle_store_request(&parts, bytes.as_deref())
+                .await;
+            if is_import && response.status.is_success() {
+                auth.revocations.revoke_all();
+            }
+            into_http_response(response)
+        })
+    }
+}
+
 struct WebhookRoutes(Arc<HostedAuth>);
 
 impl Handler for WebhookRoutes {
@@ -609,17 +725,16 @@ impl Handler for WebhookRoutes {
                 Ok(name) => name,
                 Err(response) => return into_http_response(response),
             };
-            let bytes = match read_bounded_checked(body, WEBHOOK_MAX_BYTES).await {
+            let bytes = match read_checked_body(
+                body,
+                WEBHOOK_MAX_BYTES,
+                "webhook payload too large",
+                "invalid webhook body",
+            )
+            .await
+            {
                 Ok(bytes) => bytes,
-                Err(BodyError::TooLarge) => {
-                    return text_response(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "webhook payload too large",
-                    );
-                }
-                Err(BodyError::Invalid) => {
-                    return text_response(StatusCode::BAD_REQUEST, "invalid webhook body");
-                }
+                Err(resp) => return *resp,
             };
             let response = core.dispatch_webhook(&forge_name, &parts, &bytes).await;
             into_http_response(response)

@@ -510,6 +510,7 @@ fn make_engine(
             session_ttl_secs: 3600,
         }),
         device_poll_interval_secs: None,
+        bootstrap_token: None,
         forge: forge_cfg,
     };
     let engine = WorkspaceEngine::open(backend, app, Arc::clone(&host) as Arc<dyn DoHost>, config)
@@ -1296,5 +1297,294 @@ fn now_and_all_sql_row_budget_on_1000_issue_store() {
             all_reads <= 60,
             "expected <= 60 rows read for HTTP issue.list /all page, got {all_reads}"
         );
+    });
+}
+
+#[test]
+fn bootstrap_token_session_and_store_transfer_on_do() {
+    futures::executor::block_on(async {
+        let host = Arc::new(MockDoHost::default());
+        let backend = CountingRusqliteBackend::open_in_memory();
+        let app = application().expect("catalog valid");
+        let bootstrap_secret = "bootstrap-secret-1234567890";
+        let config = WorkspaceEngineConfig {
+            public_origin: Some(Origin::parse("https://board.example.com").unwrap()),
+            cf_access: None,
+            oauth: None,
+            bootstrap_token: Some(bootstrap_secret.into()),
+            device_poll_interval_secs: None,
+            forge: None,
+        };
+        let engine =
+            WorkspaceEngine::open(backend, app, Arc::clone(&host) as Arc<dyn DoHost>, config)
+                .expect("open workspace engine");
+        engine.bootstrap().await.expect("bootstrap");
+
+        let unauth_parts = req_parts(
+            Method::GET,
+            "/auth/session",
+            &[("host", "board.example.com")],
+        );
+        match engine.handle_http(unauth_parts, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                assert_eq!(
+                    body,
+                    json!({
+                        "hosted": true,
+                        "authenticated": false,
+                        "oauth": false,
+                        "cfAccess": false,
+                    })
+                );
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let boot_auth = format!("Bearer {bootstrap_secret}");
+        let auth_parts = req_parts(
+            Method::GET,
+            "/auth/session",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        match engine.handle_http(auth_parts, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                assert_eq!(body["authenticated"], json!(true));
+                assert_eq!(body["role"], json!("admin"));
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let now = Timestamp::now();
+        engine
+            .core()
+            .store()
+            .unversioned_write(move |db| {
+                AuthStore::create_token(
+                    db,
+                    "tok_plain",
+                    None,
+                    "worker",
+                    "qdt_plain_secret",
+                    now,
+                    None,
+                )?;
+                Ok::<_, quadratique_core::auth::store::AuthError>(())
+            })
+            .await
+            .expect("seed non-admin token");
+        let plain_verify = req_parts(
+            Method::GET,
+            "/api/store/verify",
+            &[
+                ("host", "board.example.com"),
+                ("authorization", "Bearer qdt_plain_secret"),
+            ],
+        );
+        match engine.handle_http(plain_verify, Vec::new(), None).await {
+            HttpOut::Response(raw) => assert_eq!(raw.status, StatusCode::FORBIDDEN),
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let (status, created_proj) = call_cap(
+            &engine,
+            "project.create",
+            bootstrap_secret,
+            "admin",
+            json!({ "key": "SRC", "name": "Source" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created_proj}");
+        let (status, created_issue) = call_cap(
+            &engine,
+            "issue.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "project": "SRC",
+                "title": "Portable issue",
+                "acceptance": "survives import",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created_issue}");
+
+        let export_parts = req_parts(
+            Method::GET,
+            "/api/store/export",
+            &[
+                ("host", "board.example.com"),
+                ("authorization", &boot_auth),
+                ("accept-encoding", "gzip"),
+            ],
+        );
+        let exported_gz =
+            match engine.handle_http(export_parts, Vec::new(), None).await {
+                HttpOut::Response(raw) => {
+                    assert_eq!(raw.status, StatusCode::OK);
+                    assert!(raw.headers.iter().any(|(k, v)| {
+                        k.eq_ignore_ascii_case("content-encoding") && v == "gzip"
+                    }));
+                    raw.body
+                }
+                HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+            };
+
+        let verify_parts = req_parts(
+            Method::GET,
+            "/api/store/verify",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        match engine.handle_http(verify_parts, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                assert_eq!(body["fullReplayVerified"], json!(true));
+                assert_eq!(body["snapshotTailVerified"], json!(true));
+                assert_eq!(body["eventCount"], json!(2));
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let ticket_parts = req_parts(
+            Method::POST,
+            "/auth/ws-ticket",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        let ws_ticket = match engine.handle_http(ticket_parts, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                body["ticket"].as_str().unwrap().to_owned()
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        };
+        let ws = connect_ws(
+            &engine,
+            &format!("/web/events?ticket={ws_ticket}"),
+            &[("origin", "https://board.example.com")],
+            None,
+        )
+        .await;
+        engine
+            .on_ws_message(
+                &ws,
+                WsIncoming::Text(
+                    json!({
+                        "type": "subscribe",
+                        "id": "sub-warm",
+                        "event": "issue.changed",
+                        "input": {}
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+        let sub_frames = ws.drain_sent();
+        assert_eq!(sub_frames.len(), 1);
+        assert!(sub_frames[0].contains("subscribed"), "{sub_frames:?}");
+        let (status, _) = call_cap(
+            &engine,
+            "issue.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "project": "SRC",
+                "title": "Warm board",
+                "acceptance": "warms board_state",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!ws.drain_sent().is_empty());
+        assert!(engine.has_warm_board_state());
+
+        let no_force_parts = req_parts(
+            Method::POST,
+            "/api/store/import",
+            &[
+                ("host", "board.example.com"),
+                ("authorization", &boot_auth),
+                ("content-encoding", "gzip"),
+            ],
+        );
+        match engine
+            .handle_http(no_force_parts, exported_gz.clone(), None)
+            .await
+        {
+            HttpOut::Response(raw) => assert_eq!(raw.status, StatusCode::CONFLICT),
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let force_parts = req_parts(
+            Method::POST,
+            "/api/store/import?force=true",
+            &[
+                ("host", "board.example.com"),
+                ("authorization", &boot_auth),
+                ("content-encoding", "gzip"),
+            ],
+        );
+        match engine.handle_http(force_parts, exported_gz, None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                assert_eq!(body["eventCount"], json!(2));
+                assert_eq!(body["issueCount"], json!(1));
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+        assert_eq!(ws.closed().map(|(c, _)| c), Some(1012));
+        assert!(!engine.has_warm_board_state());
+
+        let (status, post_issue) = call_cap(
+            &engine,
+            "issue.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "project": "SRC",
+                "title": "After import",
+                "acceptance": "continues cleanly",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{post_issue}");
+        let verify_after = req_parts(
+            Method::GET,
+            "/api/store/verify",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        match engine.handle_http(verify_after, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                let body: Value = serde_json::from_slice(&raw.body).unwrap();
+                assert_eq!(body["fullReplayVerified"], json!(true));
+                assert_eq!(body["eventCount"], json!(3));
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        engine
+            .core()
+            .store()
+            .unversioned_write(move |db| {
+                AuthStore::sync_bootstrap_token(db, None, now)?;
+                Ok::<_, quadratique_core::auth::store::AuthError>(())
+            })
+            .await
+            .expect("revoke bootstrap");
+        let after_revoke = req_parts(
+            Method::GET,
+            "/api/store/verify",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        match engine.handle_http(after_revoke, Vec::new(), None).await {
+            HttpOut::Response(raw) => assert_eq!(raw.status, StatusCode::UNAUTHORIZED),
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
     });
 }

@@ -114,11 +114,12 @@ impl std::error::Error for ActorError {}
 const ROLE_VARIABLE: &str = "QUADRATIQUE_ROLE";
 const FIELDS_VARIABLE: &str = "QUADRATIQUE_ACTOR_FIELDS";
 
-const AGENT_VARIABLES: [(&str, Option<&str>); 13] = [
+const AGENT_VARIABLES: [(&str, Option<&str>); 14] = [
     ("AI_AGENT", None),
     ("CLAUDECODE", Some("claude-code")),
     ("CODEX_THREAD_ID", Some("codex")),
     ("ANTIGRAVITY_AGENT", Some("antigravity")),
+    ("MUSE_SESSION_ID", Some("muse")),
     ("CURSOR_AGENT", None),
     ("GEMINI_CLI", None),
     ("OPENCODE", None),
@@ -133,10 +134,11 @@ const FALSE_VALUES: [&str; 5] = ["", "0", "false", "no", "off"];
 const TRIM_CHARACTERS: [char; 6] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r'];
 
 const HOST_VARIABLES: [(&str, &str); 1] = [("T3CODE_THREAD_ID", "t3")];
-const SESSION_VARIABLES: [(&str, &str); 3] = [
+const SESSION_VARIABLES: [(&str, &str); 4] = [
     ("claude-code", "CLAUDE_CODE_SESSION_ID"),
     ("codex", "CODEX_THREAD_ID"),
     ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+    ("muse", "MUSE_SESSION_ID"),
 ];
 
 const SERVER_NAME: &str = "quadratique";
