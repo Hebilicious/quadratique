@@ -1,0 +1,42 @@
+id: "quadratique-worker"
+language: "rust"
+layer: "application"
+tags: ["quadratique"]
+
+dependsOn: ["quadratique-core"]
+
+taskOptions:
+  windowsShell: "bash"
+
+fileGroups:
+  core:
+    - "/apps/quadratique/core/src/**/*"
+    - "/apps/quadratique/core/Cargo.toml"
+  shim:
+    - "/apps/quadratique/worker-tx-shim/src/**/*"
+    - "/apps/quadratique/worker-tx-shim/Cargo.toml"
+  sources:
+    - "src/**/*"
+    - "Cargo.toml"
+    - "wrangler.toml"
+    - "/apps/quadratique/catalog/quadratique.acidcat.json"
+  workspace:
+    - "/apps/quadratique/Cargo.toml"
+    - "/apps/quadratique/Cargo.lock"
+    - "/apps/quadratique/rust-toolchain.toml"
+    - "/.cargo/config.toml"
+
+tasks:
+  check-wasm:
+    script: "cargo check -p quadratique-worker-tx-shim --target wasm32-unknown-unknown && cargo check -p quadratique-worker --target wasm32-unknown-unknown"
+    inputs: ["@group(sources)", "@group(shim)", "@group(core)", "@group(workspace)"]
+  test:
+    script: "cargo test -p quadratique-worker-tx-shim && cargo test -p quadratique-worker"
+    inputs: ["@group(sources)", "@group(shim)", "@group(core)", "@group(workspace)"]
+    tags: ["candidate"]
+  lint:
+    command: "cargo clippy -p quadratique-worker-tx-shim -p quadratique-worker --all-targets -- -D warnings"
+    inputs: ["@group(sources)", "@group(shim)", "@group(core)", "@group(workspace)"]
+  fmt-check:
+    command: "cargo fmt -p quadratique-worker-tx-shim -p quadratique-worker --check"
+    inputs: ["@group(sources)", "@group(shim)"]

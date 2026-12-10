@@ -193,6 +193,10 @@ async fn list_issues(context: &Context, input: ListInput) -> Result<IssuePage, R
                     }
                     kept.push((summary, record.cursor()));
                 }
+                if input.ready.is_none() && kept.len() == input.limit {
+                    more = page.next_cursor.is_some();
+                    break 'pages;
+                }
                 match page.next_cursor {
                     Some(next) => cursor = Some(next),
                     None => break,

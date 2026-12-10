@@ -77,6 +77,7 @@ jobs:
           moon run
           quadratique-migrate-doltlite:test quadratique-migrate-doltlite:lint quadratique-migrate-doltlite:fmt-check
           quadratique-core:check-wasm quadratique-core:test quadratique-core:lint quadratique-core:fmt-check
+          quadratique-worker:check-wasm quadratique-worker:test quadratique-worker:lint quadratique-worker:fmt-check
           quadratique-cli:test quadratique-cli:lint quadratique-cli:fmt-check
           quadratique-server:test quadratique-server:lint quadratique-server:fmt-check quadratique-server:package-test
           quadratique-install:test

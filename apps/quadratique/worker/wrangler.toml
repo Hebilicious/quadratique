@@ -1,0 +1,20 @@
+name = "quadratique"
+main = "build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[build]
+command = "worker-build --release"
+
+[assets]
+directory = "../web/dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "WORKSPACE"
+class_name = "WorkspaceDo"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceDo"]

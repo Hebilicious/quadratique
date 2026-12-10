@@ -449,6 +449,30 @@ impl Handler for SessionRoute {
     }
 }
 
+#[derive(Clone)]
+pub struct BearerAdmitted(pub CancellationToken);
+
+pub fn admit_bearer_header(
+    pairing: &Pairing,
+    headers: &http::HeaderMap,
+) -> Option<CancellationToken> {
+    let presented: Vec<Option<String>> = headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .map(str::to_owned)
+        })
+        .collect();
+    match presented.as_slice() {
+        [Some(bearer)] => pairing.admit(bearer),
+        _ => None,
+    }
+}
+
 /// The bearer on a route of the web app: `Authorization: Bearer <bearer>`. A request without it, or with another one,
 /// gets `401`. An event stream admitted with the bearer ends when the bearer is replaced.
 pub struct BearerGuard {
@@ -461,37 +485,25 @@ impl Handler for BearerGuard {
         &self,
         mut request: Request<RequestBody>,
     ) -> BoxFuture<'static, Response<ResponseBody>> {
-        let presented: Vec<Option<String>> = request
-            .headers()
-            .get_all(header::AUTHORIZATION)
-            .iter()
-            .map(|value| {
-                value
-                    .to_str()
-                    .ok()
-                    .and_then(|value| value.strip_prefix("Bearer "))
-                    .map(str::to_owned)
-            })
-            .collect();
-        let replaced = match presented.as_slice() {
-            [Some(bearer)] => self.pairing.admit(bearer),
-            _ => None,
-        };
-        let Some(replaced) = replaced else {
-            return Box::pin(std::future::ready(unauthorized()));
-        };
-        request.headers_mut().remove(header::AUTHORIZATION);
-        let answered = self.inner.handle(request);
-        Box::pin(async move { ends_when_replaced(answered.await, replaced) })
+        let is_events_ws = acid_cat_core::http::ws::is_ws_upgrade(&request)
+            && request.uri().path().ends_with("/events");
+        if !is_events_ws || request.headers().contains_key(header::AUTHORIZATION) {
+            let Some(replaced) = admit_bearer_header(&self.pairing, request.headers()) else {
+                return Box::pin(std::future::ready(unauthorized()));
+            };
+            request.headers_mut().remove(header::AUTHORIZATION);
+            request
+                .extensions_mut()
+                .insert(BearerAdmitted(replaced.clone()));
+            let answered = self.inner.handle(request);
+            return Box::pin(async move { ends_when_replaced(answered.await, replaced) });
+        }
+        self.inner.handle(request)
     }
 }
 
 pub(crate) fn is_event_stream(response: &Response<ResponseBody>) -> bool {
-    response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"))
+    quadratique_core::hosted::is_event_stream_headers(response.headers())
 }
 
 /// An event stream ends when `replaced` is cancelled; an answer whose body is already whole is left as it is.
@@ -549,12 +561,9 @@ fn unauthorized() -> Response<ResponseBody> {
 }
 
 pub(crate) fn unauthorized_message(message: &str) -> Response<ResponseBody> {
-    let body = serde_json::json!({ "kind": "unavailable", "message": message }).to_string();
-    let mut response = no_store_response(StatusCode::UNAUTHORIZED, "application/json", body);
-    response
-        .headers_mut()
-        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-    response
+    crate::hosted_auth::into_http_response(quadratique_core::hosted::HostedResponse::unauthorized(
+        message,
+    ))
 }
 
 pub(crate) fn answer(status: StatusCode, message: &str) -> Response<ResponseBody> {

@@ -185,8 +185,12 @@ def run-tests [scratch: path, root: path, repository: path] {
   for entry in (ls ($root | path join catalog) | get name | where { ($in | path basename) != "node_modules" }) {
     ^cp -a $entry ($workspace | path join catalog)
   }
-  for path in [Cargo.toml Cargo.lock rust-toolchain.toml README.md skill core server cli] {
+  for path in [Cargo.toml Cargo.lock rust-toolchain.toml README.md skill core server cli worker-tx-shim] {
     ^cp -a ($root | path join $path) ($workspace | path join $path)
+  }
+  mkdir ($workspace | path join worker)
+  for entry in (ls ($root | path join worker) | get name | where { ($in | path basename) not-in ["node_modules" "build" ".wrangler"] }) {
+    ^cp -a $entry ($workspace | path join worker)
   }
   rm -rf ($workspace | path join server web-dist)
   ^cp -R ($root | path join web dist) ($workspace | path join server web-dist)

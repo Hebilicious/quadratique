@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod domain;
 pub mod forge;
 pub mod git;
+pub mod hosted;
 pub mod store;
 
 /// A path as a person types it in a POSIX shell.

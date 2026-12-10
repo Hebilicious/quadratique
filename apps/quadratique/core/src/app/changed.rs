@@ -10,7 +10,7 @@ use super::board::Board;
 use super::model::{self, IssueSummary};
 use super::{Context, Refused, emitted};
 use crate::catalog::{self, IssueChangedInput};
-use crate::domain::{Actor, STACKED_ON};
+use crate::domain::{Actor, Caller, STACKED_ON};
 use crate::store::{
     self, AsOf, BoardSnapshotState, ChangedDelta, CommitEvent, CommitReceiver, DeltaEntry,
     IssueRecord, IssueSnapshot, View,
@@ -20,7 +20,7 @@ const MOST_ISSUES: usize = 500;
 const MOST_FIELDS: usize = 50;
 
 #[derive(Serialize)]
-pub(super) struct Payload {
+pub struct Payload {
     commit: String,
     at: String,
     author: Actor,
@@ -39,6 +39,284 @@ struct ChangedIssue {
     fields: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangedFilter {
+    pub issue: Option<String>,
+    pub project: Option<String>,
+    pub target_issue_id: Option<i64>,
+    pub target_project_id: Option<i64>,
+}
+
+impl ChangedFilter {
+    pub fn resolve_targets(&mut self, state: &BoardSnapshotState) -> bool {
+        let mut changed = false;
+        if self.target_issue_id.is_none()
+            && let Some(id) = &self.issue
+        {
+            self.target_issue_id = state.resolve_issue_id(id);
+            changed |= self.target_issue_id.is_some();
+        }
+        if self.target_project_id.is_none()
+            && let Some(key) = &self.project
+        {
+            self.target_project_id = state.resolve_project_id(key);
+            changed |= self.target_project_id.is_some();
+        }
+        changed
+    }
+
+    pub fn wants_issue(&self, issue_id: i64, project_id: Option<i64>) -> bool {
+        self.issue
+            .as_ref()
+            .is_none_or(|_| self.target_issue_id == Some(issue_id))
+            && self
+                .project
+                .as_ref()
+                .is_none_or(|_| project_id.is_some() && self.target_project_id == project_id)
+    }
+}
+
+pub struct PreparedDelta {
+    fields_by_id: BTreeMap<i64, BTreeSet<String>>,
+    projects: BTreeSet<(i64, String)>,
+    key_changed: bool,
+    candidates: BTreeMap<i64, (Option<IssueRecord>, IssueRecord)>,
+    before_board: Option<Board>,
+    after_board: Option<Board>,
+}
+
+pub fn prepare_changed_delta(
+    delta: &ChangedDelta,
+    before: &BoardSnapshotState,
+    after: &BoardSnapshotState,
+) -> Result<PreparedDelta, Refused> {
+    let mut fields_by_id: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for change in &delta.issues {
+        fields_by_id
+            .entry(change.issue_id)
+            .or_default()
+            .extend(change.fields.iter().cloned());
+    }
+
+    let mut projects: BTreeSet<(i64, String)> = BTreeSet::new();
+    let mut key_changed = false;
+    let mut changed_project_ids: BTreeSet<i64> = BTreeSet::new();
+    for change in &delta.projects {
+        if change.key_changed {
+            key_changed = true;
+        }
+        if let Some(key) = change
+            .after
+            .as_ref()
+            .or(change.before.as_ref())
+            .map(|project| project.key.clone())
+        {
+            projects.insert((change.project_id, key));
+        }
+        let affects_issues = change.key_changed
+            || change
+                .before
+                .as_ref()
+                .map(|p| (&p.workflow, &p.repository, &p.remote))
+                != change
+                    .after
+                    .as_ref()
+                    .map(|p| (&p.workflow, &p.repository, &p.remote));
+        if affects_issues {
+            changed_project_ids.insert(change.project_id);
+        }
+    }
+
+    let mut candidate_ids: BTreeSet<i64> = fields_by_id.keys().copied().collect();
+    for (src, _, tgt) in delta
+        .relations_added
+        .iter()
+        .chain(delta.relations_removed.iter())
+    {
+        candidate_ids.insert(*src);
+        candidate_ids.insert(*tgt);
+    }
+    if !changed_project_ids.is_empty() {
+        for (&issue_id, issue) in after.issues.iter().chain(before.issues.iter()) {
+            if changed_project_ids.contains(&issue.project_id) {
+                candidate_ids.insert(issue_id);
+                if delta
+                    .projects
+                    .iter()
+                    .any(|pd| pd.project_id == issue.project_id && pd.key_changed)
+                {
+                    fields_by_id
+                        .entry(issue_id)
+                        .or_default()
+                        .insert("project".into());
+                }
+            }
+        }
+    }
+
+    let mut candidates = BTreeMap::new();
+    let (before_board, after_board) = if !candidate_ids.is_empty() {
+        expand_candidates(before, after, &mut candidate_ids);
+        let before_board = board_from_snapshot(before)?;
+        let after_board = board_from_snapshot(after)?;
+        for id in candidate_ids {
+            if let Some(after_rec) = issue_record_from_snapshot(after, id) {
+                let before_rec = issue_record_from_snapshot(before, id);
+                candidates.insert(id, (before_rec, after_rec));
+            }
+        }
+        (Some(before_board), Some(after_board))
+    } else {
+        (None, None)
+    };
+
+    Ok(PreparedDelta {
+        fields_by_id,
+        projects,
+        key_changed,
+        candidates,
+        before_board,
+        after_board,
+    })
+}
+
+pub fn project_changed_payload(
+    prepared: &PreparedDelta,
+    entry: &DeltaEntry,
+    after: &BoardSnapshotState,
+    caller: &Caller,
+    filter: &ChangedFilter,
+) -> Result<Option<Payload>, Refused> {
+    let mut fields_by_id = prepared.fields_by_id.clone();
+    let mut summaries: BTreeMap<i64, IssueSummary> = BTreeMap::new();
+    if let (Some(before_board), Some(after_board)) = (&prepared.before_board, &prepared.after_board)
+    {
+        for (&id, (before_rec, after_rec)) in &prepared.candidates {
+            let after_summary = after_board.summary(after_rec, caller)?;
+            let before_summary = match before_rec {
+                Some(rec) => Some(before_board.summary(rec, caller)?),
+                None => None,
+            };
+            let computed = [
+                (
+                    "category",
+                    before_summary
+                        .as_ref()
+                        .is_none_or(|was| was.category != after_summary.category),
+                ),
+                (
+                    "ready",
+                    before_summary
+                        .as_ref()
+                        .is_none_or(|was| was.ready != after_summary.ready),
+                ),
+                (
+                    "blockedBy",
+                    before_summary
+                        .as_ref()
+                        .is_none_or(|was| was.blocked_by != after_summary.blocked_by),
+                ),
+                (
+                    "notReady",
+                    before_summary
+                        .as_ref()
+                        .is_none_or(|was| was.not_ready != after_summary.not_ready),
+                ),
+            ];
+            for (field, changed) in computed {
+                if changed {
+                    fields_by_id.entry(id).or_default().insert(field.into());
+                }
+            }
+            summaries.insert(id, after_summary);
+        }
+    }
+
+    let mut issues: Vec<(String, ChangedIssue)> = Vec::new();
+    for (id, names) in fields_by_id {
+        if !filter.wants_issue(id, after.issues.get(&id).map(|i| i.project_id)) {
+            continue;
+        }
+        let Some(summary) = summaries.remove(&id) else {
+            continue;
+        };
+        issues.push((
+            summary.id.clone(),
+            ChangedIssue {
+                issue: summary,
+                fields: names.into_iter().take(MOST_FIELDS).collect(),
+            },
+        ));
+    }
+    issues.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut issues: Vec<ChangedIssue> = issues.into_iter().map(|(_, item)| item).collect();
+
+    let projects: Vec<String> = if filter.issue.is_some() {
+        Vec::new()
+    } else {
+        prepared
+            .projects
+            .iter()
+            .filter(|(id, _)| {
+                filter
+                    .project
+                    .as_ref()
+                    .is_none_or(|_| filter.target_project_id == Some(*id))
+            })
+            .map(|(_, key)| key.clone())
+            .collect()
+    };
+
+    if issues.is_empty() && projects.is_empty() {
+        return Ok(None);
+    }
+    let cut = (prepared.key_changed || issues.len() > MOST_ISSUES).then_some(true);
+    issues.truncate(MOST_ISSUES);
+    Ok(Some(Payload {
+        commit: entry.hash.clone(),
+        at: entry.at.clone(),
+        author: model::actor(&entry.author)?,
+        operation: entry.operation.clone(),
+        reason: entry.reason.clone(),
+        issues,
+        projects,
+        cut,
+    }))
+}
+
+pub fn project_filtered_changed(
+    prepared: &PreparedDelta,
+    entry: &DeltaEntry,
+    after: &BoardSnapshotState,
+    caller: &Caller,
+    filter: &mut ChangedFilter,
+    max_age_ms: Option<u64>,
+    after_gap: &mut bool,
+) -> Result<Option<Emitted<Payload>>, Refused> {
+    if is_too_old(max_age_ms, &entry.at) {
+        *after_gap = true;
+        return Ok(None);
+    }
+    filter.resolve_targets(after);
+    let Some(payload) = project_changed_payload(prepared, entry, after, caller, filter)? else {
+        return Ok(None);
+    };
+    let truncated = std::mem::take(after_gap);
+    Ok(Some(emit_changed(entry, payload, truncated)))
+}
+
+pub fn emit_changed(entry: &DeltaEntry, payload: Payload, truncated: bool) -> Emitted<Payload> {
+    let emitted = Emitted::new(payload)
+        .event_id(&entry.hash)
+        .timestamp(&entry.at)
+        .cursor(&entry.hash);
+    if truncated {
+        emitted.truncated()
+    } else {
+        emitted
+    }
+}
+
 pub(super) fn event() -> EventDefinition<Context> {
     catalog::issue_changed::<Context>()
         .subscribe(|input, subscription| emitted(follow(input, subscription)))
@@ -47,9 +325,7 @@ pub(super) fn event() -> EventDefinition<Context> {
 
 struct Follower {
     context: Arc<Context>,
-    input: IssueChangedInput,
-    target_issue_id: Option<i64>,
-    target_project_id: Option<i64>,
+    filter: ChangedFilter,
     subscribed_seq: i64,
     commits: CommitReceiver,
     max_age_ms: Option<u64>,
@@ -86,9 +362,12 @@ fn follow(
         subscribed_seq,
         commits,
         context,
-        input,
-        target_issue_id: None,
-        target_project_id: None,
+        filter: ChangedFilter {
+            issue: input.issue,
+            project: input.project,
+            target_issue_id: None,
+            target_project_id: None,
+        },
         max_age_ms: subscription.max_age_ms(),
         phase: Phase::Initial {
             cursor: subscription.cursor().map(str::to_owned),
@@ -136,14 +415,18 @@ impl Follower {
 
     async fn resume(&mut self, cursor: Option<String>) -> Result<Phase, Refused> {
         let subscribed_seq = self.subscribed_seq;
-        let (state, continuity, pending) = self
+        let (state, after_gap, pending) = self
             .context
             .read(AsOf::Now, move |view| {
-                load_initial(view, cursor.as_deref(), subscribed_seq)
+                load_initial_deltas(view, cursor.as_deref(), subscribed_seq)
             })
             .await?;
         self.set_state(state.seq, state);
-        self.continuity = continuity;
+        self.continuity = if after_gap {
+            Continuity::AfterGap
+        } else {
+            Continuity::Unbroken
+        };
         if pending.is_empty() {
             Ok(Phase::Live)
         } else {
@@ -162,19 +445,8 @@ impl Follower {
                     if commit.seq <= self.state_seq {
                         continue;
                     }
-                    if commit.seq == self.state_seq + 1
-                        && let Some(delta) = commit.delta
-                    {
-                        let delta = Arc::try_unwrap(delta).unwrap_or_else(|d| (*d).clone());
-                        return Ok(Some(DeltaEntry {
-                            seq: commit.seq,
-                            hash: commit.hash,
-                            at: commit.at,
-                            author: commit.author,
-                            operation: commit.operation,
-                            reason: commit.reason,
-                            delta: Some(delta),
-                        }));
+                    if commit.seq == self.state_seq + 1 && commit.delta.is_some() {
+                        return Ok(Some(DeltaEntry::from_commit(commit)));
                     }
                     self.continuity = Continuity::AfterGap;
                     if let Some(entry) = self.resync().await? {
@@ -226,243 +498,44 @@ impl Follower {
         after.apply_forward(delta);
         self.set_state(entry.seq, after);
 
-        if too_old(self.max_age_ms, &entry.at) {
-            self.continuity = Continuity::AfterGap;
-            return Ok(None);
-        }
-
         let after_ref = self.state.as_ref().expect("state just stored");
-        let payload = self.payload(&entry, delta, &before, after_ref)?;
-        let Some(payload) = payload else {
-            return Ok(None);
-        };
-        let emitted = Emitted::new(payload)
-            .event_id(&entry.hash)
-            .timestamp(&entry.at)
-            .cursor(&entry.hash);
-        Ok(Some(
-            match std::mem::replace(&mut self.continuity, Continuity::Unbroken) {
-                Continuity::AfterGap => emitted.truncated(),
-                Continuity::Unbroken => emitted,
-            },
-        ))
-    }
-
-    fn payload(
-        &self,
-        entry: &DeltaEntry,
-        delta: &ChangedDelta,
-        before: &BoardSnapshotState,
-        after: &BoardSnapshotState,
-    ) -> Result<Option<Payload>, Refused> {
-        let mut fields_by_id: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-        for change in &delta.issues {
-            fields_by_id
-                .entry(change.issue_id)
-                .or_default()
-                .extend(change.fields.iter().cloned());
-        }
-
-        let mut projects: BTreeSet<(i64, String)> = BTreeSet::new();
-        let mut key_changed = false;
-        let mut changed_project_ids: BTreeSet<i64> = BTreeSet::new();
-        for change in &delta.projects {
-            if change.key_changed {
-                key_changed = true;
-            }
-            if let Some(key) = change
-                .after
-                .as_ref()
-                .or(change.before.as_ref())
-                .map(|project| project.key.clone())
-            {
-                projects.insert((change.project_id, key));
-            }
-            let affects_issues = change.key_changed
-                || change
-                    .before
-                    .as_ref()
-                    .map(|p| (&p.workflow, &p.repository, &p.remote))
-                    != change
-                        .after
-                        .as_ref()
-                        .map(|p| (&p.workflow, &p.repository, &p.remote));
-            if affects_issues {
-                changed_project_ids.insert(change.project_id);
-            }
-        }
-
-        let mut candidates: BTreeSet<i64> = fields_by_id.keys().copied().collect();
-        for (src, _, tgt) in delta
-            .relations_added
-            .iter()
-            .chain(delta.relations_removed.iter())
-        {
-            candidates.insert(*src);
-            candidates.insert(*tgt);
-        }
-        if !changed_project_ids.is_empty() {
-            for (&issue_id, issue) in after.issues.iter().chain(before.issues.iter()) {
-                if changed_project_ids.contains(&issue.project_id) {
-                    candidates.insert(issue_id);
-                    if delta
-                        .projects
-                        .iter()
-                        .any(|pd| pd.project_id == issue.project_id && pd.key_changed)
-                    {
-                        fields_by_id
-                            .entry(issue_id)
-                            .or_default()
-                            .insert("project".into());
-                    }
-                }
-            }
-        }
-
-        let mut summaries: BTreeMap<i64, IssueSummary> = BTreeMap::new();
-        if !candidates.is_empty() {
-            expand_candidates(before, after, &mut candidates);
-            let before_board = board_from_snapshot(before)?;
-            let after_board = board_from_snapshot(after)?;
-            let caller = &self.context.caller;
-            for &id in &candidates {
-                let Some(after_rec) = issue_record_from_snapshot(after, id) else {
-                    continue;
-                };
-                let after_summary = after_board.summary(&after_rec, caller)?;
-                let before_summary = match issue_record_from_snapshot(before, id) {
-                    Some(rec) => Some(before_board.summary(&rec, caller)?),
-                    None => None,
-                };
-                let computed = [
-                    (
-                        "category",
-                        before_summary
-                            .as_ref()
-                            .is_none_or(|was| was.category != after_summary.category),
-                    ),
-                    (
-                        "ready",
-                        before_summary
-                            .as_ref()
-                            .is_none_or(|was| was.ready != after_summary.ready),
-                    ),
-                    (
-                        "blockedBy",
-                        before_summary
-                            .as_ref()
-                            .is_none_or(|was| was.blocked_by != after_summary.blocked_by),
-                    ),
-                    (
-                        "notReady",
-                        before_summary
-                            .as_ref()
-                            .is_none_or(|was| was.not_ready != after_summary.not_ready),
-                    ),
-                ];
-                for (field, changed) in computed {
-                    if changed {
-                        fields_by_id.entry(id).or_default().insert(field.into());
-                    }
-                }
-                summaries.insert(id, after_summary);
-            }
-        }
-
-        let mut issues: Vec<(String, ChangedIssue)> = Vec::new();
-        for (id, names) in fields_by_id {
-            if !self.wants_issue(id, after.issues.get(&id).map(|i| i.project_id)) {
-                continue;
-            }
-            let Some(summary) = summaries.remove(&id) else {
-                continue;
-            };
-            issues.push((
-                summary.id.clone(),
-                ChangedIssue {
-                    issue: summary,
-                    fields: names.into_iter().take(MOST_FIELDS).collect(),
-                },
-            ));
-        }
-        issues.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut issues: Vec<ChangedIssue> = issues.into_iter().map(|(_, item)| item).collect();
-
-        let projects: Vec<String> = if self.input.issue.is_some() {
-            Vec::new()
+        let prepared = prepare_changed_delta(delta, &before, after_ref)?;
+        let mut after_gap = matches!(self.continuity, Continuity::AfterGap);
+        let result = project_filtered_changed(
+            &prepared,
+            &entry,
+            after_ref,
+            &self.context.caller,
+            &mut self.filter,
+            self.max_age_ms,
+            &mut after_gap,
+        )?;
+        self.continuity = if after_gap {
+            Continuity::AfterGap
         } else {
-            projects
-                .into_iter()
-                .filter(|(id, _)| {
-                    self.input
-                        .project
-                        .as_ref()
-                        .is_none_or(|_| self.target_project_id == Some(*id))
-                })
-                .map(|(_, key)| key)
-                .collect()
+            Continuity::Unbroken
         };
-
-        if issues.is_empty() && projects.is_empty() {
-            return Ok(None);
-        }
-        let cut = (key_changed || issues.len() > MOST_ISSUES).then_some(true);
-        issues.truncate(MOST_ISSUES);
-        Ok(Some(Payload {
-            commit: entry.hash.clone(),
-            at: entry.at.clone(),
-            author: model::actor(&entry.author)?,
-            operation: entry.operation.clone(),
-            reason: entry.reason.clone(),
-            issues,
-            projects,
-            cut,
-        }))
+        Ok(result)
     }
 
     fn set_state(&mut self, seq: i64, state: BoardSnapshotState) {
-        self.resolve_targets(&state);
+        self.filter.resolve_targets(&state);
         self.state_seq = seq;
         self.state = Some(state);
     }
-
-    fn resolve_targets(&mut self, state: &BoardSnapshotState) {
-        if self.target_issue_id.is_none()
-            && let Some(id) = &self.input.issue
-        {
-            self.target_issue_id = state.resolve_issue_id(id);
-        }
-        if self.target_project_id.is_none()
-            && let Some(key) = &self.input.project
-        {
-            self.target_project_id = state.resolve_project_id(key);
-        }
-    }
-
-    fn wants_issue(&self, issue_id: i64, project_id: Option<i64>) -> bool {
-        self.input
-            .issue
-            .as_ref()
-            .is_none_or(|_| self.target_issue_id == Some(issue_id))
-            && self
-                .input
-                .project
-                .as_ref()
-                .is_none_or(|_| project_id.is_some() && self.target_project_id == project_id)
-    }
 }
 
-fn load_initial(
+pub fn load_initial_deltas(
     view: &View<'_>,
     cursor: Option<&str>,
     subscribed_seq: i64,
-) -> Result<(BoardSnapshotState, Continuity, Vec<DeltaEntry>), Refused> {
+) -> Result<(BoardSnapshotState, bool, Vec<DeltaEntry>), Refused> {
     let snapshot = view.board_snapshot()?;
-    let (start_seq, mut continuity) = match cursor {
-        None => (subscribed_seq, Continuity::Unbroken),
+    let (start_seq, mut after_gap) = match cursor {
+        None => (subscribed_seq, false),
         Some(cursor) => match view.commit_seq_by_prefix(cursor)? {
-            Some(cursor_seq) => (cursor_seq, Continuity::Unbroken),
-            None => (subscribed_seq, Continuity::AfterGap),
+            Some(cursor_seq) => (cursor_seq, false),
+            None => (subscribed_seq, true),
         },
     };
     let mut entries: Vec<DeltaEntry> = view
@@ -472,7 +545,7 @@ fn load_initial(
         .collect();
     let (base_seq, tail) = match entries.iter().rposition(|entry| entry.delta.is_none()) {
         Some(last_missing) => {
-            continuity = Continuity::AfterGap;
+            after_gap = true;
             let after_missing = &entries[last_missing + 1..];
             let post_sub = after_missing
                 .iter()
@@ -496,10 +569,10 @@ fn load_initial(
         }
     }
     state.seq = base_seq;
-    Ok((state, continuity, tail))
+    Ok((state, after_gap, tail))
 }
 
-fn too_old(max_age_ms: Option<u64>, at: &str) -> bool {
+pub fn is_too_old(max_age_ms: Option<u64>, at: &str) -> bool {
     let Some(max_age_ms) = max_age_ms else {
         return false;
     };

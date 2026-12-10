@@ -14,3 +14,4 @@ __pycache__/
 .worktrees/
 target/
 apps/quadratique/server/web-dist/
+apps/quadratique/worker/.wrangler/

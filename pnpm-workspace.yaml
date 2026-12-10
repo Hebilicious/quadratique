@@ -2,6 +2,10 @@ packages:
   - "apps/quadratique/*"
 
 # Every dependency is pinned exactly, once, here. Workspace packages use `catalog:`, never a version.
+allowBuilds:
+  esbuild: true
+  workerd: true
+
 catalog:
   "@acid-cat/cli": 0.27.0
   "@acid-cat/core-effect": 0.27.0
@@ -21,6 +25,7 @@ catalog:
   vitest: 5.0.3
   vize: 0.838.0
   vue: 3.6.0-rc.17
+  wrangler: 4.172.1
   xstate: 6.0.0-alpha.63
 
 minimumReleaseAgeExclude:
@@ -41,3 +46,5 @@ minimumReleaseAgeExclude:
   - "@vizejs/unplugin@0.838.0"
   - "@vizejs/vite-plugin@0.838.0"
   - vize@0.838.0
+  - wrangler@4.172.1
+  - miniflare@5.20261207.1

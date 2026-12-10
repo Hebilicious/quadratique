@@ -73,6 +73,7 @@ pub struct AuthTokenRecord {
 pub struct VerifiedSession {
     pub user: UserRecord,
     pub session_id: String,
+    pub expires_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +97,7 @@ pub struct VerifiedWsTicket {
     pub token_id: Option<String>,
     pub actor_name: String,
     pub role: Option<Role>,
+    pub auth_expires_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,7 +437,7 @@ impl AuthStore {
         let now_str = format_utc_seconds(now);
         let touch_before = format_utc_seconds(plus_seconds(now, -SESSION_LAST_SEEN_STEP_SECS));
         let row = backend.query_one(
-            "SELECT s.id, s.last_seen_at, u.id, u.login, u.email, u.display_name, u.role, u.created_at
+            "SELECT s.id, s.last_seen_at, s.expires_at, u.id, u.login, u.email, u.display_name, u.role, u.created_at
              FROM oauth_sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = ?1 AND s.revoked_at IS NULL AND s.expires_at > ?2",
@@ -447,9 +449,17 @@ impl AuthStore {
         let cells = Cells(&row);
         let session_id = cells.text(0);
         let last_seen_at = cells.text(1);
-        let user = user_from_cells(&cells, 2)?;
+        let expires_at = cells.text(2);
+        let user = user_from_cells(&cells, 3)?;
         let needs_touch = last_seen_at < touch_before;
-        Ok(Some((VerifiedSession { user, session_id }, needs_touch)))
+        Ok(Some((
+            VerifiedSession {
+                user,
+                session_id,
+                expires_at,
+            },
+            needs_touch,
+        )))
     }
 
     pub fn touch_oauth_session(
@@ -1018,25 +1028,30 @@ impl AuthStore {
             let token_id = cells.opt_text(4);
             let actor_name = cells.text(5);
 
+            let mut auth_expires_at: Option<String> = None;
             if let Some(sid) = session_id.as_deref() {
-                let active = tx.query_one(
-                    "SELECT 1 FROM oauth_sessions
+                let Some(sess_row) = tx.query_one(
+                    "SELECT expires_at FROM oauth_sessions
                      WHERE id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
                     &[SqlValue::from(sid), SqlValue::from(now_str.as_str())],
-                )?;
-                if active.is_none() {
+                )?
+                else {
                     return Ok(None);
-                }
+                };
+                auth_expires_at = Some(Cells(&sess_row).text(0));
             }
 
             if let Some(tid) = token_id.as_deref() {
-                let active = tx.query_one(
-                    "SELECT 1 FROM auth_tokens
+                let Some(tok_row) = tx.query_one(
+                    "SELECT expires_at FROM auth_tokens
                      WHERE id = ?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
                     &[SqlValue::from(tid), SqlValue::from(now_str.as_str())],
-                )?;
-                if active.is_none() {
+                )?
+                else {
                     return Ok(None);
+                };
+                if auth_expires_at.is_none() {
+                    auth_expires_at = Cells(&tok_row).opt_text(0);
                 }
             }
 
@@ -1066,6 +1081,7 @@ impl AuthStore {
                 token_id,
                 actor_name,
                 role,
+                auth_expires_at,
             }))
         })
     }

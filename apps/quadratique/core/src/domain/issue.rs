@@ -78,16 +78,24 @@ impl HolderKey {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct WorkingCopy {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// The base branches that git verified `branch` contains, in `repository`; `None` when no
     /// decision asked git.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub contains: Option<BTreeSet<String>>,
 }
 
@@ -98,9 +106,11 @@ impl WorkingCopy {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Caller {
     pub actor: Actor,
+    #[serde(default)]
     pub working_copy: WorkingCopy,
 }
 

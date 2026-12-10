@@ -211,11 +211,23 @@ pub async fn ws_send_text<S: AsyncWrite + Unpin>(stream: &mut S, payload: &str) 
     stream.write_all(&frame).await.expect("write ws frame");
 }
 
-pub async fn ws_read_text<S: AsyncRead + Unpin>(stream: &mut S) -> String {
+pub enum WsFrame {
+    Text(String),
+    Close(u16),
+    Eof,
+}
+
+pub async fn ws_read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> WsFrame {
     let mut hdr = [0u8; 2];
-    within("ws frame header", stream.read_exact(&mut hdr))
+    match tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut hdr))
         .await
-        .expect("ws header");
+        .expect("ws frame read timed out")
+    {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return WsFrame::Eof,
+        Err(err) => panic!("ws frame read failed: {err}"),
+    }
+    let opcode = hdr[0] & 0x0f;
     let len_byte = hdr[1] & 0x7f;
     let len = if len_byte < 126 {
         len_byte as usize
@@ -230,7 +242,26 @@ pub async fn ws_read_text<S: AsyncRead + Unpin>(stream: &mut S) -> String {
     within("ws frame payload", stream.read_exact(&mut payload))
         .await
         .expect("ws payload");
-    String::from_utf8(payload).expect("utf8 ws payload")
+    match opcode {
+        8 => {
+            let code = if payload.len() >= 2 {
+                u16::from_be_bytes([payload[0], payload[1]])
+            } else {
+                1005
+            };
+            WsFrame::Close(code)
+        }
+        1 => WsFrame::Text(String::from_utf8(payload).expect("utf8 text frame")),
+        other => panic!("unexpected ws opcode {other}"),
+    }
+}
+
+pub async fn ws_read_text<S: AsyncRead + Unpin>(stream: &mut S) -> String {
+    match ws_read_frame(stream).await {
+        WsFrame::Text(text) => text,
+        WsFrame::Close(code) => panic!("expected ws text frame, got close {code}"),
+        WsFrame::Eof => panic!("expected ws text frame, got EOF"),
+    }
 }
 
 pub async fn sse_open_on<S: AsyncRead + AsyncWrite + Unpin>(

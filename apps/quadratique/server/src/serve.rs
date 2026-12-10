@@ -743,7 +743,7 @@ fn route(
 ) -> BoxFuture<'static, Response<ResponseBody>> {
     let path = request.uri().path().to_owned();
     let found = routes.iter().find(|(prefix, _)| {
-        prefix == "/" || path == *prefix || path.starts_with(&format!("{prefix}/"))
+        prefix == "/" || quadratique_core::hosted::path_has_prefix(&path, prefix)
     });
     match found {
         Some((_, handler)) => handler.handle(request),

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "server", "cli"]
+members = ["core", "server", "cli", "worker-tx-shim", "worker"]
 
 [workspace.package]
 edition = "2024"
@@ -17,6 +17,7 @@ publish = true
 [workspace.dependencies]
 quadratique-core = { path = "core", version = "0.12.4" }
 quadratique-server = { path = "server", version = "0.12.4" }
+quadratique-worker-tx-shim = { path = "worker-tx-shim" }
 acid-cat-core = { version = "=0.23.0", default-features = false }
 base64 = "0.22"
 bytes = "1"
