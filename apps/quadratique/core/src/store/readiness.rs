@@ -54,7 +54,7 @@ impl CachedIssue {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ReadinessGraph {
+pub struct ReadinessGraph {
     seq: i64,
     projects: BTreeMap<i64, CachedProject>,
     issues: BTreeMap<i64, CachedIssue>,
@@ -66,7 +66,7 @@ impl ReadinessGraph {
         self.seq
     }
 
-    pub(crate) fn hydrate(backend: &dyn SqlBackend) -> Result<Self, StoreError> {
+    pub fn hydrate(backend: &dyn SqlBackend) -> Result<Self, StoreError> {
         let seq = read_head_seq(backend)?;
         let mut projects = BTreeMap::new();
         for row in backend.query("SELECT id, key FROM projects ORDER BY id", &[])? {
@@ -217,7 +217,7 @@ impl ReadinessGraph {
         self.relations.iter().any(|(_, k, _)| k == kind)
     }
 
-    pub(crate) fn to_graph(&self) -> Graph {
+    pub fn to_graph(&self) -> Graph {
         let display_id = |issue_id: i64| -> Option<String> {
             let issue = self.issues.get(&issue_id)?;
             let project = self.projects.get(&issue.project_id)?;

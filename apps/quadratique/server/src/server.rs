@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::app::{Context, application, caller_of, interface};
+use crate::app::{application, caller_of, interface};
 use crate::credentials::{CREDENTIALS_FILE, Credentials, CredentialsError};
 use crate::git::repository::GIT_LIMIT;
 use crate::git::watcher::{self, Watcher};
@@ -700,8 +700,8 @@ async fn start_checked(
         app,
         move |parts: &http::request::Parts| {
             let context = caller_of(&parts.headers).map(|caller| {
-                Context::watching(store.clone(), caller, looks.clone())
-                    .with_credentials(command_line_credentials.clone())
+                crate::app::watching(store.clone(), caller, looks.clone())
+                    .with_credentials(Arc::new(command_line_credentials.clone()))
             });
             std::future::ready(context)
         },

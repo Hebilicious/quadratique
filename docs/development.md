@@ -34,7 +34,8 @@ these folders:
 
 | Folder | What it is |
 |---|---|
-| `server` | The Rust library: the SQLite event-log store, the domain rules, the git watcher and the HTTP server |
+| `core` | The Tokio-free, wasm-compatible core: the SQLite event-log store logic, the domain rules and the AcidCat application |
+| `server` | The Rust native library: the `rusqlite` SQLite store driver, the git watcher and the HTTP server |
 | `cli` | The `quadratique` binary: the command line, the MCP server and `quadratique init` |
 | `catalog` | The AcidCat catalog in Pkl, rendered to `quadratique.acidcat.json`, which the server and the web app both read |
 | `web` | The web app (Vue, Effect, XState) that the server serves |
@@ -49,9 +50,10 @@ Run every task through moon, for example `moon run quadratique-server:test`:
 
 | Task | What it does |
 |---|---|
-| `quadratique-server:test`, `quadratique-cli:test` | The Rust tests |
-| `quadratique-server:lint`, `quadratique-cli:lint` | Clippy, denying warnings |
-| `quadratique-server:fmt-check`, `quadratique-cli:fmt-check` | rustfmt |
+| `quadratique-core:check-wasm` | Checks `quadratique-core` for `wasm32-unknown-unknown` |
+| `quadratique-core:test`, `quadratique-server:test`, `quadratique-cli:test` | The Rust tests |
+| `quadratique-core:lint`, `quadratique-server:lint`, `quadratique-cli:lint` | Clippy, denying warnings |
+| `quadratique-core:fmt-check`, `quadratique-server:fmt-check`, `quadratique-cli:fmt-check` | rustfmt |
 | `quadratique-catalog:write` | Renders `catalog/quadratique.pkl` to `catalog/quadratique.acidcat.json`. Run it after each change to the catalog |
 | `quadratique-catalog:check` | Fails when the JSON is not what the Pkl renders, or when `acid-cat check --strict` refuses it |
 | `quadratique-web:test`, `quadratique-web:e2e` | The web app's headless tests, and its journeys in Chromium against the real binary |
@@ -150,12 +152,12 @@ runs on every push to `main`:
    and only then publishes the release. On a release that is already public it changes nothing:
    it succeeds when the four digests match and fails otherwise.
 6. Once the release is public, or at once for a release that was already complete, three jobs
-   publish the crates that crates.io lacks, `quadratique-server` then `quadratique`, so that
-   crates.io never holds back the release:
+   publish the crates that crates.io lacks, `quadratique-core`, `quadratique-server` then
+   `quadratique`, so that crates.io never holds back the release:
    - "crates to publish" reads crates.io's index and names the crates that lack the release's
-     version. When both are there, the next two jobs do not run.
-   - "build the crates" checks out the tag's commit by its SHA, checks that both crates have the
-     release's version, builds the web app, stages it in the server crate and runs
+     version. When all three are there, the next two jobs do not run.
+   - "build the crates" checks out the tag's commit by its SHA, checks that all three crates have
+     the release's version, builds the web app, stages it in the server crate and runs
      `preflight.nu` (the steps of the task `quadratique-server:preflight`, which moon does not
      run in a workflow), then runs `cargo package --workspace`, which builds each crate from its
      package, and records the SHA-256 of each package. It runs project code, so it holds no
@@ -166,11 +168,12 @@ runs on every push to `main`:
      unless each package has the SHA-256 that the build job recorded. Only then does it get a
      crates.io token through Trusted Publishing (`rust-lang/crates-io-auth-action`), which lasts
      30 minutes and is revoked when the job ends, and runs `cargo publish --no-verify`. cargo
-     uploads the server first and waits up to 60 seconds for the index to list it before it
-     uploads the command line. Last, the index must record the recorded SHA-256 for both crates.
+     uploads the core first, then the server, waiting up to 60 seconds per dependency for the index
+     to list it before uploading the crate that depends on it. Last, the index must record the
+     recorded SHA-256 for all three crates.
 
    A crate version that the index already lists, with the recorded SHA-256, is skipped. When the
-   index already lists both crates, nothing is built and nothing compares their bytes. No job
+   index already lists all three crates, nothing is built and nothing compares their bytes. No job
    holds an App token and a crates.io token together, and no secret is stored for crates.io.
 7. Once the release is public, "publish the npm packages" publishes the tarballs that npm lacks:
    the three platform packages first and `quadratique` last, so that `quadratique` never names a
@@ -238,8 +241,9 @@ release, so a crates.io failure never holds back the release's files.
   their artifacts, and the publish job replaces only the files that are wrong.
 - **A crates job failed:** use "Re-run failed jobs". The publish job reads crates.io's index
   again and publishes only the crates that it does not list, so a run that published
-  `quadratique-server` and then failed publishes only `quadratique`. Before you run it again,
-  look at `https://crates.io/crates/quadratique-server/<version>` and
+  `quadratique-server` and `quadratique`. Before you run it again, look at
+  `https://crates.io/crates/quadratique-core/<version>`,
+  `https://crates.io/crates/quadratique-server/<version>` and
   `https://crates.io/crates/quadratique/<version>`: a version that crates.io shows but the job's
   log says is missing from the index is still on its way to the index; wait a minute. If the job
   fails at the token step, check the crate's Trusted Publishing configuration on crates.io
@@ -274,8 +278,8 @@ release, so a crates.io failure never holds back the release's files.
 
 ## The crates
 
-The command line and the server are the crates `quadratique` and `quadratique-server`. Both
-inherit `publish = true` from `[workspace.package]`. Each crate
+The command line, the server and its shared core are the crates `quadratique`, `quadratique-server` and
+`quadratique-core`. All three inherit `publish = true` from `[workspace.package]`. Each crate
 carries the files it reads at build time: the catalog JSON, the skill and the license are links in
 the crate to the files of the repository, and `cargo package` copies their content.
 
@@ -314,5 +318,5 @@ What a maintainer does for a release, and what happens on its own:
 
 The same run publishes both crates to crates.io (step 6 of "Releases"): no token from a person
 is needed. Check that its job "publish the crates to crates.io" is green and that crates.io shows
-the new version of `quadratique-server` and `quadratique`. Release 0.2.0 is the first release
+the new version of `quadratique-core`, `quadratique-server` and `quadratique`. Release 0.2.0 is the first release
 published this way; 0.1.0 was published by hand.

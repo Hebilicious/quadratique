@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 use super::backend::{Cells, SqlBackend};
 use super::engine::{RusqliteBackend, check_not_doltlite, refuse_git_work_tree};
 use super::error::StoreError;
-use super::migrate::{MIGRATIONS, schema_version};
-
-pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+use super::migrate::{SCHEMA_VERSION, schema_version};
 
 pub struct Recorded {
     pub schema: i64,

@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-# Checks, before `cargo publish`, that both crates carry what they read at build time: the staged web app, the
+# Checks, before `cargo publish`, that all crates carry what they read at build time: the staged web app, the
 # catalog JSON, the skill files and the licence. Run from anywhere; it reads the folder above this script.
 
 # The bytes of a file, or null when it cannot be read (missing, a dangling link, a folder).
@@ -52,8 +52,9 @@ def main [root?: path] {
   let repository = $root | path join .. .. | path expand --no-symlink
 
   let problems = [
-    (same-content ($root | path join server src app quadratique.acidcat.json) ($root | path join catalog quadratique.acidcat.json))
+    (same-content ($root | path join core src app quadratique.acidcat.json) ($root | path join catalog quadratique.acidcat.json))
     (same-content ($root | path join cli src skill SKILL.md) ($root | path join skill quadratique SKILL.md))
+    (same-content ($root | path join core LICENSE) ($repository | path join LICENSE))
     (same-content ($root | path join server LICENSE) ($repository | path join LICENSE))
     (same-content ($root | path join cli LICENSE) ($repository | path join LICENSE))
     (staged-web-app $root)
@@ -64,5 +65,5 @@ def main [root?: path] {
     print --stderr $"preflight: ($problems | length) problem\(s\); nothing is ready to publish."
     exit 1
   }
-  print "preflight: both crates carry the web app, the catalog JSON, the skill files and the licence."
+  print "preflight: all crates carry the web app, the catalog JSON, the skill files and the licence."
 }

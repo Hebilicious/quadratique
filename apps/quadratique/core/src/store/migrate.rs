@@ -1,17 +1,17 @@
+use super::SCHEMA;
 use super::backend::{Cells, SqlBackend, read_head_seq};
 use super::bundle::Patch;
 use super::commit_id;
-use super::engine::SCHEMA;
 use super::error::StoreError;
 use super::snapshot::{BoardSnapshot, write_snapshot};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Migration {
-    pub(crate) version: i64,
-    pub(crate) name: &'static str,
-    pub(crate) apply: fn(&dyn SqlBackend) -> Result<(), StoreError>,
-    pub(crate) upcast_patch: fn(serde_json::Value) -> Result<serde_json::Value, StoreError>,
-    pub(crate) migrate_snapshot: fn(serde_json::Value) -> Result<serde_json::Value, StoreError>,
+pub struct Migration {
+    pub version: i64,
+    pub name: &'static str,
+    pub apply: fn(&dyn SqlBackend) -> Result<(), StoreError>,
+    pub upcast_patch: fn(serde_json::Value) -> Result<serde_json::Value, StoreError>,
+    pub migrate_snapshot: fn(serde_json::Value) -> Result<serde_json::Value, StoreError>,
 }
 
 fn apply_v1(backend: &dyn SqlBackend) -> Result<(), StoreError> {
@@ -22,7 +22,7 @@ fn identity_json(value: serde_json::Value) -> Result<serde_json::Value, StoreErr
     Ok(value)
 }
 
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
+pub const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     name: "plain SQLite event-log schema",
     apply: apply_v1,
@@ -30,7 +30,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     migrate_snapshot: identity_json,
 }];
 
-pub(crate) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub(crate) enum Version {
     Current,
@@ -49,7 +49,7 @@ pub(crate) fn compare(found: i64, migrations: &[Migration]) -> Version {
     }
 }
 
-pub(crate) fn schema_version(backend: &dyn SqlBackend) -> Result<i64, StoreError> {
+pub fn schema_version(backend: &dyn SqlBackend) -> Result<i64, StoreError> {
     let has_meta = backend
         .query_one(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
@@ -69,7 +69,7 @@ pub(crate) fn schema_version(backend: &dyn SqlBackend) -> Result<i64, StoreError
         .map_err(|_| StoreError::Corrupt(format!("invalid schema_version {text:?}")))
 }
 
-pub(crate) fn set_schema_version(backend: &dyn SqlBackend, version: i64) -> Result<(), StoreError> {
+pub fn set_schema_version(backend: &dyn SqlBackend, version: i64) -> Result<(), StoreError> {
     backend.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
         &[version.to_string().into()],

@@ -64,7 +64,7 @@ mod in_process {
         let session = Session::open(
             &application().expect("the application"),
             "socket",
-            Arc::new(Context::new(store.clone(), human)),
+            Arc::new(quadratique_server::app::context(store.clone(), human)),
         );
         invoke(
             &session,

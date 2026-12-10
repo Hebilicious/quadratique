@@ -12,7 +12,7 @@ const OPERATION: &str = "git.merged";
 const MOST_REASON: usize = 500;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Watched {
+pub struct Watched {
     pub id: i64,
     pub key: String,
     pub old_keys: Vec<String>,
@@ -40,7 +40,7 @@ enum Signal {
     Trailer,
 }
 
-pub(crate) async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
+pub async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
     server(store, None)
         .read(AsOf::Now, |view| {
             view.projects()?
@@ -62,7 +62,7 @@ pub(crate) async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
         .await
 }
 
-pub(crate) async fn save(store: &Store, project: &Watched, watch: GitWatch) -> Result<(), Refused> {
+pub async fn save(store: &Store, project: &Watched, watch: GitWatch) -> Result<(), Refused> {
     let project = project.clone();
     server(store, None)
         .write("git.watch", None, move |tx| {
@@ -83,11 +83,7 @@ pub(super) fn still_bound(view: &View<'_>, project: &Watched) -> Result<bool, Re
     )
 }
 
-pub(crate) async fn settle(
-    store: &Store,
-    project: &Watched,
-    landed: Vec<Landed>,
-) -> Result<(), Refused> {
+pub async fn settle(store: &Store, project: &Watched, landed: Vec<Landed>) -> Result<(), Refused> {
     for (issue, landings) in by_issue(store, project, landed).await? {
         settle_issue(store, project, issue, landings).await?;
     }

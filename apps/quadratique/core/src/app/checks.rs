@@ -14,12 +14,12 @@ const MOST_REASON: usize = 500;
 const NOTES_READ: usize = 1_000;
 
 #[derive(Debug, Clone)]
-pub(crate) struct Waiting {
+pub struct Waiting {
     pub issue: String,
     pub landed: Vec<String>,
 }
 
-pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>, Refused> {
+pub async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>, Refused> {
     let project = project.to_owned();
     server(store, None)
         .read(AsOf::Now, move |view| {
@@ -49,7 +49,7 @@ pub(crate) async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>
         .await
 }
 
-pub(crate) async fn passed(
+pub async fn passed(
     store: &Store,
     project: &Watched,
     issue: &str,
@@ -100,7 +100,7 @@ pub(crate) async fn passed(
     Ok(())
 }
 
-pub(crate) async fn failed(
+pub async fn failed(
     store: &Store,
     project: &Watched,
     issue: &str,

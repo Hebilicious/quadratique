@@ -360,7 +360,7 @@ mod in_process {
 
     use acid_cat_core::{Outcome, Session};
     use futures::poll;
-    use quadratique_server::app::{Context, application};
+    use quadratique_server::app::application;
     use quadratique_server::domain::{Caller, WorkingCopy};
     use quadratique_server::store::{Author, Call, Store, StoreError};
     use serde_json::{Value, json};
@@ -409,8 +409,13 @@ mod in_process {
         let home = crate::support::private_home();
         let store = Store::open(home.path().join("workspace.sqlite")).expect("the store opens");
         let app = application().expect("the application");
-        let open =
-            |who: Caller| Session::open(&app, "socket", Arc::new(Context::new(store.clone(), who)));
+        let open = |who: Caller| {
+            Session::open(
+                &app,
+                "socket",
+                Arc::new(quadratique_server::app::context(store.clone(), who)),
+            )
+        };
         let code = home.path().join("code");
         let human = open(caller(
             &code,

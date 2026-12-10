@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
@@ -11,7 +10,6 @@ use super::model::{self, Project, ProjectWriteResult};
 use super::{Context, Refused, finish, finish_without_failures, retyped};
 use crate::catalog;
 use crate::domain::{Failure, Workflow, check_project_update};
-use crate::git::default_branch::named_by;
 use crate::store::{self, AsOf, IssueFilter, Kind, ProjectChanges, Tx};
 
 #[derive(Serialize)]
@@ -72,8 +70,7 @@ async fn create_project(
         .or_else(|| {
             repository
                 .as_deref()
-                .and_then(|repository| named_by(Path::new(repository)))
-                .map(|(branch, _)| branch)
+                .and_then(|repository| context.git().default_branch(repository))
         })
         .unwrap_or_else(|| "main".into());
     let project = store::Project {

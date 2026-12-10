@@ -538,7 +538,7 @@ impl Ledger {
             actor: Actor::without_header(),
             working_copy: WorkingCopy::default(),
         };
-        let context = Context::watching(store.clone(), human, watcher.looks());
+        let context = quadratique_server::app::watching(store.clone(), human, watcher.looks());
         let session = Session::open(
             &application().expect("the application"),
             "socket",

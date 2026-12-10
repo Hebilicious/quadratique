@@ -22,7 +22,7 @@ fn sorted(value: Value) -> Value {
     }
 }
 
-pub(crate) fn canonical(what: &'static str, text: &str) -> Result<String, StoreError> {
+pub fn canonical(what: &'static str, text: &str) -> Result<String, StoreError> {
     serde_json::from_str::<Value>(text)
         .map(|value| self::text(&value))
         .map_err(|error| StoreError::InvalidJson {

@@ -176,7 +176,11 @@ mod in_process {
             actor: serde_json::from_str(HUMAN).expect("an actor"),
             working_copy: WorkingCopy::default(),
         };
-        let session = Session::open(&app, "socket", Arc::new(Context::new(store.clone(), human)));
+        let session = Session::open(
+            &app,
+            "socket",
+            Arc::new(quadratique_server::app::context(store.clone(), human)),
+        );
         let cancel = CancellationToken::new();
         let created = within(
             "project.create",

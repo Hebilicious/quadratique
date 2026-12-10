@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use acid_cat_core::CapabilityDefinition;
 use serde::{Deserialize, Serialize};
@@ -7,11 +7,10 @@ use serde_json::json;
 use super::board::{self, Board, caller_project};
 use super::lifecycle::apply;
 use super::model::{self, IssueIds};
+use super::ports::AdvanceGitError;
 use super::{Context, Refused, at_most, finish, retyped};
 use crate::catalog;
 use crate::domain::{Caller, Event, Failure, Issue, Outcome, Project, decide};
-use crate::git::repository::{GIT_LIMIT, GitError, Repository};
-use crate::git::watcher::{Confirmed, LookFailed};
 use crate::store::{AsOf, Tx};
 
 const OPERATION: &str = "issue.advance";
@@ -48,12 +47,11 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
         })
         .await?
         .ok_or_else(|| not_in_repository(&input.commit))?;
-    let looks = context
-        .looks
-        .as_ref()
-        .ok_or_else(|| Refused::defect("this context has no ref watcher to look with"))?;
-    let confirmed = looks.confirm(&key).await.map_err(scan_failed)?;
-    let reachable = deployed_history(&confirmed, &input.commit).await?;
+    let confirmed = context
+        .git()
+        .confirm_deployed(&key, &input.commit)
+        .await
+        .map_err(advance_git_error)?;
     let reason = reason(&input);
     let caller = context.caller.clone();
     let written = context
@@ -71,7 +69,7 @@ async fn advance_to(context: &Context, input: AdvanceInput) -> Result<Advanced, 
             workflow.after_merge(&input.status)?;
             let mut landed_up_to: BTreeMap<String, bool> = BTreeMap::new();
             for landing in tx.git_landings(&key)? {
-                let in_history = reachable.contains(&landing.git_commit);
+                let in_history = confirmed.reachable.contains(&landing.git_commit);
                 *landed_up_to.entry(landing.issue).or_insert(true) &= in_history;
             }
             let (mut moved, mut left) = (Vec::new(), Vec::new());
@@ -125,27 +123,19 @@ pub(super) fn advance_issue(
     }
 }
 
-async fn deployed_history(
-    confirmed: &Confirmed,
-    commit: &str,
-) -> Result<BTreeSet<String>, Refused> {
-    let git = Repository::at(&confirmed.repository, GIT_LIMIT);
-    if git.commit_of(commit).await.map_err(git_failed)?.as_deref() != Some(commit) {
-        return Err(not_in_repository(commit));
-    }
-    let mut on_default_branch = false;
-    for tip in confirmed.tips.local.iter().chain(&confirmed.tips.upstream) {
-        if git.is_ancestor(commit, tip).await.map_err(git_failed)? {
-            on_default_branch = true;
-            break;
+fn advance_git_error(error: AdvanceGitError) -> Refused {
+    match error {
+        AdvanceGitError::NotInRepository { commit } => not_in_repository(&commit),
+        AdvanceGitError::NotOnDefaultBranch { commit } => {
+            Refused::Failure(json!({ "_tag": "NotOnDefaultBranch", "commit": commit }))
+        }
+        AdvanceGitError::ScanFailed(problem) => Refused::Failure(
+            json!({ "_tag": "ScanFailed", "problem": at_most(&problem, MOST_TEXT) }),
+        ),
+        AdvanceGitError::NoWatcher => {
+            Refused::defect("this context has no ref watcher to look with")
         }
     }
-    if !on_default_branch {
-        return Err(Refused::Failure(
-            json!({ "_tag": "NotOnDefaultBranch", "commit": commit }),
-        ));
-    }
-    git.reachable_from(commit).await.map_err(git_failed)
 }
 
 fn reason(input: &AdvanceInput) -> String {
@@ -161,14 +151,4 @@ fn reason(input: &AdvanceInput) -> String {
 
 fn not_in_repository(commit: &str) -> Refused {
     Refused::Failure(json!({ "_tag": "NotInRepository", "commit": commit }))
-}
-
-fn scan_failed(failed: LookFailed) -> Refused {
-    Refused::Failure(
-        json!({ "_tag": "ScanFailed", "problem": at_most(&failed.to_string(), MOST_TEXT) }),
-    )
-}
-
-fn git_failed(error: GitError) -> Refused {
-    scan_failed(LookFailed::from(error))
 }

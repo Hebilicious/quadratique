@@ -218,7 +218,8 @@ holds what ships, and `tools/` what does not.
 
 | Project | Folder | Contents | Ships |
 | --- | --- | --- | --- |
-| `quadratique-server` | `apps/quadratique/server` | The server and the store | ✅ crates.io |
+| `quadratique-core` | `apps/quadratique/core` | The Tokio-free, wasm-compatible domain rules, store logic and AcidCat application | ✅ crates.io |
+| `quadratique-server` | `apps/quadratique/server` | The native server and SQLite driver | ✅ crates.io |
 | `quadratique-cli` | `apps/quadratique/cli` | The command line and the MCP server | ✅ crates.io, npm, release archives |
 | `quadratique-catalog` | `apps/quadratique/catalog` | The AcidCat catalog, shared by the server and the web app | ✅ inside the binary |
 | `quadratique-web` | `apps/quadratique/web` | The web app | ✅ inside the binary |

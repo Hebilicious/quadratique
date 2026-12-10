@@ -20,7 +20,7 @@ workspace = true
 embedded-web = ["quadratique-server/embedded-web"]
 
 [dependencies]
-acid-cat-core.workspace = true
+acid-cat-core = { workspace = true, features = ["native"] }
 bytes.workspace = true
 flate2.workspace = true
 futures.workspace = true

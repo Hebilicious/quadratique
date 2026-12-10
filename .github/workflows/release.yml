@@ -512,12 +512,12 @@ jobs:
             esac
           }
           missing=""
-          for crate in quadratique-server quadratique; do
+          for crate in quadratique-core quadratique-server quadratique; do
             sum=$(indexed "$crate")
             [ -n "$sum" ] || missing="$missing $crate"
           done
           if [ -z "$missing" ]; then
-            echo "crates.io has both crates at $VERSION: nothing to publish."
+            echo "crates.io has all three crates at $VERSION: nothing to publish."
           else
             echo "crates.io lacks$missing at $VERSION."
             echo "crates=${missing# }" >> "$GITHUB_OUTPUT"
@@ -562,24 +562,27 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Check that both crates have the release's version
+      - name: Check that all three crates have the release's version
         working-directory: apps/quadratique
         env:
           VERSION: ${{ needs.pending.outputs.version }}
         run: |
           set -euo pipefail
           metadata=$(cargo metadata --no-deps --format-version 1)
-          for crate in quadratique-server quadratique; do
+          for crate in quadratique-core quadratique-server quadratique; do
             found=$(jq -r --arg name "$crate" '.packages[] | select(.name == $name) | .version' <<< "$metadata")
             [ "$found" = "$VERSION" ] || { echo "::error::the crate $crate is at '$found', but the release is $VERSION" >&2; exit 1; }
           done
-          wanted=$(jq -r '.packages[] | select(.name == "quadratique") | .dependencies[] | select(.name == "quadratique-server") | .req' <<< "$metadata")
-          [ "$wanted" = "^$VERSION" ] || { echo "::error::the crate quadratique requires quadratique-server '$wanted', not ^$VERSION" >&2; exit 1; }
+          for spec in "quadratique-server:quadratique-core" "quadratique:quadratique-server"; do
+            crate=${spec%%:*}
+            dep=${spec#*:}
+            wanted=$(jq -r --arg crate "$crate" --arg dep "$dep" '.packages[] | select(.name == $crate) | .dependencies[] | select(.name == $dep) | .req' <<< "$metadata")
+            [ "$wanted" = "^$VERSION" ] || { echo "::error::the crate $crate requires $dep '$wanted', not ^$VERSION" >&2; exit 1; }
+          done
 
-      # Builds the web app, copies it into the server crate, and checks that both crates carry what they read. The
-      # server's tasks stage-web and preflight do the same on a person's machine, but moon does not run them in CI
-      # (runInCI: false) and answers "No tasks found", so the job runs their two steps itself.
-      - name: Build the web app, stage it in the server crate, and check what both crates carry
+      # The server's tasks stage-web and preflight do the same on a person's machine, but moon does not run them in CI
+      # (runInCI: false) and answers "No tasks found", so the job runs their steps itself.
+      - name: Build the web app, stage it in the server crate, and check what all three crates carry
         run: |
           set -euo pipefail
           moon run quadratique-web:build
@@ -588,8 +591,7 @@ jobs:
           cp -R ../web/dist web-dist
           nu preflight.nu
 
-      # Packs both crates and builds each one from its package, as cargo publish would.
-      - name: Package and build both crates as crates.io will serve them
+      - name: Package and build all three crates as crates.io will serve them
         working-directory: apps/quadratique
         run: cargo package --workspace --allow-dirty --locked
 
@@ -601,7 +603,7 @@ jobs:
         run: |
           set -euo pipefail
           sums=""
-          for crate in quadratique-server quadratique; do
+          for crate in quadratique-core quadratique-server quadratique; do
             sums="$sums $crate=$(sha256sum "target/package/$crate-$VERSION.crate" | cut -d ' ' -f 1)"
           done
           echo "checksums=${sums# }" | tee -a "$GITHUB_OUTPUT"
@@ -622,9 +624,9 @@ jobs:
   # no build (cargo package --no-verify and cargo publish --no-verify compile nothing). It reads crates.io's index
   # again, so that a run of the failed jobs skips what an earlier attempt published; packages each missing crate;
   # stops unless each package has the SHA-256 that the second job recorded; and only then gets a crates.io token,
-  # which lasts 30 minutes and is revoked when the job ends. cargo uploads quadratique-server first and waits up to
-  # 60 seconds for the index to list it before it uploads quadratique. Last, the index must record the recorded
-  # SHA-256 for each crate.
+  # which lasts 30 minutes and is revoked when the job ends. cargo uploads quadratique-core, then quadratique-server,
+  # waiting up to 60 seconds per dependency for the index to list it before uploading the crate that depends on it. Last,
+  # the index must record the recorded SHA-256 for all three crates.
   crates-publish:
     name: publish the crates to crates.io
     needs: [pending, crates-build]
@@ -687,7 +689,7 @@ jobs:
           }
           built() { tr ' ' '\n' <<< "$CHECKSUMS" | sed -n "s/^$1=//p"; }
           missing=()
-          for crate in quadratique-server quadratique; do
+          for crate in quadratique-core quadratique-server quadratique; do
             [ -n "$(built "$crate")" ] || fail "the job 'build the crates' recorded no SHA-256 for $crate"
             sum=$(indexed "$crate")
             if [ -z "$sum" ]; then
@@ -699,7 +701,7 @@ jobs:
             fi
           done
           if [ ${#missing[@]} = 0 ]; then
-            echo "crates.io has both crates at $VERSION, as built: nothing to publish."
+            echo "crates.io has all three crates at $VERSION, as built: nothing to publish."
             exit 0
           fi
           cargo package --no-verify --locked --allow-dirty "${missing[@]/#/--package=}"
@@ -740,12 +742,12 @@ jobs:
           built() { tr ' ' '\n' <<< "$CHECKSUMS" | sed -n "s/^$1=//p"; }
           read -ra crates <<< "$CRATES"
           cargo publish --locked --no-verify --allow-dirty "${crates[@]/#/--package=}"
-          for crate in quadratique-server quadratique; do
+          for crate in quadratique-core quadratique-server quadratique; do
             sum=$(indexed "$crate")
             [ -n "$sum" ] || fail "crates.io's index does not list $crate $VERSION yet. Check https://crates.io/crates/$crate/$VERSION, then run the failed jobs again."
             [ "$sum" = "$(built "$crate")" ] || fail "crates.io holds $crate $VERSION with the SHA-256 $sum, not the $(built "$crate") of the package built from the tag."
           done
-          echo "crates.io has both crates at $VERSION, with the SHA-256 of the packages built from the tag."
+          echo "crates.io has all three crates at $VERSION, with the SHA-256 of the packages built from the tag."
 
   # Publishes the npm packages once the GitHub release is public with its files. The only job that may ask for an
   # OpenID Connect token in the environment `npm`, which only `main` may deploy to; npm trusts this workflow file in

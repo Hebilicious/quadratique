@@ -5,10 +5,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures::future::BoxFuture;
+use quadratique_core::app::{CredentialCreateError, CredentialStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::domain::FIXED_ACTOR_NAMES;
+
+pub use quadratique_core::app::Token;
 
 pub const CREDENTIALS_FILE: &str = "credentials.json";
 const VALUE_PREFIX: &str = "qdt_";
@@ -28,24 +32,50 @@ pub enum CredentialsError {
     Damaged { path: PathBuf, problem: String },
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum CreateError {
-    #[error("the path of the token's file is relative")]
-    NotAbsolute,
-    #[error("the token's file would be in the server's data folder")]
-    InDataFolder,
-    #[error("a token has the label")]
-    LabelTaken,
-    #[error("something is already at the path of the token's file")]
-    FileExists,
-    #[error("the token cannot be created: {0}")]
-    Io(#[from] std::io::Error),
+impl CredentialStore for Credentials {
+    fn create<'a>(
+        &'a self,
+        label: &'a str,
+        file: &'a str,
+    ) -> BoxFuture<'a, Result<Token, CredentialCreateError>> {
+        let credentials = self.clone();
+        let label = label.to_owned();
+        let file = PathBuf::from(file);
+        Box::pin(run_blocking(
+            move || credentials.create(&label, &file),
+            |error| CredentialCreateError::Io(error.to_string()),
+        ))
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<Token>, String>> {
+        Box::pin(std::future::ready(Ok(self.list())))
+    }
+
+    fn revoke<'a>(&'a self, label: &'a str) -> BoxFuture<'a, Result<bool, String>> {
+        let credentials = self.clone();
+        let label = label.to_owned();
+        Box::pin(run_blocking(
+            move || {
+                credentials
+                    .revoke(&label)
+                    .map_err(|error| error.to_string())
+            },
+            |error| error.to_string(),
+        ))
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Token {
-    pub label: String,
-    pub created: String,
+async fn run_blocking<T, E>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+    join_error: impl FnOnce(tokio::task::JoinError) -> E,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+{
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(join_error)?
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -126,25 +156,25 @@ impl Credentials {
         }
     }
 
-    pub fn create(&self, label: &str, file: &Path) -> Result<Token, CreateError> {
+    pub fn create(&self, label: &str, file: &Path) -> Result<Token, CredentialCreateError> {
         if !file.is_absolute() {
-            return Err(CreateError::NotAbsolute);
+            return Err(CredentialCreateError::NotAbsolute);
         }
         if self.in_data_folder(file) {
-            return Err(CreateError::InDataFolder);
+            return Err(CredentialCreateError::InDataFolder);
         }
         let mut live = self.live();
         if FIXED_ACTOR_NAMES.contains(&label) || live.iter().any(|verifier| verifier.label == label)
         {
-            return Err(CreateError::LabelTaken);
+            return Err(CredentialCreateError::LabelTaken);
         }
-        let value = new_value()?;
+        let value = new_value().map_err(|error| CredentialCreateError::Io(error.to_string()))?;
         let mut holder = match new_private_file(file) {
             Ok(holder) => holder,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(CreateError::FileExists);
+                return Err(CredentialCreateError::FileExists);
             }
-            Err(error) => return Err(naming(file, error).into()),
+            Err(error) => return Err(CredentialCreateError::Io(naming(file, error).to_string())),
         };
         let token = Token {
             label: label.to_owned(),
@@ -164,7 +194,7 @@ impl Credentials {
         if let Err(error) = written {
             drop(holder);
             let _ = std::fs::remove_file(file);
-            return Err(error.into());
+            return Err(CredentialCreateError::Io(error.to_string()));
         }
         *live = tokens;
         Ok(token)
@@ -350,13 +380,10 @@ mod tests {
         let created = credentials.create("deploy", &file);
         let revoked = credentials.revoke("kept");
 
-        let Err(CreateError::Io(error)) = created else {
+        let Err(CredentialCreateError::Io(error)) = created else {
             panic!("not an input-output error: {created:?}");
         };
-        assert!(
-            error.to_string().contains(&text(&credentials.path)),
-            "{error}"
-        );
+        assert!(error.contains(&text(&credentials.path)), "{error}");
         assert!(revoked.is_err(), "{revoked:?}");
         assert!(
             !file.exists(),

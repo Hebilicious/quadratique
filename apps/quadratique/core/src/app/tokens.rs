@@ -1,12 +1,12 @@
-use std::path::PathBuf;
-
 use acid_cat_core::CapabilityDefinition;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{Context, Refused, finish, finish_without_failures};
+use super::{
+    Context, CredentialCreateError, CredentialStore, Refused, Token, finish,
+    finish_without_failures,
+};
 use crate::catalog::{self, TokenCreateInput};
-use crate::credentials::{CreateError, Credentials, Token};
 
 #[derive(Serialize)]
 pub(super) struct Created {
@@ -23,22 +23,26 @@ pub(super) fn create() -> CapabilityDefinition<Context> {
 }
 
 async fn create_token(
-    credentials: Result<&Credentials, Refused>,
+    credentials: Result<&dyn CredentialStore, Refused>,
     input: TokenCreateInput,
 ) -> Result<Created, Refused> {
-    let credentials = credentials?.clone();
+    let credentials = credentials?;
     let TokenCreateInput { label, file } = input;
-    let created = {
-        let (label, file) = (label.clone(), PathBuf::from(&file));
-        blocking(move || credentials.create(&label, &file)).await?
-    };
-    match created {
+    match credentials.create(&label, &file).await {
         Ok(_) => Ok(Created { label, file }),
-        Err(CreateError::NotAbsolute) => Err(failure("NotAbsolute", json!({ "file": file }))),
-        Err(CreateError::InDataFolder) => Err(failure("InDataFolder", json!({ "file": file }))),
-        Err(CreateError::FileExists) => Err(failure("FileExists", json!({ "file": file }))),
-        Err(CreateError::LabelTaken) => Err(failure("LabelTaken", json!({ "label": label }))),
-        Err(CreateError::Io(error)) => Err(Refused::defect(error)),
+        Err(CredentialCreateError::NotAbsolute) => {
+            Err(failure("NotAbsolute", json!({ "file": file })))
+        }
+        Err(CredentialCreateError::InDataFolder) => {
+            Err(failure("InDataFolder", json!({ "file": file })))
+        }
+        Err(CredentialCreateError::FileExists) => {
+            Err(failure("FileExists", json!({ "file": file })))
+        }
+        Err(CredentialCreateError::LabelTaken) => {
+            Err(failure("LabelTaken", json!({ "label": label })))
+        }
+        Err(CredentialCreateError::Io(error)) => Err(Refused::defect(error)),
     }
 }
 
@@ -50,11 +54,16 @@ pub(super) struct TokenList {
 pub(super) fn list() -> CapabilityDefinition<Context> {
     catalog::token_list::<Context>()
         .run(|(), call| async move {
-            finish_without_failures(call.context().credentials().map(|credentials| TokenList {
-                items: credentials.list(),
-            }))
+            finish_without_failures(list_tokens(call.context().credentials()).await)
         })
         .untyped()
+}
+
+async fn list_tokens(
+    credentials: Result<&dyn CredentialStore, Refused>,
+) -> Result<TokenList, Refused> {
+    let items = credentials?.list().await.map_err(Refused::defect)?;
+    Ok(TokenList { items })
 }
 
 #[derive(Serialize)]
@@ -72,24 +81,11 @@ pub(super) fn revoke() -> CapabilityDefinition<Context> {
 }
 
 async fn revoke_token(
-    credentials: Result<&Credentials, Refused>,
+    credentials: Result<&dyn CredentialStore, Refused>,
     label: String,
 ) -> Result<Revoked, Refused> {
-    let credentials = credentials?.clone();
-    let revoked = {
-        let label = label.clone();
-        blocking(move || credentials.revoke(&label)).await?
-    }
-    .map_err(Refused::defect)?;
+    let revoked = credentials?.revoke(&label).await.map_err(Refused::defect)?;
     Ok(Revoked { label, revoked })
-}
-
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, Refused> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(Refused::defect)
 }
 
 fn failure(tag: &str, mut fields: Value) -> Refused {

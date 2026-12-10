@@ -29,7 +29,7 @@ pub enum StoreError {
          ({} stays untouched as a backup.)",
         old_path.display(),
         target_path.display(),
-        crate::home::shell_word(&old_path.display().to_string()),
+        crate::shell_word(&old_path.display().to_string()),
         old_path.display(),
     )]
     UnmigratedDoltlite {
@@ -78,10 +78,4 @@ pub enum StoreError {
     StoreExists(PathBuf),
     #[error("the store stopped before it answered: it closed, or the work panicked")]
     Closed,
-}
-
-impl From<rusqlite::Error> for StoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        StoreError::Engine(error.to_string())
-    }
 }

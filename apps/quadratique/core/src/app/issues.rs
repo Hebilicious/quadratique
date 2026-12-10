@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use acid_cat_core::{CapabilityDefinition, FilterOp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,8 +17,6 @@ use crate::domain::{
     Assignee, Caller, Category, Confidence, Event, Link, Outcome, RelationChange, STACKED_ON,
     create_status, decide_on_word, uses_human_word,
 };
-use crate::git::remote;
-use crate::git::repository::{GIT_LIMIT, Repository as GitRepository};
 use crate::store::{
     AsOf, ClaimFilter, ColumnFilter, HolderSession, IssueColumn, IssueCreated, IssueFields,
     IssueFilter, NewIssue, View,
@@ -278,7 +274,7 @@ async fn get_issue(context: &Context, input: GetInput) -> Result<IssueAnswer<Iss
             Ok((issue, git))
         })
         .await?;
-    issue.work = git.work().await;
+    issue.work = git.work(context).await;
     Ok(IssueAnswer::of(issue))
 }
 
@@ -337,40 +333,31 @@ fn in_git(view: &View<'_>, issue: &Issue) -> Result<InGit, Refused> {
 }
 
 impl InGit {
-    /// Runs git two times to read the remote, and once more for an issue with landed commits.
-    async fn work(self) -> Option<Work> {
+    async fn work(self, context: &Context) -> Option<Work> {
         if self.branch.is_none() && self.commits.is_empty() {
             return None;
         }
-        let (address, present) = match &self.repository {
+        let pr_branch = self
+            .branch
+            .as_ref()
+            .filter(|branch| branch.of_this_repository && branch.name != self.default_branch)
+            .map(|branch| branch.name.as_str());
+        let links = match &self.repository {
             Some(repository) => {
-                let repository = GitRepository::at(repository, GIT_LIMIT);
-                match remote::web_address(&repository, &self.default_branch).await {
-                    Some(address) if self.commits.is_empty() => (Some(address), BTreeSet::new()),
-                    Some(address) => (Some(address), repository.present(&self.commits).await),
-                    None => (None, BTreeSet::new()),
-                }
+                context
+                    .git()
+                    .work_links(repository, &self.default_branch, pr_branch, &self.commits)
+                    .await
             }
-            None => (None, BTreeSet::new()),
-        };
-        let pull_request = match (&address, &self.branch) {
-            (Some(address), Some(branch))
-                if branch.of_this_repository && branch.name != self.default_branch =>
-            {
-                Some(remote::pull_request(address, &branch.name))
-            }
-            _ => None,
+            None => super::ports::GitWorkLinks::default(),
         };
         Some(Work {
-            pull_request,
+            pull_request: links.pull_request,
             commits: self
                 .commits
                 .into_iter()
                 .map(|commit| LandedCommit {
-                    url: address
-                        .as_deref()
-                        .filter(|_| present.contains(&commit))
-                        .map(|address| remote::commit(address, &commit)),
+                    url: links.commit_urls.get(&commit).cloned(),
                     commit,
                 })
                 .collect(),
@@ -380,9 +367,9 @@ impl InGit {
 }
 
 async fn look_at_repository_of(context: &Context, id: &str) {
-    let Some(looks) = &context.looks else {
+    if !context.git().has_watcher() {
         return;
-    };
+    }
     let id = id.to_owned();
     let watched = context
         .read(AsOf::Now, move |view| {
@@ -393,7 +380,7 @@ async fn look_at_repository_of(context: &Context, id: &str) {
         })
         .await;
     if let Ok(Some(project)) = watched {
-        looks.project(&project).await;
+        context.git().look_project(&project).await;
     }
 }
 

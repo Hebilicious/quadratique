@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-use super::backend::{Cells, SqlBackend, read_head_seq};
+use super::backend::{Cells, SqlBackend, StoredEvent, read_head_seq};
 use super::bundle::{
     GitLandingRow, ImportedLinkRow, IssuePatch, NoteRow, Patch, ProjectRow, RelationRow,
     ReplayState, SavedViewsState, SlimIssue, SourceRow, apply_project_patches, apply_row_deltas,
@@ -16,8 +16,8 @@ use super::migrate::{self, Migration};
 use super::saved_views::{SavedViewList, SavedViewRecord};
 
 pub(crate) const DEFAULT_SNAPSHOT_EVERY: i64 = 500;
-pub(crate) const RETAINED_HOT_SNAPSHOTS: usize = 4;
-pub(crate) const REVERSE_PATCH_FAST_PATH_LIMIT: i64 = 16;
+pub const RETAINED_HOT_SNAPSHOTS: usize = 4;
+pub const REVERSE_PATCH_FAST_PATH_LIMIT: i64 = 16;
 pub(crate) const SNAPSHOT_CHUNK_SIZE: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,7 +146,7 @@ impl ReplayState for BoardSnapshot {
     }
 }
 
-pub(crate) fn read_live_slim_state(backend: &dyn SqlBackend) -> Result<BoardSnapshot, StoreError> {
+pub fn read_live_slim_state(backend: &dyn SqlBackend) -> Result<BoardSnapshot, StoreError> {
     let schema_version = migrate::schema_version(backend)?;
     let seq = read_head_seq(backend)?;
     let projects = read_all_projects(backend)?;
@@ -222,7 +222,7 @@ pub(crate) fn write_snapshot(
     Ok(())
 }
 
-pub(crate) fn prune_hot_snapshots(backend: &dyn SqlBackend, keep: usize) -> Result<(), StoreError> {
+pub fn prune_hot_snapshots(backend: &dyn SqlBackend, keep: usize) -> Result<(), StoreError> {
     let rows = backend.query("SELECT seq FROM snapshots ORDER BY seq DESC", &[])?;
     for row in rows.into_iter().skip(keep) {
         let seq = Cells(&row).int(0);
@@ -232,7 +232,7 @@ pub(crate) fn prune_hot_snapshots(backend: &dyn SqlBackend, keep: usize) -> Resu
     Ok(())
 }
 
-pub(crate) fn read_snapshot(
+pub fn read_snapshot(
     backend: &dyn SqlBackend,
     seq: i64,
     current_schema: i64,
@@ -308,7 +308,56 @@ pub(crate) fn has_migration_after(backend: &dyn SqlBackend, seq: i64) -> Result<
         .is_some())
 }
 
-pub(crate) fn load_snapshot_at(
+pub fn read_snapshot_at_or_before(
+    backend: &dyn SqlBackend,
+    seq: i64,
+    current_schema: i64,
+    migrations: &[Migration],
+) -> Result<Option<(i64, BoardSnapshot)>, StoreError> {
+    let Some(row) = backend.query_one(
+        "SELECT seq FROM snapshots WHERE seq <= ? ORDER BY seq DESC LIMIT 1",
+        &[seq.into()],
+    )?
+    else {
+        return Ok(None);
+    };
+    let snap_seq = Cells(&row).int(0);
+    let snap = read_snapshot(backend, snap_seq, current_schema, migrations)?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing snapshot {snap_seq}")))?;
+    Ok(Some((snap_seq, snap)))
+}
+
+pub fn read_stored_events(
+    backend: &dyn SqlBackend,
+    from_exclusive: i64,
+    to_inclusive: i64,
+) -> Result<Vec<StoredEvent>, StoreError> {
+    let rows = backend.query(
+        "SELECT seq, commit_id, schema_version, at, author, operation, reason, branch, worktree, patch \
+         FROM events WHERE seq > ? AND seq <= ? ORDER BY seq ASC",
+        &[from_exclusive.into(), to_inclusive.into()],
+    )?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let c = Cells(row);
+            StoredEvent {
+                seq: c.int(0),
+                commit_id: c.text(1),
+                schema_version: c.int(2),
+                at: c.text(3),
+                author: c.text(4),
+                operation: c.text(5),
+                reason: c.opt_text(6),
+                branch: c.opt_text(7),
+                worktree: c.opt_text(8),
+                patch: c.text(9),
+            }
+        })
+        .collect())
+}
+
+pub fn load_snapshot_at(
     backend: &dyn SqlBackend,
     target_seq: i64,
     head_seq: i64,
@@ -336,13 +385,9 @@ pub(crate) fn load_snapshot_at(
         )?;
         return Ok(snap);
     }
-    if let Some(row) = backend.query_one(
-        "SELECT seq FROM snapshots WHERE seq <= ? ORDER BY seq DESC LIMIT 1",
-        &[target_seq.into()],
-    )? {
-        let snap_seq = Cells(&row).int(0);
-        let mut snap = read_snapshot(backend, snap_seq, current_schema, migrations)?
-            .ok_or_else(|| StoreError::Corrupt(format!("missing snapshot {snap_seq}")))?;
+    if let Some((snap_seq, mut snap)) =
+        read_snapshot_at_or_before(backend, target_seq, current_schema, migrations)?
+    {
         replay_forward_range(
             backend,
             &mut snap,

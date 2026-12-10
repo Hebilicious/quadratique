@@ -6,12 +6,13 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{Context, Refused, emitted, finish, finish_without_failures, model};
 use crate::catalog::{self, ViewRenameInput, ViewSaveInput};
 use crate::domain::Actor;
-use crate::store::{AsOf, Commit, Kind, SavedViewList, SavedViewRecord, Tx, View};
+use crate::store::{
+    AsOf, Commit, CommitEvent, CommitReceiver, Kind, SavedViewList, SavedViewRecord, Tx, View,
+};
 
 /// The catalog's maximum of saved views: every write and every `view.changed` carries all of them.
 const MOST_VIEWS: usize = 100;
@@ -221,12 +222,14 @@ fn follow(
 
 /// The next commit that changed the saved views. `None` ends the stream when the server closes,
 /// and when commits were skipped: the page then subscribes again and reads `view.list`.
-async fn next_view_commit(commits: &mut broadcast::Receiver<Commit>) -> Option<Commit> {
+async fn next_view_commit(commits: &mut CommitReceiver) -> Option<Commit> {
     loop {
-        match commits.recv().await {
-            Ok(commit) if changes_views(&commit.operation) => return Some(commit),
-            Ok(_) => {}
-            Err(RecvError::Lagged(_) | RecvError::Closed) => return None,
+        match commits.next().await {
+            Some(CommitEvent::Commit(commit)) if changes_views(&commit.operation) => {
+                return Some(*commit);
+            }
+            Some(CommitEvent::Commit(_)) => {}
+            Some(CommitEvent::Lagged(_)) | None => return None,
         }
     }
 }

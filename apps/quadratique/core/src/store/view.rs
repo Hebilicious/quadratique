@@ -77,7 +77,7 @@ impl<'c> View<'c> {
         })
     }
 
-    pub(crate) fn resolve(
+    pub fn resolve(
         backend: &'c dyn SqlBackend,
         readiness: Option<&'c RwLock<Option<ReadinessGraph>>>,
         current_schema: i64,
@@ -154,11 +154,11 @@ impl<'c> View<'c> {
         })
     }
 
-    pub(crate) fn backend(&self) -> &'c dyn SqlBackend {
+    pub fn backend(&self) -> &'c dyn SqlBackend {
         self.backend
     }
 
-    pub(crate) fn current_schema(&self) -> i64 {
+    pub fn current_schema(&self) -> i64 {
         match &self.mode {
             ViewMode::Live { current_schema, .. } | ViewMode::Historical { current_schema, .. } => {
                 *current_schema
@@ -166,7 +166,7 @@ impl<'c> View<'c> {
         }
     }
 
-    pub(crate) fn migrations(&self) -> &'c [Migration] {
+    pub fn migrations(&self) -> &'c [Migration] {
         match &self.mode {
             ViewMode::Live { migrations, .. } | ViewMode::Historical { migrations, .. } => {
                 migrations

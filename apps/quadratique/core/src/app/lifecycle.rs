@@ -13,7 +13,6 @@ use crate::domain::{
     Actor, Caller, Change, Claim, ClaimAfter, Confidence, Event, Failure, Landing, Outcome,
     WorkingCopy, decide, decide_on_word, uses_human_word,
 };
-use crate::git::repository::{GIT_LIMIT, Repository};
 use crate::store::{ClaimStart, IssueFields, Tx};
 
 pub(super) fn apply(
@@ -253,7 +252,7 @@ async fn record_start(context: &Context, started: Started) {
     let (Some(repository), Some(branch)) = (&working_copy.repository, &working_copy.branch) else {
         return;
     };
-    let Ok(Some(tip)) = Repository::at(repository, GIT_LIMIT).tip(branch).await else {
+    let Ok(Some(tip)) = context.git().branch_tip(repository, branch).await else {
         return;
     };
     let start = ClaimStart {
