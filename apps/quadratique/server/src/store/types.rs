@@ -101,20 +101,29 @@ pub struct WorkflowStatus {
     pub category: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Workflow {
     pub statuses: Vec<WorkflowStatus>,
     pub moves: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Project {
+    pub id: i64,
     pub key: String,
+    pub old_keys: Vec<String>,
     pub name: String,
     pub repository: Option<String>,
     pub default_branch: String,
     pub extra: String,
     pub workflow: Workflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyOwner {
+    pub project_id: i64,
+    pub current_key: String,
+    pub is_current: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -141,6 +150,8 @@ impl Claim {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IssueRecord {
+    pub row_id: i64,
+    pub project_id: i64,
     pub id: String,
     pub project: String,
     pub number: i64,

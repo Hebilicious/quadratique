@@ -69,6 +69,7 @@ impl Board {
             default_branch: "main".into(),
             extra: "{}".into(),
             workflow: workflow(),
+            ..Project::default()
         };
         self.store
             .write(call("human", "project.create"), move |tx| {

@@ -62,6 +62,7 @@ impl Board {
                 moves: r#"{"claim":"in-progress","review":"in-review","merge":"merged","release":"todo"}"#
                     .into(),
             },
+            ..Project::default()
         };
         self.store
             .write(Call::new(author(), "project.create"), move |tx| {
@@ -350,6 +351,68 @@ async fn the_first_read_of_an_issue_after_its_merge_waits_for_its_look_and_answe
         other => panic!("the read failed: {other:?}"),
     }
     within("the watcher's stop", watcher.stop()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_project_rename_a_branch_and_a_refs_trailer_with_the_old_key_settle_the_current_issue()
+ {
+    let board = Board::open();
+    let repository = Repository::new();
+    board.project("FOO", &repository).await;
+    let first = board.issue_in("FOO", "Branch fix", "in-review").await;
+    let second = board.issue_in("FOO", "Trailer fix", "in-review").await;
+    assert_eq!((first.as_str(), second.as_str()), ("FOO-1", "FOO-2"));
+
+    let watcher = Watcher::start(board.store.clone(), HANG_GUARD * 10, GIT_LIMIT, HANG_GUARD);
+    within("the first look", watcher.look()).await;
+
+    board
+        .store
+        .write(Call::new(author(), "project.rename"), |tx| {
+            tx.rename_project("FOO", "BAR", false)
+        })
+        .await
+        .expect("project renames FOO -> BAR");
+
+    let worktree = repository.worktree("foo-1-x");
+    repository.commit(&worktree, "fix.rs", "Work for FOO-1");
+    within("the look observing the branch before merge", watcher.look()).await;
+    repository.merge(&["foo-1-x"]);
+    repository.commit(
+        &repository.root,
+        "notes.txt",
+        "Landed second\n\nRefs: FOO-2",
+    );
+
+    within("the look after rename and landings", watcher.look()).await;
+    within("the watcher's stop", watcher.stop()).await;
+
+    let app = application().expect("the application");
+    let human = Caller {
+        actor: Actor::without_header(),
+        working_copy: WorkingCopy::default(),
+    };
+    let session = Session::open(
+        &app,
+        "socket",
+        Arc::new(Context::new(board.store.clone(), human)),
+    );
+    for current in ["BAR-1", "BAR-2"] {
+        let answer = session
+            .invoke(
+                "issue.get",
+                json!({ "issue": current }),
+                &CancellationToken::new(),
+            )
+            .await;
+        match answer {
+            Outcome::Value(value) => {
+                assert_eq!(value["issue"]["id"], current, "{value}");
+                assert_eq!(value["issue"]["status"], "merged", "{value}");
+            }
+            other => panic!("issue.get {current} failed: {other:?}"),
+        }
+    }
 }
 
 fn git_running_on(repository: &str) -> Vec<String> {

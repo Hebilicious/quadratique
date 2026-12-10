@@ -53,8 +53,15 @@ pub(super) async fn verified(context: &Context, scope: Scope) -> Result<Caller, 
                 return Ok(BTreeSet::new());
             }
             let board = Board::load(view)?;
+            let canonical;
             let issues = match &scope {
-                Scope::Issue(id) => Some(std::slice::from_ref(id)),
+                Scope::Issue(id) => {
+                    let Some(record) = view.issue(id)? else {
+                        return Ok(BTreeSet::new());
+                    };
+                    canonical = record.id;
+                    Some(std::slice::from_ref(&canonical))
+                }
                 Scope::Every => None,
             };
             Ok(board.branches_to_check(issues, &asking))

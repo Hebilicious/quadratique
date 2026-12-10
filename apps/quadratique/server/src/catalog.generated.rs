@@ -88,6 +88,11 @@ pub struct Claim {
     pub worktree: String,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ClaimsHeld {
+    pub issues: Vec<IssueId>,
+}
+
 pub type CommitHash = String;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -253,6 +258,11 @@ pub struct IssueSummaryAnswer {
     pub left_for_human: Option<serde_json::Value>,
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KeyReserved {
+    pub project: ProjectKey,
+}
+
 pub type Label = String;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -355,12 +365,35 @@ pub struct Project {
     pub extra: Option<Extra>,
     pub key: ProjectKey,
     pub name: String,
+    #[serde(rename = "oldKeys")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_keys: Option<Vec<ProjectKey>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub workflow: Workflow,
 }
 
 pub type ProjectKey = String;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectWriteResult {
+    #[serde(rename = "defaultBranch")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<Extra>,
+    pub key: ProjectKey,
+    pub name: String,
+    #[serde(rename = "oldKeys")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_keys: Option<Vec<ProjectKey>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(rename = "takenFrom")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_from: Option<ProjectKey>,
+    pub workflow: Workflow,
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Relation {
@@ -871,6 +904,9 @@ pub type ProgramUpgradeOutput = serde_json::Map<String, serde_json::Value>;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectCreateInput {
+    #[serde(rename = "dangerously-take-key")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dangerously_take_key: Option<bool>,
     #[serde(rename = "defaultBranch")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
@@ -883,6 +919,17 @@ pub struct ProjectCreateInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProjectListOutput {
     pub items: Vec<Project>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectRenameInput {
+    #[serde(rename = "dangerously-take-key")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dangerously_take_key: Option<bool>,
+    pub key: ProjectKey,
+    pub project: ProjectKey,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -981,6 +1028,9 @@ pub struct ViewSaveInput {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorkspaceInitInput {
+    #[serde(rename = "dangerously-take-key")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dangerously_take_key: Option<bool>,
     #[serde(rename = "default-branch")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
@@ -1488,16 +1538,67 @@ pub enum FailureNotFinished {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
-pub enum FailureKeyTakenOrRepositoryBound {
-    KeyTaken {
-        project: ProjectKey,
-    },
+pub enum FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+    ClaimsHeld(ClaimsHeld),
+    HumanOnly(HumanOnly),
+    KeyReserved(KeyReserved),
     RepositoryBound(RepositoryBound),
 }
 
-impl From<RepositoryBound> for FailureKeyTakenOrRepositoryBound {
+impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+    fn from(failure: ClaimsHeld) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::ClaimsHeld(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+    fn from(failure: HumanOnly) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::HumanOnly(failure)
+    }
+}
+
+impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
+    fn from(failure: KeyReserved) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::KeyReserved(failure)
+    }
+}
+
+impl From<RepositoryBound> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound {
     fn from(failure: RepositoryBound) -> Self {
-        FailureKeyTakenOrRepositoryBound::RepositoryBound(failure)
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound::RepositoryBound(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
+    ClaimsHeld(ClaimsHeld),
+    HumanOnly(HumanOnly),
+    KeyReserved(KeyReserved),
+    NotFound(NotFound),
+}
+
+impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
+    fn from(failure: ClaimsHeld) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound::ClaimsHeld(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
+    fn from(failure: HumanOnly) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound::HumanOnly(failure)
+    }
+}
+
+impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
+    fn from(failure: KeyReserved) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound::KeyReserved(failure)
+    }
+}
+
+impl From<NotFound> for FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound {
+    fn from(failure: NotFound) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound::NotFound(failure)
     }
 }
 
@@ -1516,9 +1617,7 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "_tag")]
 pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
-    ClaimsHeld {
-        issues: Vec<IssueId>,
-    },
+    ClaimsHeld(ClaimsHeld),
     DuplicateStatus {
         status: Status,
     },
@@ -1536,6 +1635,12 @@ pub enum FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBefor
         issues: Vec<IssueId>,
         statuses: Vec<Status>,
     },
+}
+
+impl From<ClaimsHeld> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
+    fn from(failure: ClaimsHeld) -> Self {
+        FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse::ClaimsHeld(failure)
+    }
 }
 
 impl From<HumanOnly> for FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse {
@@ -1660,6 +1765,32 @@ impl From<NotFound> for FailureNameTakenOrNotFoundOrRenamedOrTooManyViews {
 impl From<TooManyViews> for FailureNameTakenOrNotFoundOrRenamedOrTooManyViews {
     fn from(failure: TooManyViews) -> Self {
         FailureNameTakenOrNotFoundOrRenamedOrTooManyViews::TooManyViews(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureClaimsHeldOrHumanOnlyOrKeyReserved {
+    ClaimsHeld(ClaimsHeld),
+    HumanOnly(HumanOnly),
+    KeyReserved(KeyReserved),
+}
+
+impl From<ClaimsHeld> for FailureClaimsHeldOrHumanOnlyOrKeyReserved {
+    fn from(failure: ClaimsHeld) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReserved::ClaimsHeld(failure)
+    }
+}
+
+impl From<HumanOnly> for FailureClaimsHeldOrHumanOnlyOrKeyReserved {
+    fn from(failure: HumanOnly) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReserved::HumanOnly(failure)
+    }
+}
+
+impl From<KeyReserved> for FailureClaimsHeldOrHumanOnlyOrKeyReserved {
+    fn from(failure: KeyReserved) -> Self {
+        FailureClaimsHeldOrHumanOnlyOrKeyReserved::KeyReserved(failure)
     }
 }
 
@@ -3223,12 +3354,17 @@ pub fn program_upgrade<C>() -> acid_cat_core::Capability<C, ProgramUpgradeInput,
         }))
 }
 
-pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, Project, FailureKeyTakenOrRepositoryBound, ProjectCreateInput> {
-    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyTaken` when a project has the key. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
+pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound, ProjectCreateInput> {
+    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
         .audience(["cli", "socket", "web"])
         .input_schema::<ProjectCreateInput>(serde_json::json!({
             "additionalProperties": false,
             "properties": {
+                "dangerously-take-key": {
+                    "default": false,
+                    "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.",
+                    "type": "boolean"
+                },
                 "defaultBranch": {
                     "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.",
                     "maxLength": 255,
@@ -3254,20 +3390,18 @@ pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, P
             "title": "ProjectCreateInput",
             "type": "object"
         }))
-        .output_schema::<Project>(serde_json::json!({
-            "$ref": "#/$defs/Project"
+        .output_schema::<ProjectWriteResult>(serde_json::json!({
+            "$ref": "#/$defs/ProjectWriteResult"
         }))
-        .failure_schemas::<FailureKeyTakenOrRepositoryBound, &str>([
-            ("KeyTaken", serde_json::json!({
-                "properties": {
-                    "project": {
-                        "$ref": "#/$defs/ProjectKey"
-                    }
-                },
-                "required": [
-                    "project"
-                ],
-                "type": "object"
+        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrKeyReservedOrRepositoryBound, &str>([
+            ("ClaimsHeld", serde_json::json!({
+                "$ref": "#/$defs/ClaimsHeld"
+            })),
+            ("HumanOnly", serde_json::json!({
+                "$ref": "#/$defs/HumanOnly"
+            })),
+            ("KeyReserved", serde_json::json!({
+                "$ref": "#/$defs/KeyReserved"
             })),
             ("RepositoryBound", serde_json::json!({
                 "$ref": "#/$defs/RepositoryBound"
@@ -3294,6 +3428,56 @@ pub fn project_list<C>() -> acid_cat_core::Capability<C, (), ProjectListOutput, 
             "title": "ProjectList",
             "type": "object"
         }))
+}
+
+pub fn project_rename<C>() -> acid_cat_core::Capability<C, ProjectRenameInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound, ProjectRenameInput> {
+    acid_cat_core::Capability::new("project.rename", "Rename a project's key so every issue id displays the new prefix, keeping the old key reserved for lookups and refs. Only the human (`HumanOnly`), and refused while issues of the project hold a claim (`ClaimsHeld`). `KeyReserved` when another project holds the new key as its current or old key; with `dangerously-take-key`, take the key from that project (refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
+        .audience(["cli", "socket", "web"])
+        .input_schema::<ProjectRenameInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "dangerously-take-key": {
+                    "default": false,
+                    "description": "Human only. Take the key from another project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.",
+                    "type": "boolean"
+                },
+                "key": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "reason": {
+                    "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "project",
+                "key"
+            ],
+            "title": "ProjectRenameInput",
+            "type": "object"
+        }))
+        .output_schema::<ProjectWriteResult>(serde_json::json!({
+            "$ref": "#/$defs/ProjectWriteResult"
+        }))
+        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrKeyReservedOrNotFound, &str>([
+            ("ClaimsHeld", serde_json::json!({
+                "$ref": "#/$defs/ClaimsHeld"
+            })),
+            ("HumanOnly", serde_json::json!({
+                "$ref": "#/$defs/HumanOnly"
+            })),
+            ("KeyReserved", serde_json::json!({
+                "$ref": "#/$defs/KeyReserved"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+        ])
 }
 
 pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, Project, FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, ProjectUpdateInput> {
@@ -3346,19 +3530,7 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
         }))
         .failure_schemas::<FailureClaimsHeldOrDuplicateStatusOrHumanOnlyOrInvalidMoveOrMergedBeforeBaseOrNoWorkingCopyOrNotFoundOrRepositoryBoundOrStatusInUse, &str>([
             ("ClaimsHeld", serde_json::json!({
-                "properties": {
-                    "issues": {
-                        "description": "The issues of the project that hold a claim.",
-                        "items": {
-                            "$ref": "#/$defs/IssueId"
-                        },
-                        "type": "array"
-                    }
-                },
-                "required": [
-                    "issues"
-                ],
-                "type": "object"
+                "$ref": "#/$defs/ClaimsHeld"
             })),
             ("DuplicateStatus", serde_json::json!({
                 "properties": {
@@ -3884,12 +4056,17 @@ pub fn view_save<C>() -> acid_cat_core::Capability<C, ViewSaveInput, SavedViews,
         ])
 }
 
-pub fn workspace_init<C>() -> acid_cat_core::Capability<C, WorkspaceInitInput, WorkspaceInitOutput, acid_cat_core::NoFailure, WorkspaceInitInput> {
+pub fn workspace_init<C>() -> acid_cat_core::Capability<C, WorkspaceInitInput, WorkspaceInitOutput, FailureClaimsHeldOrHumanOnlyOrKeyReserved, WorkspaceInitInput> {
     acid_cat_core::Capability::new("workspace.init", "Set up Quadratique in this git repository, or bring its setup to this build's text after an upgrade. Writes the skill to .agents/skills/quadratique/SKILL.md, adds the Quadratique line to AGENTS.md, and creates the project bound to the repository (key from `key`, else from the folder's name; default branch from `default-branch`, else the remote's HEAD, else the branch checked out in the main worktree, else main; a project that has the repository already is left alone). A skill file that holds the text of an earlier build is replaced with this build's; a skill file that holds any other text, which a person wrote, is left as it is. The answer says per file what was done, and its warnings name each kept file with the command that prints this build's text of it (`workspace.init-text`). Its files stay inside the repository; the project is in the server's store, so it needs a running server (server.start), except with `dry-run`. Writes no agent configuration and makes no commit: when it wrote a setup file, or one of its own is not committed yet, it gives the commit to run.")
         .audience(["cli"])
         .input_schema::<WorkspaceInitInput>(serde_json::json!({
             "additionalProperties": false,
             "properties": {
+                "dangerously-take-key": {
+                    "default": false,
+                    "description": "Human only. Take the key from a project that currently holds or reserves it.",
+                    "type": "boolean"
+                },
                 "default-branch": {
                     "description": "The branch whose commits are merged work.",
                     "maxLength": 255,
@@ -3920,6 +4097,17 @@ pub fn workspace_init<C>() -> acid_cat_core::Capability<C, WorkspaceInitInput, W
             "title": "WorkspaceInit",
             "type": "object"
         }))
+        .failure_schemas::<FailureClaimsHeldOrHumanOnlyOrKeyReserved, &str>([
+            ("ClaimsHeld", serde_json::json!({
+                "$ref": "#/$defs/ClaimsHeld"
+            })),
+            ("HumanOnly", serde_json::json!({
+                "$ref": "#/$defs/HumanOnly"
+            })),
+            ("KeyReserved", serde_json::json!({
+                "$ref": "#/$defs/KeyReserved"
+            })),
+        ])
 }
 
 pub fn workspace_init_text<C>() -> acid_cat_core::Capability<C, WorkspaceInitTextInput, WorkspaceInitTextOutput, acid_cat_core::NoFailure, WorkspaceInitTextInput> {
@@ -4126,6 +4314,7 @@ pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
         .capability(program_upgrade())
         .capability(project_create())
         .capability(project_list())
+        .capability(project_rename())
         .capability(project_update())
         .capability(server_pair())
         .capability(server_sign_out())
@@ -4494,6 +4683,21 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             ],
             "type": "object"
         }))
+        .r#type("ClaimsHeld", serde_json::json!({
+            "properties": {
+                "issues": {
+                    "description": "The issues of the project that hold a claim.",
+                    "items": {
+                        "$ref": "#/$defs/IssueId"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": [
+                "issues"
+            ],
+            "type": "object"
+        }))
         .r#type("CommitHash", serde_json::json!({
             "description": "A database commit, by its hash: whole, or its first 7 or more hex digits.",
             "pattern": "^[0-9a-f]{7,64}$",
@@ -4828,7 +5032,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "type": "object"
         }))
         .r#type("IssueId", serde_json::json!({
-            "description": "An issue, such as `ABC-12`. The server gives the id, and it never changes.",
+            "description": "An issue, such as `ABC-12`. Derived from the project's renamable key and a server-assigned number; old keys of the project still resolve to the current issue id.",
             "maxLength": 20,
             "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$",
             "type": "string"
@@ -4955,6 +5159,17 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             },
             "required": [
                 "issue"
+            ],
+            "type": "object"
+        }))
+        .r#type("KeyReserved", serde_json::json!({
+            "properties": {
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                }
+            },
+            "required": [
+                "project"
             ],
             "type": "object"
         }))
@@ -5136,6 +5351,13 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "minLength": 1,
                     "type": "string"
                 },
+                "oldKeys": {
+                    "description": "Previous keys of this project that still resolve to it.",
+                    "items": {
+                        "$ref": "#/$defs/ProjectKey"
+                    },
+                    "type": "array"
+                },
                 "repository": {
                     "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
                     "maxLength": 4096,
@@ -5158,6 +5380,51 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "maxLength": 10,
             "pattern": "^[A-Z][A-Z0-9]{1,9}$",
             "type": "string"
+        }))
+        .r#type("ProjectWriteResult", serde_json::json!({
+            "properties": {
+                "defaultBranch": {
+                    "description": "The branch whose commits are merged work.",
+                    "type": "string"
+                },
+                "extra": {
+                    "$ref": "#/$defs/Extra"
+                },
+                "key": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "name": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "oldKeys": {
+                    "description": "Previous keys of this project that still resolve to it.",
+                    "items": {
+                        "$ref": "#/$defs/ProjectKey"
+                    },
+                    "type": "array"
+                },
+                "repository": {
+                    "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
+                    "maxLength": 4096,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "takenFrom": {
+                    "$ref": "#/$defs/ProjectKey",
+                    "description": "When `dangerously-take-key` took the key from another project, that project's current key."
+                },
+                "workflow": {
+                    "$ref": "#/$defs/Workflow"
+                }
+            },
+            "required": [
+                "key",
+                "name",
+                "workflow"
+            ],
+            "type": "object"
         }))
         .r#type("Relation", serde_json::json!({
             "properties": {

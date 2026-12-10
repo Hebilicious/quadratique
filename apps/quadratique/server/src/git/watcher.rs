@@ -212,13 +212,13 @@ enum CommitDecision {
 }
 
 struct Memory {
-    looked: BTreeMap<String, Looked>,
-    unreadable: BTreeSet<String>,
+    looked: BTreeMap<i64, Looked>,
+    unreadable: BTreeSet<i64>,
     git_limit: Duration,
     checking: Checking,
-    checked: BTreeMap<String, Instant>,
-    commit_checks: BTreeMap<(String, String), CommitCheck>,
-    unchecked: BTreeSet<String>,
+    checked: BTreeMap<i64, Instant>,
+    commit_checks: BTreeMap<(i64, String), CommitCheck>,
+    unchecked: BTreeSet<i64>,
 }
 
 struct Triggers {
@@ -368,21 +368,21 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
     };
     memory
         .looked
-        .retain(|key, _| projects.iter().any(|project| project.key == *key));
+        .retain(|id, _| projects.iter().any(|project| project.id == *id));
     memory
         .checked
-        .retain(|key, _| projects.iter().any(|project| project.key == *key));
+        .retain(|id, _| projects.iter().any(|project| project.id == *id));
     memory
         .commit_checks
-        .retain(|(key, _), _| projects.iter().any(|project| project.key == *key));
+        .retain(|(id, _), _| projects.iter().any(|project| project.id == *id));
     for project in projects.iter().filter(|project| scope.covers(&project.key)) {
         let outcome = watch(store, project, memory).await;
         match &outcome {
             Ok(_) => {
-                memory.unreadable.remove(&project.key);
+                memory.unreadable.remove(&project.id);
             }
             Err(problem) => {
-                if memory.unreadable.insert(project.key.clone()) {
+                if memory.unreadable.insert(project.id) {
                     eprintln!(
                         "quadratique: the ref watcher skips the project {}: {problem}",
                         project.key
@@ -390,19 +390,19 @@ async fn look(store: &Store, memory: &mut Memory, scope: &Scope) -> Report {
                 }
             }
         }
-        if outcome.is_ok() && memory.checks_due(&project.key, Instant::now()) {
+        if outcome.is_ok() && memory.checks_due(project.id, Instant::now()) {
             let result = check(store, project, memory).await;
             match result {
                 Ok(true) => {
-                    memory.mark_checked(&project.key, Instant::now());
-                    memory.unchecked.remove(&project.key);
+                    memory.mark_checked(project.id, Instant::now());
+                    memory.unchecked.remove(&project.id);
                 }
                 Ok(false) => {
-                    memory.unchecked.remove(&project.key);
+                    memory.unchecked.remove(&project.id);
                 }
                 Err(problem) => {
-                    memory.mark_checked(&project.key, Instant::now());
-                    if memory.unchecked.insert(project.key.clone()) {
+                    memory.mark_checked(project.id, Instant::now());
+                    if memory.unchecked.insert(project.id) {
                         eprintln!(
                             "quadratique: the ref watcher cannot read the checks of the project {}: {problem}",
                             project.key
@@ -424,21 +424,18 @@ fn backoff_delay(every: Duration, attempts: u32) -> Duration {
 }
 
 impl Memory {
-    fn checks_due(&self, key: &str, now: Instant) -> bool {
+    fn checks_due(&self, project_id: i64, now: Instant) -> bool {
         self.checked
-            .get(key)
+            .get(&project_id)
             .is_none_or(|last| now.duration_since(*last) >= self.checking.every)
     }
 
-    fn mark_checked(&mut self, key: &str, now: Instant) {
-        self.checked.insert(key.to_owned(), now);
+    fn mark_checked(&mut self, project_id: i64, now: Instant) {
+        self.checked.insert(project_id, now);
     }
 
-    fn commit_decision(&self, project: &str, commit: &str, now: Instant) -> CommitDecision {
-        match self
-            .commit_checks
-            .get(&(project.to_owned(), commit.to_owned()))
-        {
+    fn commit_decision(&self, project_id: i64, commit: &str, now: Instant) -> CommitDecision {
+        match self.commit_checks.get(&(project_id, commit.to_owned())) {
             None => CommitDecision::Query,
             Some(CommitCheck::Passed(checks)) => CommitDecision::UsePassed(checks.clone()),
             Some(CommitCheck::Pending { next_check, .. }) if now >= *next_check => {
@@ -450,7 +447,7 @@ impl Memory {
 
     fn record_commit_verdict(
         &mut self,
-        project: &str,
+        project_id: i64,
         commit: &str,
         verdict: &Verdict,
         now: Instant,
@@ -458,13 +455,13 @@ impl Memory {
         match verdict {
             Verdict::Passed { checks, .. } => {
                 self.commit_checks.insert(
-                    (project.to_owned(), commit.to_owned()),
+                    (project_id, commit.to_owned()),
                     CommitCheck::Passed(checks.clone()),
                 );
             }
             Verdict::Waiting { running: true } => {
                 self.commit_checks.insert(
-                    (project.to_owned(), commit.to_owned()),
+                    (project_id, commit.to_owned()),
                     CommitCheck::Pending {
                         backoff_attempts: 0,
                         next_check: now + self.checking.every,
@@ -472,13 +469,13 @@ impl Memory {
                 );
             }
             Verdict::Waiting { running: false } | Verdict::Failed { .. } => {
-                self.record_commit_backoff(project, commit, now);
+                self.record_commit_backoff(project_id, commit, now);
             }
         }
     }
 
-    fn record_commit_backoff(&mut self, project: &str, commit: &str, now: Instant) {
-        let key = (project.to_owned(), commit.to_owned());
+    fn record_commit_backoff(&mut self, project_id: i64, commit: &str, now: Instant) {
+        let key = (project_id, commit.to_owned());
         let previous = match self.commit_checks.get(&key) {
             Some(CommitCheck::Pending {
                 backoff_attempts, ..
@@ -503,9 +500,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
         .await
         .map_err(refused)?;
     if waiting.is_empty() {
-        memory
-            .commit_checks
-            .retain(|(key, _), _| key != &project.key);
+        memory.commit_checks.retain(|(id, _), _| *id != project.id);
         return Ok(false);
     }
     let repository = Repository::at(&project.repository, memory.git_limit);
@@ -553,7 +548,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
             }
             seen_commits.insert(commit.clone());
             if !verdicts.contains_key(&commit) {
-                match memory.commit_decision(&project.key, &commit, Instant::now()) {
+                match memory.commit_decision(project.id, &commit, Instant::now()) {
                     CommitDecision::UsePassed(runs) => {
                         verdicts.insert(
                             commit.clone(),
@@ -572,7 +567,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                         {
                             Ok(verdict) => {
                                 memory.record_commit_verdict(
-                                    &project.key,
+                                    project.id,
                                     &commit,
                                     &verdict,
                                     Instant::now(),
@@ -580,7 +575,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                                 verdicts.insert(commit.clone(), verdict);
                             }
                             Err(problem) => {
-                                memory.record_commit_backoff(&project.key, &commit, Instant::now());
+                                memory.record_commit_backoff(project.id, &commit, Instant::now());
                                 first_problem.get_or_insert(problem);
                                 settled = false;
                                 continue;
@@ -614,7 +609,7 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
     }
     memory
         .commit_checks
-        .retain(|(key, commit), _| key != &project.key || seen_commits.contains(commit));
+        .retain(|(id, commit), _| *id != project.id || seen_commits.contains(commit));
     first_problem.map_or(Ok(true), Err)
 }
 
@@ -677,7 +672,7 @@ async fn watch(
         default_branch: project.default_branch.clone(),
         heads,
     };
-    if memory.looked.get(&project.key) == Some(&looked) {
+    if memory.looked.get(&project.id) == Some(&looked) {
         return Ok(confirmed);
     }
     let known = project
@@ -701,7 +696,7 @@ async fn watch(
             .await
             .map_err(refused)?;
     }
-    memory.looked.insert(project.key.clone(), looked);
+    memory.looked.insert(project.id, looked);
     Ok(confirmed)
 }
 
@@ -782,11 +777,11 @@ mod tests {
     fn project_cooldown_waits_after_completion() {
         let mut memory = memory_with(CHECKS_EVERY);
         let start = Instant::now();
-        assert!(memory.checks_due("ACID", start));
+        assert!(memory.checks_due(1, start));
         let finished = start + Duration::from_secs(40);
-        memory.mark_checked("ACID", finished);
-        assert!(!memory.checks_due("ACID", finished + Duration::from_secs(29)));
-        assert!(memory.checks_due("ACID", finished + Duration::from_secs(30)));
+        memory.mark_checked(1, finished);
+        assert!(!memory.checks_due(1, finished + Duration::from_secs(29)));
+        assert!(memory.checks_due(1, finished + Duration::from_secs(30)));
     }
 
     #[test]
@@ -794,35 +789,35 @@ mod tests {
         let mut memory = memory_with(CHECKS_EVERY);
         let t0 = Instant::now();
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t0),
+            memory.commit_decision(1, "c1", t0),
             CommitDecision::Query
         ));
 
-        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: false }, t0);
+        memory.record_commit_verdict(1, "c1", &Verdict::Waiting { running: false }, t0);
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t0 + Duration::from_secs(29)),
+            memory.commit_decision(1, "c1", t0 + Duration::from_secs(29)),
             CommitDecision::Skip
         ));
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t0 + Duration::from_secs(30)),
+            memory.commit_decision(1, "c1", t0 + Duration::from_secs(30)),
             CommitDecision::Query
         ));
 
         let t1 = t0 + Duration::from_secs(30);
-        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: false }, t1);
+        memory.record_commit_verdict(1, "c1", &Verdict::Waiting { running: false }, t1);
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t1 + Duration::from_secs(59)),
+            memory.commit_decision(1, "c1", t1 + Duration::from_secs(59)),
             CommitDecision::Skip
         ));
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t1 + Duration::from_secs(60)),
+            memory.commit_decision(1, "c1", t1 + Duration::from_secs(60)),
             CommitDecision::Query
         ));
 
         let t2 = t1 + Duration::from_secs(60);
-        memory.record_commit_verdict("ACID", "c1", &Verdict::Waiting { running: true }, t2);
+        memory.record_commit_verdict(1, "c1", &Verdict::Waiting { running: true }, t2);
         assert!(matches!(
-            memory.commit_decision("ACID", "c1", t2 + Duration::from_secs(30)),
+            memory.commit_decision(1, "c1", t2 + Duration::from_secs(30)),
             CommitDecision::Query
         ));
 
@@ -834,7 +829,7 @@ mod tests {
             from_actions: true,
         }];
         memory.record_commit_verdict(
-            "ACID",
+            1,
             "c1",
             &Verdict::Passed {
                 commit: "c1".into(),
@@ -842,7 +837,7 @@ mod tests {
             },
             t3,
         );
-        match memory.commit_decision("ACID", "c1", t3) {
+        match memory.commit_decision(1, "c1", t3) {
             CommitDecision::UsePassed(cached) => assert_eq!(cached, passed),
             _ => panic!("expected cached passed verdict"),
         }

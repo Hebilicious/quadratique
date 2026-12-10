@@ -615,10 +615,10 @@ async fn update_issue(
             let outcome = decide_on_word(&event, &issue, &caller, &project, confidence)?;
             let parent = input.given_or_cleared("parent", &input.parent);
             if let Some(Some(parent)) = &parent {
-                require_issue(tx, parent)?;
+                let parent_record = board::issue(tx, parent)?;
                 Board::load(tx)?.check(&RelationChange::Parent {
                     child: record.id.clone(),
-                    parent: parent.clone(),
+                    parent: parent_record.id,
                 })?;
             }
             let assignee = assignee

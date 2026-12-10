@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::board::{Board, all_issues};
 use super::lifecycle::release_held;
-use super::model::{self, Project};
+use super::model::{self, Project, ProjectWriteResult};
 use super::{Context, Refused, finish, finish_without_failures, retyped};
 use crate::catalog;
 use crate::domain::{Failure, Workflow, check_project_update};
@@ -45,6 +45,8 @@ pub(super) struct CreateInput {
     name: String,
     default_branch: Option<String>,
     extra: Option<Value>,
+    #[serde(rename = "dangerously-take-key", default)]
+    dangerously_take_key: bool,
 }
 
 pub(super) fn create(default_workflow: Workflow) -> CapabilityDefinition<Context> {
@@ -60,7 +62,10 @@ async fn create_project(
     context: &Context,
     input: CreateInput,
     workflow: &Workflow,
-) -> Result<Project, Refused> {
+) -> Result<ProjectWriteResult, Refused> {
+    if input.dangerously_take_key && !context.caller.is_human() {
+        return Err(Failure::HumanOnly.into());
+    }
     let repository = context.caller.working_copy.repository.clone();
     let default_branch = input
         .default_branch
@@ -81,12 +86,77 @@ async fn create_project(
             .unwrap_or_else(|| Value::Object(Default::default()))
             .to_string(),
         workflow: model::stored_workflow(workflow)?,
+        ..store::Project::default()
     };
     project_written(context, "project.create", None, move |tx| {
-        tx.create_project(&project)?;
-        Ok(project.key)
+        if input.dangerously_take_key {
+            refuse_key_owner_claims(tx, &project.key, None)?;
+        }
+        let taken_from = tx.create_project_taking_key(&project, input.dangerously_take_key)?;
+        Ok((project.key, taken_from))
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RenameInput {
+    project: String,
+    key: String,
+    #[serde(rename = "dangerously-take-key", default)]
+    dangerously_take_key: bool,
+    reason: Option<String>,
+}
+
+pub(super) fn rename() -> CapabilityDefinition<Context> {
+    catalog::project_rename::<Context>()
+        .run(|input, call| async move { finish(rename_project(call.context(), retyped(input)?).await) })
+        .untyped()
+}
+
+async fn rename_project(
+    context: &Context,
+    input: RenameInput,
+) -> Result<ProjectWriteResult, Refused> {
+    if !context.caller.is_human() {
+        return Err(Failure::HumanOnly.into());
+    }
+    let reason = input.reason.clone();
+    project_written(context, "project.rename", reason, move |tx| {
+        let Some(current) = tx.project(&input.project)? else {
+            return Err(Refused::not_found(Kind::Project, &input.project));
+        };
+        if current.key != input.key {
+            refuse_if_claims_held(tx, current.id)?;
+            if input.dangerously_take_key {
+                refuse_key_owner_claims(tx, &input.key, Some(current.id))?;
+            }
+        }
+        let taken_from = tx.rename_project(&current.key, &input.key, input.dangerously_take_key)?;
+        Ok((input.key, taken_from))
+    })
+    .await
+}
+
+fn refuse_if_claims_held(tx: &Tx<'_>, project_id: i64) -> Result<(), Refused> {
+    let issues = tx.held_claim_issues(project_id)?;
+    if !issues.is_empty() {
+        return Err(Failure::ClaimsHeld { issues }.into());
+    }
+    Ok(())
+}
+
+fn refuse_key_owner_claims(
+    tx: &Tx<'_>,
+    key: &str,
+    self_project_id: Option<i64>,
+) -> Result<(), Refused> {
+    if let Some(owner) = tx.key_owner(key)?
+        && self_project_id != Some(owner.project_id)
+    {
+        refuse_if_claims_held(tx, owner.project_id)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -121,7 +191,7 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
         (true, None) => return Err(Failure::NoWorkingCopy.into()),
     };
     let reason = input.reason.clone();
-    project_written(context, "project.update", reason, move |tx| {
+    let result = project_written(context, "project.update", reason, move |tx| {
         let Some(current) = tx.project(&input.project)? else {
             return Err(Refused::not_found(Kind::Project, &input.project));
         };
@@ -159,9 +229,10 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
             tx.replace_workflow(&current.key, &model::stored_workflow(workflow)?)?;
             keep_stacks_in_order(tx, &current.key, &before)?;
         }
-        Ok(current.key)
+        Ok((current.key, None))
     })
-    .await
+    .await?;
+    Ok(result.project)
 }
 
 /// A new workflow may not put a stacked issue at the `merge` status or later ahead of a base
@@ -190,15 +261,18 @@ async fn project_written<F>(
     operation: &str,
     reason: Option<String>,
     work: F,
-) -> Result<Project, Refused>
+) -> Result<ProjectWriteResult, Refused>
 where
-    F: for<'c> FnOnce(&mut Tx<'c>) -> Result<String, Refused> + Send + 'static,
+    F: for<'c> FnOnce(&mut Tx<'c>) -> Result<(String, Option<String>), Refused> + Send + 'static,
 {
     context
         .write(operation, reason, move |tx| {
-            let key = work(tx)?;
+            let (key, taken_from) = work(tx)?;
             match tx.project(&key)? {
-                Some(project) => Project::of(&project),
+                Some(project) => Ok(ProjectWriteResult {
+                    project: Project::of(&project)?,
+                    taken_from,
+                }),
                 None => Err(Refused::not_found(Kind::Project, &key)),
             }
         })

@@ -1,26 +1,73 @@
 use super::engine::{Cells, execute, query, query_one};
 use super::error::StoreError;
 use super::message::Message;
+use super::migrate::schema_version;
+use super::view::is_v6_migration;
 use doltlite::{Connection, Value};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Subjects {
-    pub(crate) issues: BTreeSet<String>,
-    pub(crate) projects: BTreeSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Subjects {
+    V6 {
+        issues: BTreeSet<(i64, i64)>,
+        projects: BTreeSet<i64>,
+    },
+    Legacy {
+        issues: BTreeSet<String>,
+        projects: BTreeSet<String>,
+    },
+}
+
+impl Default for Subjects {
+    fn default() -> Self {
+        Subjects::V6 {
+            issues: BTreeSet::new(),
+            projects: BTreeSet::new(),
+        }
+    }
 }
 
 impl Subjects {
-    fn rows(&self) -> impl Iterator<Item = (String, String)> + '_ {
-        let issues = self
-            .issues
-            .iter()
-            .map(|issue| (project_of(issue).to_owned(), issue.clone()));
-        let projects = self
-            .projects
-            .iter()
-            .map(|project| (project.clone(), String::new()));
-        issues.chain(projects)
+    pub(crate) fn empty(v6: bool) -> Self {
+        if v6 {
+            Subjects::V6 {
+                issues: BTreeSet::new(),
+                projects: BTreeSet::new(),
+            }
+        } else {
+            Subjects::Legacy {
+                issues: BTreeSet::new(),
+                projects: BTreeSet::new(),
+            }
+        }
+    }
+
+    pub(crate) fn display(
+        &self,
+        connection: &Connection,
+    ) -> Result<(Vec<String>, Vec<String>), StoreError> {
+        match self {
+            Subjects::V6 { issues, projects } => {
+                let view = super::view::View::now(connection);
+                let mut issue_ids = Vec::with_capacity(issues.len());
+                for &(_, issue_id) in issues {
+                    if let Some(id) = view.live_issue_display_id(issue_id)? {
+                        issue_ids.push(id);
+                    }
+                }
+                let mut project_keys = Vec::with_capacity(projects.len());
+                for &project_id in projects {
+                    if let Some(key) = view.live_project_key(project_id)? {
+                        project_keys.push(key);
+                    }
+                }
+                Ok((issue_ids, project_keys))
+            }
+            Subjects::Legacy { issues, projects } => Ok((
+                issues.iter().cloned().collect(),
+                projects.iter().cloned().collect(),
+            )),
+        }
     }
 }
 
@@ -33,6 +80,109 @@ pub(crate) fn subjects(
     from: &str,
     to: &str,
 ) -> Result<Subjects, StoreError> {
+    if schema_version(connection)? >= 6 {
+        v6_subjects(connection, from, to)
+    } else {
+        legacy_subjects(connection, from, to)
+    }
+}
+
+fn v6_subjects(connection: &Connection, from: &str, to: &str) -> Result<Subjects, StoreError> {
+    let refs = [Value::from(from), Value::from(to)];
+    let int_column = |sql: &str| -> Result<Vec<i64>, StoreError> {
+        Ok(query(connection, sql, &refs)?
+            .iter()
+            .flat_map(|row| {
+                (0..row.values().len())
+                    .filter_map(|index| match row.values()[index] {
+                        Value::Integer(value) => Some(value),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect())
+    };
+    let mut issues: BTreeSet<(i64, i64)> = BTreeSet::new();
+    let mut bare_issues: BTreeSet<i64> = BTreeSet::new();
+    for row in query(
+        connection,
+        "SELECT to_id, to_project_id, from_id, from_project_id FROM dolt_diff_issues(?1, ?2)",
+        &refs,
+    )? {
+        let cells = Cells(&row);
+        if let (Value::Integer(id), Value::Integer(pid)) = (cells.value(0), cells.value(1)) {
+            issues.insert((pid, id));
+        }
+        if let (Value::Integer(id), Value::Integer(pid)) = (cells.value(2), cells.value(3)) {
+            issues.insert((pid, id));
+        }
+    }
+    bare_issues.extend(int_column(
+        "SELECT to_issue_id, from_issue_id FROM dolt_diff_labels(?1, ?2)",
+    )?);
+    bare_issues.extend(int_column(
+        "SELECT to_source_id, to_target_id, from_source_id, from_target_id FROM dolt_diff_relations(?1, ?2)",
+    )?);
+    for table in ["git_landings", "notes"] {
+        match int_column(&format!(
+            "SELECT to_issue_id, from_issue_id FROM dolt_diff_{table}(?1, ?2)"
+        )) {
+            Ok(ids) => bare_issues.extend(ids),
+            Err(error) if error.is_missing_table(table) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for issue_id in bare_issues {
+        if let Some(project_id) = issue_project_id(connection, issue_id, from, to)? {
+            issues.insert((project_id, issue_id));
+        }
+    }
+    let mut projects: BTreeSet<i64> = BTreeSet::new();
+    projects.extend(int_column(
+        "SELECT to_id, from_id FROM dolt_diff_projects(?1, ?2) \
+         WHERE diff_type <> 'modified' OR from_key IS NOT to_key OR from_name IS NOT to_name \
+         OR from_repository IS NOT to_repository OR from_default_branch IS NOT to_default_branch \
+         OR from_moves IS NOT to_moves OR from_extra IS NOT to_extra",
+    )?);
+    projects.extend(int_column(
+        "SELECT to_project_id, from_project_id FROM dolt_diff_statuses(?1, ?2)",
+    )?);
+    match int_column(
+        "SELECT to_project_id, from_project_id FROM dolt_diff_project_old_keys(?1, ?2)",
+    ) {
+        Ok(ids) => projects.extend(ids),
+        Err(error) if error.is_missing_table("project_old_keys") => {}
+        Err(error) => return Err(error),
+    }
+    Ok(Subjects::V6 { issues, projects })
+}
+
+fn issue_project_id(
+    connection: &Connection,
+    issue_id: i64,
+    from: &str,
+    to: &str,
+) -> Result<Option<i64>, StoreError> {
+    if let Some(row) = query_one(
+        connection,
+        "SELECT project_id FROM issues WHERE id = ?",
+        &[issue_id.into()],
+    )? {
+        return Ok(Some(Cells(&row).int(0)));
+    }
+    for commit in [to, from] {
+        if let Ok(Some(row)) = query_one(
+            connection,
+            &format!("SELECT project_id FROM dolt_at_issues('{commit}') WHERE id = ?"),
+            &[issue_id.into()],
+        ) {
+            return Ok(Some(Cells(&row).int(0)));
+        }
+    }
+    Ok(None)
+}
+
+fn legacy_subjects(connection: &Connection, from: &str, to: &str) -> Result<Subjects, StoreError> {
     let refs = [Value::from(from), Value::from(to)];
     let column = |sql: &str| -> Result<Vec<String>, StoreError> {
         Ok(query(connection, sql, &refs)?
@@ -45,35 +195,36 @@ pub(crate) fn subjects(
             })
             .collect())
     };
-    let mut subjects = Subjects::default();
-    subjects.issues.extend(column(
+    let mut issues = BTreeSet::new();
+    let mut projects = BTreeSet::new();
+    issues.extend(column(
         "SELECT to_id, from_id FROM dolt_diff_issues(?1, ?2)",
     )?);
-    subjects.issues.extend(column(
+    issues.extend(column(
         "SELECT to_issue, from_issue FROM dolt_diff_labels(?1, ?2)",
     )?);
-    subjects.issues.extend(column(
+    issues.extend(column(
         "SELECT to_source, to_target, from_source, from_target FROM dolt_diff_relations(?1, ?2)",
     )?);
     for table in ["git_landings", "notes"] {
         match column(&format!(
             "SELECT to_issue, from_issue FROM dolt_diff_{table}(?1, ?2)"
         )) {
-            Ok(issues) => subjects.issues.extend(issues),
+            Ok(ids) => issues.extend(ids),
             Err(error) if error.is_missing_table(table) => {}
             Err(error) => return Err(error),
         }
     }
-    subjects.projects.extend(column(
+    projects.extend(column(
         "SELECT to_key, from_key FROM dolt_diff_projects(?1, ?2) \
          WHERE diff_type <> 'modified' OR from_name IS NOT to_name \
          OR from_repository IS NOT to_repository OR from_default_branch IS NOT to_default_branch \
          OR from_moves IS NOT to_moves OR from_extra IS NOT to_extra",
     )?);
-    subjects.projects.extend(column(
+    projects.extend(column(
         "SELECT to_project, from_project FROM dolt_diff_statuses(?1, ?2)",
     )?);
-    Ok(subjects)
+    Ok(Subjects::Legacy { issues, projects })
 }
 
 pub(crate) fn record(
@@ -90,12 +241,39 @@ pub(crate) fn record(
         &[hash.into(), parent.into(), at.into(), message.into()],
     )?;
     let seq = connection.last_insert_rowid();
-    for (project, issue) in subjects.rows() {
-        execute(
-            connection,
-            "INSERT INTO commit_subjects (seq, project, issue) VALUES (?, ?, ?)",
-            &[seq.into(), project.into(), issue.into()],
-        )?;
+    match subjects {
+        Subjects::V6 { issues, projects } => {
+            for &(project_id, issue_id) in issues {
+                execute(
+                    connection,
+                    "INSERT INTO commit_subjects (seq, project_id, issue_id) VALUES (?, ?, ?)",
+                    &[seq.into(), project_id.into(), issue_id.into()],
+                )?;
+            }
+            for &project_id in projects {
+                execute(
+                    connection,
+                    "INSERT INTO commit_subjects (seq, project_id, issue_id) VALUES (?, ?, 0)",
+                    &[seq.into(), project_id.into()],
+                )?;
+            }
+        }
+        Subjects::Legacy { issues, projects } => {
+            for issue in issues {
+                execute(
+                    connection,
+                    "INSERT INTO commit_subjects (seq, project, issue) VALUES (?, ?, ?)",
+                    &[seq.into(), project_of(issue).into(), issue.as_str().into()],
+                )?;
+            }
+            for project in projects {
+                execute(
+                    connection,
+                    "INSERT INTO commit_subjects (seq, project, issue) VALUES (?, ?, '')",
+                    &[seq.into(), project.as_str().into()],
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -141,6 +319,7 @@ pub(crate) fn catch_up(connection: &Connection) -> Result<Vec<Recorded>, StoreEr
         }
         missing.push((hash, message));
     }
+    let v6 = schema_version(connection)? >= 6;
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let outcome = (|| {
         let mut recorded = Vec::new();
@@ -153,14 +332,15 @@ pub(crate) fn catch_up(connection: &Connection) -> Result<Vec<Recorded>, StoreEr
             )?
             .map(|row| Cells(&row).text(0))
             .unwrap_or_default();
-            let subjects = if first {
-                Subjects::default()
+            let decoded = Message::decode(message)?;
+            let schema_crossing = is_v6_migration(&decoded.operation, decoded.reason.as_deref());
+            let subjects = if first || schema_crossing {
+                Subjects::empty(v6)
             } else {
                 subjects(connection, &parent, hash)?
             };
             first = false;
-            let at = Message::decode(message)?.at;
-            record(connection, &parent, hash, message, &at, &subjects)?;
+            record(connection, &parent, hash, message, &decoded.at, &subjects)?;
             recorded.push(Recorded {
                 hash: hash.clone(),
                 message: message.clone(),

@@ -222,7 +222,7 @@ types {
     type = "string"
     maxLength = 20
     pattern = "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$"
-    description = "An issue, such as `ABC-12`. The server gives the id, and it never changes."
+    description = "An issue, such as `ABC-12`. Derived from the project's renamable key and a server-assigned number; old keys of the project still resolve to the current issue id."
   }
   ["ProjectKey"] {
     type = "string"
@@ -566,11 +566,29 @@ types {
     type = "object"
     properties {
       key = module.ref("ProjectKey")
+      oldKeys = array(module.ref("ProjectKey"), null, "Previous keys of this project that still resolve to it.")
       name = string(100, null)
       repository = string(4096, "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.")
       defaultBranch = text("The branch whose commits are merged work.")
       workflow = module.ref("Workflow")
       extra = module.ref("Extra")
+    }
+    required { "key"; "name"; "workflow" }
+  }
+  ["ProjectWriteResult"] {
+    type = "object"
+    properties {
+      key = module.ref("ProjectKey")
+      oldKeys = array(module.ref("ProjectKey"), null, "Previous keys of this project that still resolve to it.")
+      name = string(100, null)
+      repository = string(4096, "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.")
+      defaultBranch = text("The branch whose commits are merged work.")
+      workflow = module.ref("Workflow")
+      extra = module.ref("Extra")
+      takenFrom {
+        ["$ref"] = "#/$defs/ProjectKey"
+        description = "When `dangerously-take-key` took the key from another project, that project's current key."
+      }
     }
     required { "key"; "name"; "workflow" }
   }
@@ -691,6 +709,12 @@ types {
   ["RepositoryBound"] = failure(new Dynamic {
     project = module.ref("ProjectKey")
   }, new Listing { "project" })
+  ["KeyReserved"] = failure(new Dynamic {
+    project = module.ref("ProjectKey")
+  }, new Listing { "project" })
+  ["ClaimsHeld"] = failure(new Dynamic {
+    issues = array(module.ref("IssueId"), null, "The issues of the project that hold a claim.")
+  }, new Listing { "issues" })
   ["BadCursor"] = failure(new Dynamic {}, new Listing {})
   ["NameTaken"] = failure(new Dynamic { view = module.ref("SavedViewId") }, new Listing { "view" })
 }
@@ -805,7 +829,7 @@ capabilities {
   }
 
   ["project.create"] {
-    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyTaken` when a project has the key. Writes nothing into the repository." + projectCommitted
+    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
     audience { "cli"; "socket"; "web" }
     input {
       type = "object"
@@ -816,14 +840,39 @@ capabilities {
         name = string(100, null)
         defaultBranch = string(255, "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.")
         extra = module.ref("Extra")
+        ["dangerously-take-key"] {
+          type = "boolean"
+          ["default"] = false
+          description = "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim."
+        }
       }
       required { "key"; "name" }
     }
-    output = module.ref("Project")
-    failures {
-      ["KeyTaken"] = failure(new Dynamic { project = module.ref("ProjectKey") }, new Listing { "project" })
-      ["RepositoryBound"] = module.ref("RepositoryBound")
+    output = module.ref("ProjectWriteResult")
+    failures { ...failures(new Listing { "KeyReserved"; "RepositoryBound"; "HumanOnly"; "ClaimsHeld" }) }
+  }
+
+  ["project.rename"] {
+    description = "Rename a project's key so every issue id displays the new prefix, keeping the old key reserved for lookups and refs. Only the human (`HumanOnly`), and refused while issues of the project hold a claim (`ClaimsHeld`). `KeyReserved` when another project holds the new key as its current or old key; with `dangerously-take-key`, take the key from that project (refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
+    audience { "cli"; "socket"; "web" }
+    input {
+      type = "object"
+      title = "ProjectRenameInput"
+      additionalProperties = false
+      properties {
+        project = module.ref("ProjectKey")
+        key = module.ref("ProjectKey")
+        ["dangerously-take-key"] {
+          type = "boolean"
+          ["default"] = false
+          description = "Human only. Take the key from another project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim."
+        }
+        reason = reasonSchema
+      }
+      required { "project"; "key" }
     }
+    output = module.ref("ProjectWriteResult")
+    failures { ...failures(new Listing { "NotFound"; "HumanOnly"; "ClaimsHeld"; "KeyReserved" }) }
   }
 
   ["project.update"] {
@@ -870,9 +919,7 @@ capabilities {
         statuses = array(module.ref("Status"), 20, "The statuses that issues are in and that the new workflow drops or puts in another category.")
         issues = array(module.ref("IssueId"), null, null)
       }, new Listing { "statuses"; "issues" })
-      ["ClaimsHeld"] = failure(new Dynamic {
-        issues = array(module.ref("IssueId"), null, "The issues of the project that hold a claim.")
-      }, new Listing { "issues" })
+      ["ClaimsHeld"] = module.ref("ClaimsHeld")
     }
   }
 
@@ -1503,6 +1550,11 @@ capabilities {
         key = string(100, "The project's key. Default: from the folder's name. init checks it as `project.create` does, before it changes anything.")
         name = string(100, "The project's name. Default: its key.")
         ["default-branch"] = string(255, "The branch whose commits are merged work.")
+        ["dangerously-take-key"] {
+          type = "boolean"
+          ["default"] = false
+          description = "Human only. Take the key from a project that currently holds or reserves it."
+        }
         ["dry-run"] {
           type = "boolean"
           description = "Write nothing, and answer what init would do."
@@ -1510,6 +1562,7 @@ capabilities {
       }
     }
     output = commandLineAnswer("WorkspaceInit")
+    failures { ...failures(new Listing { "KeyReserved"; "HumanOnly"; "ClaimsHeld" }) }
   }
 
   ["workspace.init-text"] {

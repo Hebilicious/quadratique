@@ -174,6 +174,7 @@ const OPERATIONS: Readonly<Record<string, string>> = {
   "git.merged": "saw merged the work of",
   "issue.import": "imported from another system",
   "project.create": "created the project",
+  "project.rename": "renamed the project",
   "project.update": "changed the project",
 };
 
@@ -182,6 +183,7 @@ export function operationText(operation: string): string {
 }
 
 const FIELD_NAMES: Readonly<Record<string, string>> = {
+  key: "Key",
   title: "Title",
   status: "Status",
   priority: "Priority",

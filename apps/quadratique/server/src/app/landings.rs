@@ -13,7 +13,9 @@ const MOST_REASON: usize = 500;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Watched {
+    pub id: i64,
     pub key: String,
+    pub old_keys: Vec<String>,
     pub repository: String,
     pub default_branch: String,
     pub known: Option<GitWatch>,
@@ -46,9 +48,11 @@ pub(crate) async fn watched(store: &Store) -> Result<Vec<Watched>, Refused> {
                 .filter_map(|project| Some((project.repository.clone()?, project)))
                 .map(|(repository, project)| {
                     Ok(Watched {
+                        id: project.id,
                         known: view.git_watch(&project.key)?,
                         claims: view.claimed_work(&project.key, &repository)?,
                         key: project.key,
+                        old_keys: project.old_keys,
                         repository,
                         default_branch: project.default_branch,
                     })
@@ -96,6 +100,7 @@ async fn by_issue(
     landed: Vec<Landed>,
 ) -> Result<BTreeMap<String, Vec<IssueLanding>>, Refused> {
     let key = project.key.clone();
+    let old_keys = project.old_keys.clone();
     let claims = project.claims.clone();
     server(store, None)
         .read(AsOf::Now, move |view| {
@@ -117,7 +122,7 @@ async fn by_issue(
                             .filter(|claim| claim.branch == branch)
                             .map(|claim| claim.issue.clone())
                             .collect();
-                        issues.extend(ids::in_branch(&branch, &key));
+                        issues.extend(ids::in_branch_keys(&branch, &key, &old_keys));
                         for issue in issues {
                             let signal = Signal::Branch {
                                 branch: branch.clone(),
@@ -147,7 +152,7 @@ async fn by_issue(
                             "commit {commit}, whose Refs trailer names the issue, landed in {} at {}",
                             place.name, place.tip
                         );
-                        for issue in ids::in_trailers(&refs, &key) {
+                        for issue in ids::in_trailers_keys(&refs, &key, &old_keys) {
                             named.push((
                                 issue,
                                 IssueLanding {

@@ -5,6 +5,7 @@ use super::engine::{Cells, execute, text_param};
 use super::error::StoreError;
 use super::tx::Tx;
 use super::view::View;
+use doltlite::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedViewRecord {
@@ -25,10 +26,21 @@ pub struct SavedViewList {
 impl View<'_> {
     /// The saved views, in their order, with their revision.
     pub fn saved_views(&self) -> Result<SavedViewList, StoreError> {
-        let sql = format!(
-            "SELECT id, name, project, filter FROM {} ORDER BY position",
-            self.table("saved_views")
-        );
+        let sql = if self.is_v6() {
+            format!(
+                "SELECT sv.id, sv.name, COALESCE(p.key, sv.project_key), sv.filter
+                 FROM {} sv
+                 LEFT JOIN {} p ON p.id = sv.project_id
+                 ORDER BY sv.position",
+                self.table("saved_views"),
+                self.table("projects")
+            )
+        } else {
+            format!(
+                "SELECT id, name, project, filter FROM {} ORDER BY position",
+                self.table("saved_views")
+            )
+        };
         let views = self
             .rows(&sql, &[])?
             .iter()
@@ -83,13 +95,25 @@ impl Tx<'_> {
         }
         execute(self.connection, "DELETE FROM saved_views", &[])?;
         for (position, view) in views.iter().enumerate() {
+            let resolved = view
+                .project
+                .as_deref()
+                .map(|key| self.resolve_project_id(key))
+                .transpose()?
+                .flatten();
+            let (project_id, project_key) = match (resolved, view.project.as_deref()) {
+                (Some(id), _) => (id.into(), Value::Null),
+                (None, Some(key)) => (Value::Null, text_param(Some(key))),
+                (None, None) => (Value::Null, Value::Null),
+            };
             execute(
                 self.connection,
-                "INSERT INTO saved_views (id, name, project, filter, position) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO saved_views (id, name, project_id, project_key, filter, position) VALUES (?, ?, ?, ?, ?, ?)",
                 &[
                     view.id.as_str().into(),
                     view.name.as_str().into(),
-                    text_param(view.project.as_deref()),
+                    project_id,
+                    project_key,
                     view.filter.as_str().into(),
                     (position as i64).into(),
                 ],

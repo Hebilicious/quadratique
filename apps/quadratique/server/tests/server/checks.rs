@@ -146,6 +146,7 @@ impl Board {
                     .collect(),
                 moves: moves(checks),
             },
+            ..Project::default()
         };
         store
             .write(Call::new(author(), "project.create"), move |tx| {

@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use acid_cat_core::{App, CallFailure, Kind, RunResult, fail_call};
 use quadratique_server::catalog::{
-    FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings as StartFailure, FailureNoUi,
-    ServerStartInput, WorkspaceInitTextInputFile, mcp_serve, program_upgrade, server_pair,
-    server_sign_out, server_start, server_status, server_stop, workspace_init, workspace_init_text,
+    FailureAlreadyRunningOrPortInUseOrRunsWithOtherSettings as StartFailure,
+    FailureClaimsHeldOrHumanOnlyOrKeyReserved as InitFailure, FailureNoUi, ServerStartInput,
+    WorkspaceInitTextInputFile, mcp_serve, program_upgrade, server_pair, server_sign_out,
+    server_start, server_status, server_stop, workspace_init, workspace_init_text,
 };
 use quadratique_server::domain::Binding;
 use quadratique_server::server::{self, Paths, ProxyOrigin, ServerError, Ui};
@@ -34,9 +35,9 @@ pub fn capabilities(app: App<()>) -> App<()> {
         server_sign_out()
             .run(|(), _| async { answered(server_command(ServerCommand::SignOut).await) }),
     )
-    .capability(
-        workspace_init().run(|input, _| async move { answered(crate::init::init(input).await) }),
-    )
+    .capability(workspace_init().run(|input, _| async move {
+        answered_or_failed::<_, InitFailure>(crate::init::init(input).await)
+    }))
     .capability(workspace_init_text().run(|input, _| async move {
         let name = match input.file {
             WorkspaceInitTextInputFile::SKILLMd => "SKILL.md",

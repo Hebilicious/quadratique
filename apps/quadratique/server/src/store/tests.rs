@@ -18,6 +18,7 @@ fn project(key: &str) -> Project {
             }],
             moves: r#"{"claim":"todo","review":"todo","merge":"todo","release":"todo"}"#.into(),
         },
+        ..Project::default()
     }
 }
 
@@ -102,20 +103,17 @@ async fn a_store_made_before_notes_were_a_list_keeps_its_notes_text_as_the_first
     let path = directory.path().join("workspace.db");
     let store =
         Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
-    create(&store, "DEM").await.expect("the project");
+    legacy_create(&store, "DEM").await;
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
         .write(Call::new(author, "issue.create"), |tx| {
-            tx.create_issue(&NewIssue {
-                project: "DEM".into(),
-                title: "Old issue".into(),
-                status: "todo".into(),
-                created_by: r#"{"kind":"human","name":"sam"}"#.into(),
-                ..NewIssue::default()
-            })?;
             tx.connection.execute_batch(
-                "DROP TABLE notes; UPDATE issues SET notes = 'Written before the list.'; \
-                 PRAGMA user_version = 0",
+                "UPDATE projects SET next_number = 2 WHERE key = 'DEM'; \
+                 INSERT INTO issues (id, project, number, title, status, priority, sort_order, \
+                 notes, created_by, created_at, updated_at) \
+                 VALUES ('DEM-1', 'DEM', 1, 'Old issue', 'todo', 0, 1.0, 'Written before the list.', \
+                 '{\"kind\":\"human\",\"name\":\"sam\"}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'); \
+                 DROP TABLE notes; PRAGMA user_version = 0",
             )?;
             Ok::<_, StoreError>(())
         })
@@ -143,26 +141,16 @@ async fn a_store_made_before_notes_were_a_list_keeps_its_notes_text_as_the_first
 async fn a_store_made_before_findings_opens_with_issues_that_have_no_source_and_takes_one() {
     let directory = tempfile::tempdir().expect("a temporary directory");
     let path = directory.path().join("workspace.db");
-    let store = Store::open(&path).expect("the store opens");
-    create(&store, "DEM").await.expect("the project");
-    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
-    store
-        .write(Call::new(author, "issue.create"), |tx| {
-            tx.create_issue(&NewIssue {
-                project: "DEM".into(),
-                title: "Old issue".into(),
-                status: "todo".into(),
-                created_by: r#"{"kind":"human","name":"sam"}"#.into(),
-                ..NewIssue::default()
-            })?;
-            tx.connection.execute_batch(
-                "DROP TABLE sources; DROP TABLE imported_links; DROP TABLE imported_relations; \
-                 PRAGMA user_version = 0",
-            )?;
-            Ok::<_, StoreError>(())
-        })
-        .await
-        .expect("an issue as a store before the change wrote it");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_STABLE_IDS)).expect("the store opens");
+    legacy_create(&store, "DEM").await;
+    legacy_issue(&store, "DEM", "Old issue").await;
+    raw(
+        &store,
+        "DROP TABLE sources; DROP TABLE imported_links; DROP TABLE imported_relations; \
+         PRAGMA user_version = 0",
+    )
+    .await;
     let before = store
         .read(AsOf::Now, |view| view.history(&Subject::Board, None, 1))
         .await
@@ -213,8 +201,89 @@ fn first_migrations(count: usize) -> &'static [super::migrate::Migration] {
     &super::migrate::MIGRATIONS[..count]
 }
 
-/// The schema version of the saved views migration.
 const SAVED_VIEWS: usize = 2;
+const BEFORE_STABLE_IDS: usize = 5;
+
+fn insert_legacy_project(
+    connection: &doltlite::Connection,
+    project: &Project,
+) -> Result<(), StoreError> {
+    super::engine::execute(
+        connection,
+        "INSERT INTO projects (key, name, repository, default_branch, moves, extra) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+        &[
+            project.key.as_str().into(),
+            project.name.as_str().into(),
+            super::engine::text_param(project.repository.as_deref()),
+            project.default_branch.as_str().into(),
+            project.workflow.moves.as_str().into(),
+            project.extra.as_str().into(),
+        ],
+    )?;
+    for (position, status) in project.workflow.statuses.iter().enumerate() {
+        super::engine::execute(
+            connection,
+            "INSERT INTO statuses (project, key, name, category, position) VALUES (?, ?, ?, ?, ?)",
+            &[
+                project.key.as_str().into(),
+                status.key.as_str().into(),
+                status.name.as_str().into(),
+                status.category.as_str().into(),
+                (position as i64).into(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+async fn legacy_create(store: &Store, key: &str) {
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    let project = project(key);
+    store
+        .write(Call::new(author, "project.create"), move |tx| {
+            insert_legacy_project(tx.connection, &project)
+        })
+        .await
+        .expect("the legacy project");
+}
+
+async fn legacy_issue(store: &Store, project: &str, title: &str) -> String {
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    let project = project.to_owned();
+    let title = title.to_owned();
+    store
+        .write(Call::new(author, "issue.create"), move |tx| {
+            let row = tx
+                .row(
+                    "UPDATE projects SET next_number = next_number + 1 WHERE key = ? RETURNING next_number - 1",
+                    &[project.as_str().into()],
+                )?
+                .expect("the legacy project row");
+            let number = super::engine::Cells(&row).int(0);
+            let id = format!("{project}-{number}");
+            let now = tx.now().to_owned();
+            super::engine::execute(
+                tx.connection,
+                "INSERT INTO issues (id, project, number, title, status, priority, sort_order, \
+                 created_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'todo', 0, ?, ?, ?, ?)",
+                &[
+                    id.as_str().into(),
+                    project.as_str().into(),
+                    number.into(),
+                    title.as_str().into(),
+                    (number as f64).into(),
+                    r#"{"kind":"human","name":"sam"}"#.into(),
+                    now.as_str().into(),
+                    now.as_str().into(),
+                ],
+            )?;
+            Ok::<_, StoreError>(id)
+        })
+        .await
+        .expect("the legacy issue")
+        .value
+}
 
 async fn issue(store: &Store, title: &str) {
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
@@ -267,9 +336,9 @@ async fn a_store_made_before_schema_versions_is_adopted_and_migrated_to_the_curr
     let path = directory.path().join("workspace.db");
     let store =
         Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
-    create(&store, "DEM").await.expect("the project");
-    issue(&store, "First").await;
-    issue(&store, "Second").await;
+    legacy_create(&store, "DEM").await;
+    legacy_issue(&store, "DEM", "First").await;
+    legacy_issue(&store, "DEM", "Second").await;
     raw(&store, "DROP TABLE git_upstream; PRAGMA user_version = 0").await;
     drop(store);
 
@@ -410,10 +479,7 @@ async fn an_issue_and_its_history_read_as_of_a_commit_before_a_new_column() {
         .read(AsOf::Commit(before.clone()), move |view| {
             let issue = view.issue("DEM-1")?.expect("the issue then");
             let mood = view.row(
-                &format!(
-                    "SELECT mood FROM {} WHERE id = 'DEM-1'",
-                    view.table("issues")
-                ),
+                &format!("SELECT mood FROM {} WHERE id = 1", view.table("issues")),
                 &[],
             )?;
             let history = view.history(&Subject::Issue("DEM-1".into()), None, 10)?;
@@ -471,7 +537,7 @@ async fn a_commit_an_older_binary_left_unindexed_reaches_the_history_when_the_st
     let path = directory.path().join("workspace.db");
     let store =
         Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
-    create(&store, "DEM").await.expect("the project");
+    legacy_create(&store, "DEM").await;
     drop(store);
     commit_outside_the_store(
         &path,
@@ -502,7 +568,7 @@ async fn a_migration_commit_comes_after_its_parent_even_when_the_clock_is_behind
     let path = directory.path().join("workspace.db");
     let store =
         Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES)).expect("the store opens");
-    create(&store, "DEM").await.expect("the project");
+    legacy_create(&store, "DEM").await;
     drop(store);
     let future = "2999-01-01T00:00:00.000Z";
     commit_outside_the_store(
@@ -677,24 +743,20 @@ async fn a_store_of_the_previous_schema_takes_saved_views_in_one_store_commit_an
     let path = directory.path().join("workspace.db");
     let store = Store::open_with(&path, first_migrations(SAVED_VIEWS - 1))
         .expect("a store before saved views");
-    create(&store, "DEM").await.expect("the project");
-    issue(&store, "Before saved views").await;
-    issue(&store, "Claimed before saved views").await;
+    legacy_create(&store, "DEM").await;
+    legacy_issue(&store, "DEM", "Before saved views").await;
+    legacy_issue(&store, "DEM", "Claimed before saved views").await;
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
         .write(Call::new(author.clone(), "issue.update"), |tx| {
-            tx.add_note(
-                "DEM-1",
-                "A note before the migration",
-                r#"{"kind":"human","name":"sam"}"#,
+            tx.connection.execute_batch(
+                "INSERT INTO notes (issue, number, text, author, at) \
+                 VALUES ('DEM-1', 1, 'A note before the migration', '{\"kind\":\"human\",\"name\":\"sam\"}', '2026-01-01T00:00:00Z'); \
+                 UPDATE issues SET claim_holder = '{\"kind\":\"agent\",\"name\":\"fixer\"}', \
+                 claim_key = 'fixer', claim_branch = 'fix', claim_worktree = '/code/fix', \
+                 claim_since = '2026-01-01T00:00:00Z' WHERE id = 'DEM-2';",
             )?;
-            tx.take_claim(
-                "DEM-2",
-                r#"{"kind":"agent","name":"fixer"}"#,
-                "fixer",
-                "fix",
-                "/code/fix",
-            )
+            Ok::<_, StoreError>(())
         })
         .await
         .expect("a note and a claim");
@@ -800,17 +862,16 @@ async fn a_store_with_saved_views_loses_the_table_of_browser_imports_in_one_stor
     let path = directory.path().join("workspace.db");
     let store =
         Store::open_with(&path, first_migrations(SAVED_VIEWS)).expect("a store with saved views");
-    create(&store, "DEM").await.expect("the project");
+    legacy_create(&store, "DEM").await;
     let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
     store
         .write(Call::new(author, "view.save"), |tx| {
-            let id = tx.new_saved_view_id()?;
-            tx.replace_saved_views(&[super::SavedViewRecord {
-                id,
-                name: "Ready".into(),
-                project: Some("DEM".into()),
-                filter: "ready=true".into(),
-            }])
+            tx.connection.execute_batch(
+                "INSERT INTO saved_views (id, name, project, filter, position) \
+                 VALUES ('v1', 'Ready', 'DEM', 'ready=true', 0); \
+                 UPDATE saved_view_state SET next_id = 2, revision = 1;",
+            )?;
+            Ok::<_, StoreError>(())
         })
         .await
         .expect("a saved view");
@@ -905,7 +966,7 @@ async fn saved_view_ids_are_never_given_twice() {
 async fn retitle(store: &Store, times: usize) {
     for time in 0..times {
         let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
-        let sql = format!("UPDATE issues SET title = 'Title {time}' WHERE id = 'DEM-1'");
+        let sql = format!("UPDATE issues SET title = 'Title {time}' WHERE id = 1");
         store
             .write(Call::new(author, "test.retitle"), move |tx| {
                 tx.connection.execute_batch(&sql).map_err(StoreError::from)
@@ -1043,7 +1104,7 @@ async fn a_read_that_runs_during_a_collection_answers_from_its_snapshot_and_the_
                         let then = view
                             .row(
                                 &format!(
-                                    "SELECT title FROM dolt_at_issues('{created}') WHERE id = 'DEM-1'"
+                                    "SELECT title FROM dolt_at_issues('{created}') WHERE id = 1"
                                 ),
                                 &[],
                             )?
@@ -1101,10 +1162,10 @@ async fn the_imported_issues_migration_renames_the_import_tables_and_keeps_every
     let path = directory.path().join("workspace.db");
     let store = Store::open_with(&path, first_migrations(BEFORE_IMPORTED_ISSUES))
         .expect("a store of the previous schema");
-    create(&store, "DEM").await.expect("the project");
-    issue(&store, "Imported").await;
-    issue(&store, "Blocked").await;
-    issue(&store, "By hand").await;
+    legacy_create(&store, "DEM").await;
+    legacy_issue(&store, "DEM", "Imported").await;
+    legacy_issue(&store, "DEM", "Blocked").await;
+    legacy_issue(&store, "DEM", "By hand").await;
     raw(
         &store,
         "INSERT INTO sources (issue, project, tool, key, decision) VALUES ('DEM-1', 'DEM', 'linter', 'K1', 1); \
@@ -1507,7 +1568,7 @@ async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after
     store
         .write(Call::new(author, "project.create"), move |tx| {
             for project in &projects {
-                tx.create_project(project)?;
+                insert_legacy_project(tx.connection, project)?;
             }
             Ok::<_, StoreError>(())
         })
@@ -1552,4 +1613,118 @@ async fn the_checks_move_migration_gives_done_only_to_a_workflow_with_done_after
             ),
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_stable_ids_migration_gives_projects_and_issues_stable_ids_and_keeps_every_record() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let path = directory.path().join("workspace.db");
+    let store =
+        Store::open_with(&path, first_migrations(BEFORE_STABLE_IDS)).expect("the store opens");
+    legacy_create(&store, "DEM").await;
+    legacy_create(&store, "SEC").await;
+    legacy_issue(&store, "DEM", "Root").await;
+    legacy_issue(&store, "DEM", "Child").await;
+    legacy_issue(&store, "DEM", "Landed").await;
+    legacy_issue(&store, "SEC", "Other").await;
+    raw(
+        &store,
+        "UPDATE issues SET parent = 'DEM-1', \
+         claim_holder = '{\"kind\":\"agent\",\"name\":\"fixer\"}', \
+         claim_key = 'fixer', claim_branch = 'dem-2-fix', claim_worktree = '/w/fix', \
+         claim_since = '2026-01-01T00:00:00Z' WHERE id = 'DEM-2'; \
+         INSERT INTO notes (issue, number, text, author, at) VALUES ('DEM-1', 1, 'First note', '{\"kind\":\"human\",\"name\":\"sam\"}', '2026-01-01T00:00:00Z'); \
+         INSERT INTO labels (issue, label) VALUES ('DEM-1', 'bug'), ('DEM-2', 'ui'); \
+         INSERT INTO relations (source, kind, target) VALUES ('DEM-1', 'blocks', 'DEM-2'); \
+         INSERT INTO sources (issue, project, name, key, finished_evidence) VALUES ('DEM-1', 'DEM', 'linter', 'L1', 'fixed'); \
+         INSERT INTO imported_links (issue, kind, id) VALUES ('DEM-1', 'fact', 'rule.1'); \
+         INSERT INTO imported_relations (source, kind, target) VALUES ('DEM-1', 'blocks', 'DEM-2'); \
+         INSERT INTO git_landings (issue, git_commit, project, branch, landed_in) VALUES ('DEM-3', 'c0ffee1', 'DEM', 'dem-3-work', 'main0'); \
+         INSERT INTO held_merges (issue) VALUES ('DEM-2'); \
+         INSERT INTO saved_views (id, name, project, filter, position) VALUES ('v1', 'Demo', 'DEM', 'ready=true', 0), ('v2', 'Ghost', 'NOPE', '', 1); \
+         UPDATE saved_view_state SET next_id = 3, revision = 1; \
+         INSERT INTO git_watch (project, repository, default_branch, tip) VALUES ('DEM', '/r/.git', 'main', 'tip1'); \
+         INSERT INTO git_upstream (project, tip) VALUES ('DEM', 'up1'); \
+         INSERT INTO git_work (project, branch, tip) VALUES ('DEM', 'dem-2-fix', 'tip2'); \
+         INSERT INTO claim_starts (issue, claim_key, since, repository, tip) VALUES ('DEM-2', 'fixer', '2026-01-01T00:00:00Z', '/r/.git', 'start1')",
+    )
+    .await;
+    drop(store);
+
+    let store = Store::open(&path).expect("the v5 store migrates to v6");
+
+    let (version, _, _) = version_and_head(&store).await;
+    assert_eq!(version, super::SCHEMA_VERSION);
+    let author = Author::new(r#"{"kind":"human","name":"sam"}"#).expect("an author");
+    store
+        .write(Call::new(author.clone(), "project.rename"), |tx| {
+            tx.rename_project("DEM", "PRD", false)
+        })
+        .await
+        .expect("DEM renames to PRD");
+    let mut replacement = project("DEM");
+    replacement.name = "New DEM".into();
+    store
+        .write(Call::new(author, "project.create"), move |tx| {
+            tx.create_project_taking_key(&replacement, true)
+        })
+        .await
+        .expect("a new project takes the old key DEM");
+
+    let checked = store
+        .read(AsOf::Now, |view| {
+            let prd = view.project("PRD")?.expect("PRD");
+            let dem1 = view.issue("PRD-1")?.expect("PRD-1");
+            let dem2 = view.issue("PRD-2")?.expect("PRD-2");
+            let notes = view.notes("PRD-1", 10)?;
+            let relations = view.relations("PRD-1")?;
+            let landings = view.landings_of("PRD-3")?;
+            let held = view.held_merges()?;
+            let source = view.source("PRD-1")?.expect("source");
+            let links = view.imported_links("PRD-1")?;
+            let imported_rels = view.imported_relations("PRD", "linter")?;
+            let watch = view.git_watch("PRD")?.expect("git_watch");
+            let claimed = view.claimed_work("PRD", "/r/.git")?;
+            let views = view.saved_views()?;
+            let history = view.history(&Subject::Project("PRD".into()), None, 50)?;
+            Ok::<_, StoreError>((
+                prd.key,
+                dem1.labels,
+                dem2.parent,
+                dem2.claim.expect("claim").branch,
+                notes.len(),
+                relations.len(),
+                landings.len(),
+                held,
+                source.key,
+                links.len(),
+                imported_rels,
+                watch.upstream,
+                claimed,
+                views.views,
+                history.items.len(),
+            ))
+        })
+        .await
+        .expect("every migrated table reads after rename and key takeover");
+    assert_eq!(checked.0, "PRD");
+    assert_eq!(checked.1, ["bug"]);
+    assert_eq!(checked.2.as_deref(), Some("PRD-1"));
+    assert_eq!(checked.3, "dem-2-fix");
+    assert_eq!(checked.4, 1);
+    assert_eq!(checked.5, 1);
+    assert_eq!(checked.6, 1);
+    assert_eq!(checked.7, ["PRD-2"]);
+    assert_eq!(checked.8, "L1");
+    assert_eq!(checked.9, 1);
+    assert_eq!(
+        checked.10,
+        [("PRD-1".to_owned(), "blocks".to_owned(), "PRD-2".to_owned())]
+    );
+    assert_eq!(checked.11.as_deref(), Some("up1"));
+    assert_eq!(checked.12.len(), 1);
+    assert_eq!(checked.12[0].issue, "PRD-2");
+    assert_eq!(checked.13[0].project.as_deref(), Some("PRD"));
+    assert_eq!(checked.13[1].project.as_deref(), Some("NOPE"));
+    assert!(checked.14 >= 5, "{}", checked.14);
 }

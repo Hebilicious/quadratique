@@ -55,6 +55,8 @@ type Computed = BTreeMap<String, IssueSummary>;
 struct Follower {
     context: Arc<Context>,
     input: IssueChangedInput,
+    resolved_issue: Option<String>,
+    resolved_project: Option<String>,
     commits: broadcast::Receiver<Commit>,
     max_age_ms: Option<u64>,
     phase: Phase,
@@ -89,6 +91,8 @@ fn follow(
     let follower = Follower {
         commits,
         context,
+        resolved_issue: input.issue.clone(),
+        resolved_project: input.project.clone(),
         input,
         max_age_ms: subscription.max_age_ms(),
         phase: Phase::Initial {
@@ -229,12 +233,36 @@ impl Follower {
     async fn occurrence(&mut self, mark: &Mark) -> Result<Option<Payload>, Refused> {
         let caller = self.context.caller.clone();
         let hash = mark.hash.clone();
-        let (changes, previous, after) = self
+        let input_issue = self.input.issue.clone();
+        let input_project = self.input.project.clone();
+        let (changes, previous, after, resolved_issue, resolved_project) = self
             .read(AsOf::Commit(hash.clone()), move |view| {
                 let (changes, previous) = changes_of(view, &hash)?;
-                Ok((changes, previous, computed(view, &caller)?))
+                let resolved_issue = match &input_issue {
+                    Some(id) => view
+                        .issue(id)?
+                        .map(|record| record.id)
+                        .or_else(|| Some(id.clone())),
+                    None => None,
+                };
+                let resolved_project = match &input_project {
+                    Some(key) => view
+                        .project(key)?
+                        .map(|project| project.key)
+                        .or_else(|| Some(key.clone())),
+                    None => None,
+                };
+                Ok((
+                    changes,
+                    previous,
+                    computed(view, &caller)?,
+                    resolved_issue,
+                    resolved_project,
+                ))
             })
             .await?;
+        self.resolved_issue = resolved_issue;
+        self.resolved_project = resolved_project;
         let before = match self.computed.take() {
             Some((commit, computed)) if previous.as_ref() == Some(&commit) => computed,
             _ => self.computed_at(previous).await?,
@@ -256,7 +284,11 @@ impl Follower {
         };
         let mut fields: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
         let mut projects: BTreeSet<String> = BTreeSet::new();
+        let mut key_changed = false;
         for change in changes {
+            if change.issue.is_none() && change.fields.iter().any(|field| field.field == "key") {
+                key_changed = true;
+            }
             match &change.issue {
                 Some(issue) => fields
                     .entry(issue)
@@ -301,7 +333,7 @@ impl Follower {
             })
             .filter(|changed| self.wants_issue(&changed.issue))
             .collect();
-        let projects: Vec<String> = match (&self.input.issue, &self.input.project) {
+        let projects: Vec<String> = match (&self.resolved_issue, &self.resolved_project) {
             (Some(_), _) => Vec::new(),
             (None, Some(project)) => projects.into_iter().filter(|key| key == project).collect(),
             (None, None) => projects.into_iter().collect(),
@@ -309,7 +341,7 @@ impl Follower {
         if issues.is_empty() && projects.is_empty() {
             return Ok(None);
         }
-        let cut = (issues.len() > MOST_ISSUES).then_some(true);
+        let cut = (key_changed || issues.len() > MOST_ISSUES).then_some(true);
         issues.truncate(MOST_ISSUES);
         Ok(Some(Payload {
             commit: mark.hash.clone(),
@@ -324,10 +356,11 @@ impl Follower {
     }
 
     fn wants_issue(&self, issue: &IssueSummary) -> bool {
-        self.input.issue.as_ref().is_none_or(|id| *id == issue.id)
+        self.resolved_issue
+            .as_ref()
+            .is_none_or(|id| *id == issue.id)
             && self
-                .input
-                .project
+                .resolved_project
                 .as_ref()
                 .is_none_or(|key| *key == issue.project)
     }

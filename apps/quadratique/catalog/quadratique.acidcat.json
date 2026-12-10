@@ -342,6 +342,21 @@
       ],
       "type": "object"
     },
+    "ClaimsHeld": {
+      "properties": {
+        "issues": {
+          "description": "The issues of the project that hold a claim.",
+          "items": {
+            "$ref": "#/$defs/IssueId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "issues"
+      ],
+      "type": "object"
+    },
     "CommitHash": {
       "description": "A database commit, by its hash: whole, or its first 7 or more hex digits.",
       "pattern": "^[0-9a-f]{7,64}$",
@@ -676,7 +691,7 @@
       "type": "object"
     },
     "IssueId": {
-      "description": "An issue, such as `ABC-12`. The server gives the id, and it never changes.",
+      "description": "An issue, such as `ABC-12`. Derived from the project's renamable key and a server-assigned number; old keys of the project still resolve to the current issue id.",
       "maxLength": 20,
       "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$",
       "type": "string"
@@ -803,6 +818,17 @@
       },
       "required": [
         "issue"
+      ],
+      "type": "object"
+    },
+    "KeyReserved": {
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/ProjectKey"
+        }
+      },
+      "required": [
+        "project"
       ],
       "type": "object"
     },
@@ -984,6 +1010,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "oldKeys": {
+          "description": "Previous keys of this project that still resolve to it.",
+          "items": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "type": "array"
+        },
         "repository": {
           "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
           "maxLength": 4096,
@@ -1006,6 +1039,51 @@
       "maxLength": 10,
       "pattern": "^[A-Z][A-Z0-9]{1,9}$",
       "type": "string"
+    },
+    "ProjectWriteResult": {
+      "properties": {
+        "defaultBranch": {
+          "description": "The branch whose commits are merged work.",
+          "type": "string"
+        },
+        "extra": {
+          "$ref": "#/$defs/Extra"
+        },
+        "key": {
+          "$ref": "#/$defs/ProjectKey"
+        },
+        "name": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "oldKeys": {
+          "description": "Previous keys of this project that still resolve to it.",
+          "items": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "type": "array"
+        },
+        "repository": {
+          "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": "string"
+        },
+        "takenFrom": {
+          "$ref": "#/$defs/ProjectKey",
+          "description": "When `dangerously-take-key` took the key from another project, that project's current key."
+        },
+        "workflow": {
+          "$ref": "#/$defs/Workflow"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "workflow"
+      ],
+      "type": "object"
     },
     "Relation": {
       "properties": {
@@ -3006,7 +3084,7 @@
       }
     },
     "project.create": {
-      "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyTaken` when a project has the key. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+      "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
       "audience": [
         "cli",
         "socket",
@@ -3015,6 +3093,11 @@
       "input": {
         "additionalProperties": false,
         "properties": {
+          "dangerously-take-key": {
+            "default": false,
+            "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.",
+            "type": "boolean"
+          },
           "defaultBranch": {
             "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.",
             "maxLength": 255,
@@ -3041,19 +3124,17 @@
         "type": "object"
       },
       "output": {
-        "$ref": "#/$defs/Project"
+        "$ref": "#/$defs/ProjectWriteResult"
       },
       "failures": {
-        "KeyTaken": {
-          "properties": {
-            "project": {
-              "$ref": "#/$defs/ProjectKey"
-            }
-          },
-          "required": [
-            "project"
-          ],
-          "type": "object"
+        "ClaimsHeld": {
+          "$ref": "#/$defs/ClaimsHeld"
+        },
+        "HumanOnly": {
+          "$ref": "#/$defs/HumanOnly"
+        },
+        "KeyReserved": {
+          "$ref": "#/$defs/KeyReserved"
         },
         "RepositoryBound": {
           "$ref": "#/$defs/RepositoryBound"
@@ -3083,6 +3164,59 @@
         "type": "object"
       },
       "readOnly": true
+    },
+    "project.rename": {
+      "description": "Rename a project's key so every issue id displays the new prefix, keeping the old key reserved for lookups and refs. Only the human (`HumanOnly`), and refused while issues of the project hold a claim (`ClaimsHeld`). `KeyReserved` when another project holds the new key as its current or old key; with `dangerously-take-key`, take the key from that project (refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+      "audience": [
+        "cli",
+        "socket",
+        "web"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "dangerously-take-key": {
+            "default": false,
+            "description": "Human only. Take the key from another project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.",
+            "type": "boolean"
+          },
+          "key": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "project": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "reason": {
+            "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "key"
+        ],
+        "title": "ProjectRenameInput",
+        "type": "object"
+      },
+      "output": {
+        "$ref": "#/$defs/ProjectWriteResult"
+      },
+      "failures": {
+        "ClaimsHeld": {
+          "$ref": "#/$defs/ClaimsHeld"
+        },
+        "HumanOnly": {
+          "$ref": "#/$defs/HumanOnly"
+        },
+        "KeyReserved": {
+          "$ref": "#/$defs/KeyReserved"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        }
+      }
     },
     "project.update": {
       "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
@@ -3138,19 +3272,7 @@
       },
       "failures": {
         "ClaimsHeld": {
-          "properties": {
-            "issues": {
-              "description": "The issues of the project that hold a claim.",
-              "items": {
-                "$ref": "#/$defs/IssueId"
-              },
-              "type": "array"
-            }
-          },
-          "required": [
-            "issues"
-          ],
-          "type": "object"
+          "$ref": "#/$defs/ClaimsHeld"
         },
         "DuplicateStatus": {
           "properties": {
@@ -3699,6 +3821,11 @@
       "input": {
         "additionalProperties": false,
         "properties": {
+          "dangerously-take-key": {
+            "default": false,
+            "description": "Human only. Take the key from a project that currently holds or reserves it.",
+            "type": "boolean"
+          },
           "default-branch": {
             "description": "The branch whose commits are merged work.",
             "maxLength": 255,
@@ -3728,6 +3855,17 @@
       "output": {
         "title": "WorkspaceInit",
         "type": "object"
+      },
+      "failures": {
+        "ClaimsHeld": {
+          "$ref": "#/$defs/ClaimsHeld"
+        },
+        "HumanOnly": {
+          "$ref": "#/$defs/HumanOnly"
+        },
+        "KeyReserved": {
+          "$ref": "#/$defs/KeyReserved"
+        }
       }
     },
     "workspace.init-text": {
