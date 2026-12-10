@@ -72,6 +72,7 @@ __all__ = [
     "new_issue",
     "prepare_repo",
     "release",
+    "reset_workspace",
     "rewrite",
     "rewritten",
     "seed",
@@ -129,19 +130,31 @@ def prepare_repo(sb: Sandbox, repo: Path) -> None:
     tally.git(repo, "remote", "add", "origin", f"https://github.com/qeval/{slug}.git", env=sb.env())
 
 
-def setup(sb: Sandbox, repo: Path) -> None:
-    url, token_file, _ = _cf_env()
-    quadratique.q(sb, repo, "login", "--url", url, "--token-file", str(token_file), record=True)
+def reset_workspace(
+    sb: Sandbox,
+    cwd: Path,
+    url: str,
+    token_file: Path,
+    *,
+    record: bool = False,
+) -> None:
+    quadratique.q(sb, cwd, "login", "--url", url, "--token-file", str(token_file), record=record)
     ws_env = {"QUADRATIQUE_WORKSPACE": url}
-    verify = quadratique.qj(sb, repo, "store", "verify", env=ws_env)
+    verify = quadratique.qj(sb, cwd, "store", "verify", env=ws_env)
     schema_version = int(verify["schemaVersion"])
     sb.run(
         ["quadratique", "store", "import", "--force", "--input", "-"],
-        cwd=repo,
+        cwd=cwd,
         extra=ws_env,
         stdin=empty_bundle_jsonl(schema_version),
         record=False,
     )
+
+
+def setup(sb: Sandbox, repo: Path) -> None:
+    url, token_file, _ = _cf_env()
+    reset_workspace(sb, repo, url, token_file, record=True)
+    ws_env = {"QUADRATIQUE_WORKSPACE": url}
     quadratique.q(sb, repo, "init", "--key", "TAL", "--name", "tally", env=ws_env, record=True)
 
 

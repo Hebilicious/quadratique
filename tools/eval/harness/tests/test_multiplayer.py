@@ -57,7 +57,7 @@ class TestMultiplayerHelpers(unittest.TestCase):
                 "issue": "TAL-1",
                 "at": "2026-12-10T10:00:00Z",
                 "author": {"name": "alice", "principal": {"kind": "user", "id": "usr_alice"}},
-                "fields": [{"field": "claim", "after": {"holder": "alice"}}],
+                "fields": [{"field": "claim", "after": json.dumps({"holder": "alice", "machine": "m-alice"})}],
             },
             {
                 "issue": "TAL-1",
@@ -69,11 +69,27 @@ class TestMultiplayerHelpers(unittest.TestCase):
                 "issue": "TAL-1",
                 "at": "2026-12-10T10:02:00Z",
                 "author": {"name": "bob", "principal": {"kind": "user", "id": "usr_bob"}},
-                "fields": [{"field": "claim", "after": {"holder": "bob"}}],
+                "fields": [{"field": "claim", "after": {"holder": "bob", "machine": "m-bob"}}],
+            },
+            {
+                "issue": "TAL-1",
+                "at": "2026-12-10T10:03:00Z",
+                "author": {"name": "quadratique"},
+                "fields": [{"field": "claim", "after": None}],
+            },
+            {
+                "issue": "TAL-1",
+                "at": "2026-12-10T10:04:00Z",
+                "author": {"name": "carol", "principal": {"kind": "user", "id": "usr_carol"}},
+                "fields": [{"field": "claim", "after": json.dumps({"holder": "carol", "machine": "m-carol"})}],
             },
         ]
         clean_records = multiplayer.history_take_records(clean_history)
-        self.assertEqual(len(clean_records), 3)
+        self.assertEqual(len(clean_records), 5)
+        self.assertEqual(
+            {r["machine"] for r in clean_records if r["event"] == "take"},
+            {"m-alice", "m-bob", "m-carol"},
+        )
         self.assertEqual(multiplayer.check_history_double_claims(clean_records), [])
 
         overlapping_history = [
@@ -86,16 +102,29 @@ class TestMultiplayerHelpers(unittest.TestCase):
             {
                 "issue": "TAL-2",
                 "at": "2026-12-10T10:00:05Z",
+                "author": {"name": "bob", "principal": {"kind": "user", "id": "usr_bob"}},
+                "fields": [{"field": "claim", "after": {"holder": "bob"}}],
+            },
+            {
+                "issue": "TAL-2",
+                "at": "2026-12-10T10:00:10Z",
+                "author": {"name": "alice", "principal": {"kind": "user", "id": "usr_alice"}},
+                "fields": [{"field": "claim", "after": None}],
+            },
+            {
+                "issue": "TAL-2",
+                "at": "2026-12-10T10:00:15Z",
                 "author": {"name": "carol", "principal": {"kind": "user", "id": "usr_carol"}},
                 "fields": [{"field": "claim", "after": {"holder": "carol"}}],
             },
         ]
         overlap_records = multiplayer.history_take_records(overlapping_history)
         doubles = multiplayer.check_history_double_claims(overlap_records)
-        self.assertEqual(len(doubles), 1)
-        self.assertEqual(doubles[0]["issue"], "TAL-2")
-        self.assertEqual(doubles[0]["second"], "usr_carol")
+        self.assertEqual(len(doubles), 2)
+        self.assertEqual(doubles[0]["second"], "usr_bob")
         self.assertEqual(doubles[0]["held_by"], ["usr_alice"])
+        self.assertEqual(doubles[1]["second"], "usr_carol")
+        self.assertEqual(doubles[1]["held_by"], ["usr_bob"])
 
     def test_render_markdown_includes_phase1_and_phase2(self) -> None:
         sample = {
@@ -144,6 +173,14 @@ class TestMultiplayerHelpers(unittest.TestCase):
 
 
 class TestLocalHostedMultiplayer(unittest.TestCase):
+    def test_local_hosted_enter_cleans_up_on_failure(self) -> None:
+        host = multiplayer.LocalHosted(Path("/nonexistent/quadratique-server"))
+        with self.assertRaises(FileNotFoundError):
+            host.__enter__()
+        self.assertIsNone(host._tmp_dir)
+        self.assertIsNone(host._jwks_server)
+        self.assertIsNone(host._proc)
+
     def test_local_hosted_phase1(self) -> None:
         qbin = sandbox.build_quadratique()
         expected_checks = (

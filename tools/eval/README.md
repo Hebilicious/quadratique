@@ -20,7 +20,7 @@ Quadratique is evaluated in two ways:
   `pyproject.toml` asks for Python `>=3.14,<3.15`, and uv uses only a Python of the system); and
   network access to GitHub, to download those releases, and to the Python package index, from
   which `uv tool run` fetches the `beads-mcp` package for the MCP rows.
-- `git`, `python3`, `uv` and, for the agent sessions, a signed-in `claude` or `muse`, on the `PATH` that
+- `git`, `python3`, `uv`, `node` (for `multiplayer`), and, for the agent sessions, a signed-in `claude` or `muse`, on the `PATH` that
   starts the harness. Each tracker command and each session runs with a narrow `PATH`: the
   wrappers of the trackers, the folders where those commands were found, then
   `/usr/local/bin`, `/usr/bin` and `/bin`. A missing `uv` stops the MCP rows with a message that
