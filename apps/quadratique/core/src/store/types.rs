@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::delta::ChangedDelta;
 use super::error::StoreError;
 use super::json;
+use crate::domain::Principal;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Author {
@@ -121,6 +122,8 @@ pub struct Project {
     pub old_keys: Vec<String>,
     pub name: String,
     pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub default_branch: String,
     pub extra: String,
     pub workflow: Workflow,
@@ -138,6 +141,8 @@ pub struct ProjectChanges {
     pub name: Option<String>,
     pub default_branch: Option<String>,
     pub repository: Option<Option<String>>,
+    pub remote: Option<Option<String>>,
+    pub preserve_bound_since: bool,
     pub extra: Option<String>,
 }
 
@@ -146,6 +151,8 @@ pub struct Claim {
     pub holder: String,
     pub branch: String,
     pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub since: String,
 }
 
@@ -252,11 +259,17 @@ pub enum ClaimFilter {
     Unclaimed,
 }
 
-/// A harness's session id, which means something only within that harness.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HolderSession {
+    pub principal: Option<Principal>,
     pub harness: String,
     pub session: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssigneeFilter {
+    AnyHuman,
+    Exact(String),
 }
 
 /// A field of an issue that the store holds, so that the store's query filters on it: a column of the
@@ -291,7 +304,7 @@ pub struct IssueFilter {
     pub project: Option<String>,
     /// Every one applies.
     pub columns: Vec<ColumnFilter>,
-    pub assignee: Option<String>,
+    pub assignee: Option<AssigneeFilter>,
     pub milestone: Option<String>,
     pub claim: Option<ClaimFilter>,
     pub source: Option<String>,

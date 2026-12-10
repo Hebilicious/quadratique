@@ -206,6 +206,8 @@ pub struct ProjectRow {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub default_branch: String,
     pub moves: String,
     pub extra: String,
@@ -224,6 +226,7 @@ impl ProjectRow {
             old_keys: self.old_keys.clone(),
             name: self.name.clone(),
             repository: self.repository.clone(),
+            remote: self.remote.clone(),
             default_branch: self.default_branch.clone(),
             extra: self.extra.clone(),
             workflow: Workflow {
@@ -256,6 +259,8 @@ pub struct ProjectFieldsDiff {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<FieldDiff<Option<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<FieldDiff<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<FieldDiff<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moves: Option<FieldDiff<String>>,
@@ -279,6 +284,7 @@ impl ProjectFieldsDiff {
             || self.old_keys.is_some()
             || self.name.is_some()
             || self.repository.is_some()
+            || self.remote.is_some()
             || self.default_branch.is_some()
             || self.moves.is_some()
             || self.extra.is_some()
@@ -317,6 +323,8 @@ pub struct ClaimRow {
     pub key: String,
     pub branch: String,
     pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub since: String,
 }
 
@@ -326,6 +334,7 @@ impl ClaimRow {
             holder: self.holder.clone(),
             branch: self.branch.clone(),
             worktree: self.worktree.clone(),
+            machine: self.machine.clone(),
             since: self.since.clone(),
         }
     }
@@ -837,6 +846,7 @@ pub(crate) fn apply_project_patches(
             apply_field!(row.old_keys, &fields.old_keys, forward);
             apply_field!(row.name, &fields.name, forward);
             apply_field!(row.repository, &fields.repository, forward);
+            apply_field!(row.remote, &fields.remote, forward);
             apply_field!(row.default_branch, &fields.default_branch, forward);
             apply_field!(row.moves, &fields.moves, forward);
             apply_field!(row.extra, &fields.extra, forward);
@@ -1087,6 +1097,7 @@ pub(crate) fn diff_project_fields(before: &ProjectRow, after: &ProjectRow) -> Pr
         old_keys: field_diff!(before.old_keys, after.old_keys),
         name: field_diff!(before.name, after.name),
         repository: field_diff!(before.repository, after.repository),
+        remote: field_diff!(before.remote, after.remote),
         default_branch: field_diff!(before.default_branch, after.default_branch),
         moves: field_diff!(before.moves, after.moves),
         extra: field_diff!(before.extra, after.extra),
@@ -1157,7 +1168,7 @@ pub(crate) fn read_project_row(
     project_id: i64,
 ) -> Result<Option<ProjectRow>, StoreError> {
     let Some(row) = backend.query_one(
-        "SELECT id, key, name, repository, default_branch, moves, extra, next_number, bound_since \
+        "SELECT id, key, name, repository, remote, default_branch, moves, extra, next_number, bound_since \
          FROM projects WHERE id = ?",
         &[project_id.into()],
     )?
@@ -1194,12 +1205,13 @@ pub(crate) fn read_project_row(
         old_keys,
         name: cells.text(2),
         repository: cells.opt_text(3),
-        default_branch: cells.text(4),
-        moves: cells.text(5),
-        extra: cells.text(6),
+        remote: cells.opt_text(4),
+        default_branch: cells.text(5),
+        moves: cells.text(6),
+        extra: cells.text(7),
         statuses,
-        next_number: cells.int(7),
-        bound_since: cells.opt_int(8),
+        next_number: cells.int(8),
+        bound_since: cells.opt_int(9),
     }))
 }
 
@@ -1208,7 +1220,7 @@ pub(crate) fn read_all_projects(
 ) -> Result<BTreeMap<i64, ProjectRow>, StoreError> {
     let mut projects = BTreeMap::new();
     for row in backend.query(
-        "SELECT id, key, name, repository, default_branch, moves, extra, next_number, bound_since \
+        "SELECT id, key, name, repository, remote, default_branch, moves, extra, next_number, bound_since \
          FROM projects ORDER BY id",
         &[],
     )? {
@@ -1222,12 +1234,13 @@ pub(crate) fn read_all_projects(
                 old_keys: Vec::new(),
                 name: cells.text(2),
                 repository: cells.opt_text(3),
-                default_branch: cells.text(4),
-                moves: cells.text(5),
-                extra: cells.text(6),
+                remote: cells.opt_text(4),
+                default_branch: cells.text(5),
+                moves: cells.text(6),
+                extra: cells.text(7),
                 statuses: Vec::new(),
-                next_number: cells.int(7),
-                bound_since: cells.opt_int(8),
+                next_number: cells.int(8),
+                bound_since: cells.opt_int(9),
             },
         );
     }
@@ -1259,7 +1272,7 @@ pub(crate) fn read_all_projects(
 const SLIM_ISSUE_COLS: &str = "id, project_id, number, title, status, priority, assignee, \
      parent_id, milestone, sort_order, due, labels, claim_holder, claim_key, claim_branch, \
      claim_worktree, claim_since, last_claim_branch, last_claim_seq, last_landing_seq, \
-     revision, client_key, client_request, created_by, created_at, updated_at";
+     revision, client_key, client_request, created_by, created_at, updated_at, claim_machine";
 
 fn slim_issue_from_cells(cells: &Cells<'_>) -> Result<SlimIssue, StoreError> {
     let claim = cells.opt_text(12).map(|holder| ClaimRow {
@@ -1267,6 +1280,7 @@ fn slim_issue_from_cells(cells: &Cells<'_>) -> Result<SlimIssue, StoreError> {
         key: cells.text(13),
         branch: cells.text(14),
         worktree: cells.text(15),
+        machine: cells.opt_text(26),
         since: cells.text(16),
     });
     Ok(SlimIssue {
@@ -1308,9 +1322,9 @@ pub(crate) fn read_issue_row(
     let cells = Cells(&row);
     Ok(Some(IssueRow {
         slim: slim_issue_from_cells(&cells)?,
-        description: cells.opt_text(26),
-        acceptance: cells.opt_text(27),
-        evidence: cells.opt_text(28),
+        description: cells.opt_text(27),
+        acceptance: cells.opt_text(28),
+        evidence: cells.opt_text(29),
     }))
 }
 
@@ -1432,9 +1446,9 @@ pub(crate) fn read_full_state(
             id,
             IssueRow {
                 slim,
-                description: cells.opt_text(26),
-                acceptance: cells.opt_text(27),
-                evidence: cells.opt_text(28),
+                description: cells.opt_text(27),
+                acceptance: cells.opt_text(28),
+                evidence: cells.opt_text(29),
             },
         );
     }
@@ -1516,13 +1530,14 @@ pub(crate) fn write_full_state(
 ) -> Result<(), StoreError> {
     for project in state.projects.values() {
         backend.execute(
-            "INSERT INTO projects (id, key, name, repository, default_branch, moves, extra, next_number, bound_since) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects (id, key, name, repository, remote, default_branch, moves, extra, next_number, bound_since) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             &[
                 project.id.into(),
                 project.key.as_str().into(),
                 project.name.as_str().into(),
                 text_param(project.repository.as_deref()),
+                text_param(project.remote.as_deref()),
                 project.default_branch.as_str().into(),
                 json::canonical("moves", &project.moves)?.into(),
                 json::canonical("extra", &project.extra)?.into(),
@@ -1552,15 +1567,17 @@ pub(crate) fn write_full_state(
 
     for issue in state.issues.values() {
         let s = &issue.slim;
-        let (ch, ck, cb, cw, cs) = match &s.claim {
+        let (ch, ck, cb, cw, cm, cs) = match &s.claim {
             Some(c) => (
                 SqlValue::from(json::canonical("claim holder", &c.holder)?),
                 SqlValue::from(c.key.as_str()),
                 SqlValue::from(c.branch.as_str()),
                 SqlValue::from(c.worktree.as_str()),
+                text_param(c.machine.as_deref()),
                 SqlValue::from(c.since.as_str()),
             ),
             None => (
+                SqlValue::Null,
                 SqlValue::Null,
                 SqlValue::Null,
                 SqlValue::Null,
@@ -1571,10 +1588,10 @@ pub(crate) fn write_full_state(
         backend.execute(
             "INSERT INTO issues (id, project_id, number, title, status, priority, assignee, parent_id, \
              milestone, sort_order, due, description, acceptance, evidence, labels, \
-             claim_holder, claim_key, claim_branch, claim_worktree, claim_since, \
+             claim_holder, claim_key, claim_branch, claim_worktree, claim_machine, claim_since, \
              last_claim_branch, last_claim_seq, last_landing_seq, \
              revision, client_key, client_request, created_by, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             &[
                 s.id.into(),
                 s.project_id.into(),
@@ -1595,6 +1612,7 @@ pub(crate) fn write_full_state(
                 ck,
                 cb,
                 cw,
+                cm,
                 cs,
                 text_param(s.last_claim_branch.as_deref()),
                 s.last_claim_seq.map_or(SqlValue::Null, SqlValue::from),

@@ -235,11 +235,8 @@ impl Rules<'_> {
         let (Some(worktree), Some(branch)) = (&working_copy.worktree, &working_copy.branch) else {
             return Err(Failure::NoWorkingCopy);
         };
-        let in_named_worktree = named.is_none_or(|named| {
-            named == worktree
-                && self.project.repository.is_some()
-                && self.project.repository == working_copy.repository
-        });
+        let in_project = self.project.matches_working_copy(working_copy);
+        let in_named_worktree = named.is_none_or(|named| named == worktree && in_project);
         if !in_named_worktree {
             return Err(Failure::NoWorkingCopy);
         }
@@ -256,6 +253,7 @@ impl Rules<'_> {
                     holder: self.caller.actor.clone(),
                     branch: branch.clone(),
                     worktree: worktree.clone(),
+                    machine: working_copy.machine.clone(),
                     since: at.to_string(),
                 };
                 Ok(self.moves_to(

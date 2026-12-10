@@ -662,6 +662,7 @@ async fn hot_columns_track_live_writes_without_extra_revisions() {
                 "a",
                 "dem-1-a",
                 "/w/a",
+                None,
             )
         })
         .await
@@ -1312,6 +1313,7 @@ async fn readiness_graph_tracks_resolved_blockers_and_rolls_back_cleanly() {
                 "a",
                 "dem-2-a",
                 "/w/a",
+                None,
             )?;
             tx.add_relation("DEM-2", "blocks", "DEM-1")?;
             tx.add_relation("DEM-3", "stacked-on", "DEM-2")?;
@@ -1804,7 +1806,14 @@ async fn run_op(store: &Store, op: GenOp, known_issues: &mut Vec<String>, proj_k
             if let Some(id) = pick(idx, known_issues) {
                 let _ = store
                     .write(Call::new(human_author(), "issue.claim"), move |tx| {
-                        tx.take_claim(&id, r#"{"kind":"agent","name":"a"}"#, "a", &branch, "/w/a")
+                        tx.take_claim(
+                            &id,
+                            r#"{"kind":"agent","name":"a"}"#,
+                            "a",
+                            &branch,
+                            "/w/a",
+                            None,
+                        )
                     })
                     .await;
             }

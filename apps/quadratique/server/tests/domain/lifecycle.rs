@@ -190,7 +190,7 @@ mod issue_claim {
                 at: NOW.into(),
                 worktree: None,
             };
-            let for_the_human = assigned(board.issue(board.todo), Assignee::Human);
+            let for_the_human = assigned(board.issue(board.todo), Assignee::human());
             assert_eq!(
                 decide(&blocked, &for_the_human, &agent(), &board.project),
                 Err(Failure::NotReady {
@@ -264,7 +264,7 @@ mod issue_update {
     #[test]
     fn row_3_an_agent_on_an_issue_assigned_to_the_human_is_human_only() {
         for board in boards() {
-            let issue = assigned(board.issue(board.todo), Assignee::Human);
+            let issue = assigned(board.issue(board.todo), Assignee::human());
             let assignee_only = Event::Update {
                 revision: 3,
                 status: None,
@@ -365,7 +365,7 @@ mod issue_update {
         for board in boards() {
             let issue = assigned(
                 claimed(board.issue(board.in_progress), claim_of(&other_agent())),
-                Assignee::Human,
+                Assignee::human(),
             );
             let fields_only = Event::Update {
                 revision: 3,
@@ -432,7 +432,7 @@ mod issue_release {
     #[test]
     fn row_1_unclaimed_is_unchanged() {
         for board in boards() {
-            let issue = assigned(board.issue(board.todo), Assignee::Human);
+            let issue = assigned(board.issue(board.todo), Assignee::human());
             assert_eq!(
                 decide(&Event::Release, &issue, &agent(), &board.project),
                 Ok(Outcome::Unchanged),
@@ -447,7 +447,7 @@ mod issue_release {
         for board in boards() {
             let issue = assigned(
                 claimed(board.issue(board.in_progress), claim_of(&agent())),
-                Assignee::Human,
+                Assignee::human(),
             );
             assert_eq!(
                 decide(&Event::Release, &issue, &agent(), &board.project),
@@ -534,7 +534,7 @@ mod issue_finish {
     fn row_2_completed_or_in_the_merge_status_is_unchanged() {
         for board in boards() {
             for status in [board.merged, board.done] {
-                let issue = assigned(board.issue(status), Assignee::Human);
+                let issue = assigned(board.issue(status), Assignee::human());
                 assert_eq!(
                     decide(&Event::Finish, &issue, &other_agent(), &board.project),
                     Ok(Outcome::Unchanged),
@@ -550,7 +550,7 @@ mod issue_finish {
         for board in boards() {
             let issue = assigned(
                 claimed(board.issue(board.in_progress), claim_of(&agent())),
-                Assignee::Human,
+                Assignee::human(),
             );
             assert_eq!(
                 decide(&Event::Finish, &issue, &agent(), &board.project),

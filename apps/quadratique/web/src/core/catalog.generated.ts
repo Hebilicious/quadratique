@@ -41,7 +41,7 @@ function checked<S extends Schema.Top>(schema: S, check: (value: unknown, path: 
 
 export const $defs = {
   "Actor": {
-    "description": "Who made a change, as the caller's process detected it: the human, or an agent with how it runs.",
+    "description": "Who made a change: verified `principal` stamped by the server when authenticated, plus self-declared kind and agent metadata.",
     "properties": {
       "harness": {
         "description": "The coding agent, such as `claude-code` or `codex`.",
@@ -81,6 +81,9 @@ export const $defs = {
         "$ref": "#/$defs/ActorName",
         "description": "The actor that started this one: the agent whose subagent this is, or that delegated the work."
       },
+      "principal": {
+        "$ref": "#/$defs/Principal"
+      },
       "role": {
         "$ref": "#/$defs/Role"
       },
@@ -116,13 +119,19 @@ export const $defs = {
     "type": "string"
   },
   "Assignee": {
-    "description": "Who must act on the issue: the human, or every agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to the human, an agent cannot claim it or change its status or its assignee.",
+    "description": "Who must act on the issue: any human, a specific teammate (`user`), or any agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to a human, an agent cannot claim it or change its status or its assignee.",
     "oneOf": [
       {
         "additionalProperties": false,
         "properties": {
           "kind": {
             "const": "human",
+            "type": "string"
+          },
+          "user": {
+            "description": "Optional teammate user id; absent means any human.",
+            "maxLength": 128,
+            "minLength": 1,
             "type": "string"
           }
         },
@@ -149,6 +158,41 @@ export const $defs = {
         "type": "object"
       }
     ]
+  },
+  "AuthSession": {
+    "description": "An active hosted browser session belonging to the authenticated caller.",
+    "properties": {
+      "createdAt": {
+        "$ref": "#/$defs/Time"
+      },
+      "current": {
+        "description": "True when this session is the caller's current browser session.",
+        "type": "boolean"
+      },
+      "expiresAt": {
+        "$ref": "#/$defs/Time"
+      },
+      "id": {
+        "$ref": "#/$defs/SessionId"
+      },
+      "lastSeenAt": {
+        "$ref": "#/$defs/Time"
+      },
+      "userAgent": {
+        "description": "User-Agent recorded when the session was created.",
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "createdAt",
+      "expiresAt",
+      "lastSeenAt",
+      "current"
+    ],
+    "type": "object"
   },
   "BadCursor": {
     "type": "object"
@@ -265,7 +309,7 @@ export const $defs = {
     "type": "object"
   },
   "Claim": {
-    "description": "Who holds the issue, and where the work happens. The holder is this actor's name in this worktree, or, from any worktree, an agent with the holder's session: the holder's `harness` and `session`, not `hostThread`, both given and not blank, the holder an agent. A holder without both has none. One agent per worktree at a time; acting from another worktree changes neither `branch` nor `worktree`.",
+    "description": "Who holds the issue, and where the work happens. Ownership matches `(principal, actor.kind, harness, session)` for sessioned agents, or `(principal, actor.kind, actor.name, machine, worktree)` as fallback. One holder per claim; acting from another worktree changes neither `branch`, `machine` nor `worktree`.",
     "properties": {
       "branch": {
         "description": "The git branch of the holder.",
@@ -273,6 +317,12 @@ export const $defs = {
       },
       "holder": {
         "$ref": "#/$defs/Actor"
+      },
+      "machine": {
+        "description": "Stable id of the client machine that started the claim.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
       },
       "since": {
         "format": "date-time",
@@ -462,6 +512,19 @@ export const $defs = {
     "required": [
       "kind",
       "key"
+    ],
+    "type": "object"
+  },
+  "InvalidRemote": {
+    "properties": {
+      "remote": {
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "remote"
     ],
     "type": "object"
   },
@@ -795,8 +858,9 @@ export const $defs = {
         "$ref": "#/$defs/GitCommit"
       },
       "url": {
-        "description": "`<repository>/commit/<commit>`.",
-        "pattern": "^https://github\\.com/",
+        "description": "Forge commit URL for `commit`.",
+        "maxLength": 2048,
+        "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
         "type": "string"
       }
     },
@@ -891,7 +955,8 @@ export const $defs = {
         "enum": [
           "issue",
           "project",
-          "view"
+          "view",
+          "session"
         ],
         "type": "string"
       }
@@ -903,7 +968,7 @@ export const $defs = {
     "type": "object"
   },
   "NotReadyReason": {
-    "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder: the same actor name in the same worktree, or the holder's session from any worktree.",
+    "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder.",
     "enum": [
       "category",
       "blocked",
@@ -938,6 +1003,29 @@ export const $defs = {
     ],
     "type": "object"
   },
+  "Principal": {
+    "description": "Verified caller identity stamped by the server from authentication.",
+    "properties": {
+      "id": {
+        "description": "Authenticated user id or service/workspace token id.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "user",
+          "token"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "id"
+    ],
+    "type": "object"
+  },
   "Priority": {
     "description": "0 none, 1 urgent, 2 high, 3 medium, 4 low.",
     "maximum": 4,
@@ -967,6 +1055,9 @@ export const $defs = {
           "$ref": "#/$defs/ProjectKey"
         },
         "type": "array"
+      },
+      "remote": {
+        "$ref": "#/$defs/RemoteUrl"
       },
       "repository": {
         "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -1014,6 +1105,9 @@ export const $defs = {
           "$ref": "#/$defs/ProjectKey"
         },
         "type": "array"
+      },
+      "remote": {
+        "$ref": "#/$defs/RemoteUrl"
       },
       "repository": {
         "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.",
@@ -1083,6 +1177,12 @@ export const $defs = {
       "discovered-from",
       "stacked-on"
     ],
+    "type": "string"
+  },
+  "RemoteUrl": {
+    "description": "Canonical HTTPS URL of a hosted Git repository (GitHub, GitLab including subgroups, Forgejo/Gitea, or Bitbucket), with credentials and `.git` stripped.",
+    "maxLength": 512,
+    "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$",
     "type": "string"
   },
   "RepositoryBound": {
@@ -1185,6 +1285,12 @@ export const $defs = {
     ],
     "type": "object"
   },
+  "SessionId": {
+    "description": "Stable id of a hosted OAuth browser session.",
+    "maxLength": 128,
+    "minLength": 1,
+    "type": "string"
+  },
   "Source": {
     "additionalProperties": false,
     "description": "Where an imported issue comes from: its source and its key there; absent for an issue made by hand. The next complete import of the source finishes the issue when its key is gone.",
@@ -1275,7 +1381,7 @@ export const $defs = {
   },
   "Work": {
     "additionalProperties": false,
-    "description": "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge.",
+    "description": "Where the issue's work is in git, read from the project's repository or canonical remote: only `issue.get` gives it, and only for an issue with a branch or a landed commit. Links are built from normalized GitHub, GitLab, Forgejo/Gitea, or Bitbucket remotes without contacting the forge.",
     "properties": {
       "branch": {
         "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it.",
@@ -1289,8 +1395,9 @@ export const $defs = {
         "type": "array"
       },
       "pullRequest": {
-        "description": "`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch.",
-        "pattern": "^https://github\\.com/",
+        "description": "Forge pull/merge request URL for `branch`. Absent when the branch is the default branch or no supported remote is bound.",
+        "maxLength": 2048,
+        "pattern": "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$",
         "type": "string"
       }
     },
@@ -1435,36 +1542,44 @@ function checkAssignee(value: unknown, path: Path, issues: Issues): boolean {
         if (!(typeof value3 === "string")) report(issues2, [...path, "kind"], "must be a string");
         if (!equalsOneOf(value3, ["human"])) report(issues2, [...path, "kind"], "must be \"human\"");
       }
-      for (const key4 of Object.keys(value)) {
-        if (!(["kind"].includes(key4))) {
-          report(issues2, [...path, key4], "must not be present");
+      if (Object.hasOwn(value, "user")) {
+        const value4 = value["user"];
+        if (!(typeof value4 === "string")) report(issues2, [...path, "user"], "must be a string");
+        if (typeof value4 === "string") {
+          if (Array.from(value4).length < 1) report(issues2, [...path, "user"], "must have at least 1 characters");
+          if (Array.from(value4).length > 128) report(issues2, [...path, "user"], "must have at most 128 characters");
+        }
+      }
+      for (const key5 of Object.keys(value)) {
+        if (!(["kind","user"].includes(key5))) {
+          report(issues2, [...path, key5], "must not be present");
         }
       }
     }
     if (issues2.length === 0) matched1 += 1;
   }
   {
-    const issues6: Issues = [];
-    if (!isJsonObject(value)) report(issues6, path, "must be an object");
+    const issues7: Issues = [];
+    if (!isJsonObject(value)) report(issues7, path, "must be an object");
     if (isJsonObject(value)) {
-      if (!Object.hasOwn(value, "kind")) report(issues6, path, "must have the property \"kind\"");
-      if (!Object.hasOwn(value, "role")) report(issues6, path, "must have the property \"role\"");
+      if (!Object.hasOwn(value, "kind")) report(issues7, path, "must have the property \"kind\"");
+      if (!Object.hasOwn(value, "role")) report(issues7, path, "must have the property \"role\"");
       if (Object.hasOwn(value, "kind")) {
-        const value7 = value["kind"];
-        if (!(typeof value7 === "string")) report(issues6, [...path, "kind"], "must be a string");
-        if (!equalsOneOf(value7, ["agent"])) report(issues6, [...path, "kind"], "must be \"agent\"");
+        const value8 = value["kind"];
+        if (!(typeof value8 === "string")) report(issues7, [...path, "kind"], "must be a string");
+        if (!equalsOneOf(value8, ["agent"])) report(issues7, [...path, "kind"], "must be \"agent\"");
       }
       if (Object.hasOwn(value, "role")) {
-        const value8 = value["role"];
-        checkRole(value8, [...path, "role"], issues6);
+        const value9 = value["role"];
+        checkRole(value9, [...path, "role"], issues7);
       }
-      for (const key9 of Object.keys(value)) {
-        if (!(["kind","role"].includes(key9))) {
-          report(issues6, [...path, key9], "must not be present");
+      for (const key10 of Object.keys(value)) {
+        if (!(["kind","role"].includes(key10))) {
+          report(issues7, [...path, key10], "must not be present");
         }
       }
     }
-    if (issues6.length === 0) matched1 += 1;
+    if (issues7.length === 0) matched1 += 1;
   }
   if (matched1 !== 1) report(issues, path, "must match exactly one schema of oneOf");
   return issues.length === count;
@@ -1649,16 +1764,24 @@ function checkClaim(value: unknown, path: Path, issues: Issues): boolean {
       const value2 = value["holder"];
       checkActor(value2, [...path, "holder"], issues);
     }
+    if (Object.hasOwn(value, "machine")) {
+      const value3 = value["machine"];
+      if (!(typeof value3 === "string")) report(issues, [...path, "machine"], "must be a string");
+      if (typeof value3 === "string") {
+        if (Array.from(value3).length < 1) report(issues, [...path, "machine"], "must have at least 1 characters");
+        if (Array.from(value3).length > 128) report(issues, [...path, "machine"], "must have at most 128 characters");
+      }
+    }
     if (Object.hasOwn(value, "since")) {
-      const value3 = value["since"];
-      if (!(typeof value3 === "string")) report(issues, [...path, "since"], "must be a string");
+      const value4 = value["since"];
+      if (!(typeof value4 === "string")) report(issues, [...path, "since"], "must be a string");
     }
     if (Object.hasOwn(value, "worktree")) {
-      const value4 = value["worktree"];
-      if (!(typeof value4 === "string")) report(issues, [...path, "worktree"], "must be a string");
-      if (typeof value4 === "string") {
-        if (Array.from(value4).length < 1) report(issues, [...path, "worktree"], "must have at least 1 characters");
-        if (Array.from(value4).length > 4096) report(issues, [...path, "worktree"], "must have at most 4096 characters");
+      const value5 = value["worktree"];
+      if (!(typeof value5 === "string")) report(issues, [...path, "worktree"], "must be a string");
+      if (typeof value5 === "string") {
+        if (Array.from(value5).length < 1) report(issues, [...path, "worktree"], "must have at least 1 characters");
+        if (Array.from(value5).length > 4096) report(issues, [...path, "worktree"], "must have at most 4096 characters");
       }
     }
   }
@@ -1716,16 +1839,20 @@ function checkActor(value: unknown, path: Path, issues: Issues): boolean {
       const value7 = value["parent"];
       checkActorName(value7, [...path, "parent"], issues);
     }
+    if (Object.hasOwn(value, "principal")) {
+      const value8 = value["principal"];
+      checkPrincipal(value8, [...path, "principal"], issues);
+    }
     if (Object.hasOwn(value, "role")) {
-      const value8 = value["role"];
-      checkRole(value8, [...path, "role"], issues);
+      const value9 = value["role"];
+      checkRole(value9, [...path, "role"], issues);
     }
     if (Object.hasOwn(value, "session")) {
-      const value9 = value["session"];
-      if (!(typeof value9 === "string")) report(issues, [...path, "session"], "must be a string");
-      if (typeof value9 === "string") {
-        if (Array.from(value9).length < 1) report(issues, [...path, "session"], "must have at least 1 characters");
-        if (Array.from(value9).length > 200) report(issues, [...path, "session"], "must have at most 200 characters");
+      const value10 = value["session"];
+      if (!(typeof value10 === "string")) report(issues, [...path, "session"], "must be a string");
+      if (typeof value10 === "string") {
+        if (Array.from(value10).length < 1) report(issues, [...path, "session"], "must have at least 1 characters");
+        if (Array.from(value10).length > 200) report(issues, [...path, "session"], "must have at most 200 characters");
       }
     }
   }
@@ -1738,6 +1865,29 @@ function checkActorName(value: unknown, path: Path, issues: Issues): boolean {
   if (typeof value === "string") {
     if (Array.from(value).length < 1) report(issues, path, "must have at least 1 characters");
     if (Array.from(value).length > 420) report(issues, path, "must have at most 420 characters");
+  }
+  return issues.length === count;
+}
+
+function checkPrincipal(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "kind")) report(issues, path, "must have the property \"kind\"");
+    if (!Object.hasOwn(value, "id")) report(issues, path, "must have the property \"id\"");
+    if (Object.hasOwn(value, "id")) {
+      const value1 = value["id"];
+      if (!(typeof value1 === "string")) report(issues, [...path, "id"], "must be a string");
+      if (typeof value1 === "string") {
+        if (Array.from(value1).length < 1) report(issues, [...path, "id"], "must have at least 1 characters");
+        if (Array.from(value1).length > 128) report(issues, [...path, "id"], "must have at most 128 characters");
+      }
+    }
+    if (Object.hasOwn(value, "kind")) {
+      const value2 = value["kind"];
+      if (!(typeof value2 === "string")) report(issues, [...path, "kind"], "must be a string");
+      if (!equalsOneOf(value2, ["user","token"])) report(issues, [...path, "kind"], "must be one of \"user\", \"token\"");
+    }
   }
   return issues.length === count;
 }
@@ -2270,7 +2420,8 @@ function checkWork(value: unknown, path: Path, issues: Issues): boolean {
       const value5 = value["pullRequest"];
       if (!(typeof value5 === "string")) report(issues, [...path, "pullRequest"], "must be a string");
       if (typeof value5 === "string") {
-        if (!new RegExp("^https://github\\.com/", "u").test(value5)) report(issues, [...path, "pullRequest"], "must match the pattern ^https://github\\.com/");
+        if (Array.from(value5).length > 2048) report(issues, [...path, "pullRequest"], "must have at most 2048 characters");
+        if (!new RegExp("^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$", "u").test(value5)) report(issues, [...path, "pullRequest"], "must match the pattern ^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$");
       }
     }
     for (const key6 of Object.keys(value)) {
@@ -2295,7 +2446,8 @@ function checkLandedCommit(value: unknown, path: Path, issues: Issues): boolean 
       const value2 = value["url"];
       if (!(typeof value2 === "string")) report(issues, [...path, "url"], "must be a string");
       if (typeof value2 === "string") {
-        if (!new RegExp("^https://github\\.com/", "u").test(value2)) report(issues, [...path, "url"], "must match the pattern ^https://github\\.com/");
+        if (Array.from(value2).length > 2048) report(issues, [...path, "url"], "must have at most 2048 characters");
+        if (!new RegExp("^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$", "u").test(value2)) report(issues, [...path, "url"], "must match the pattern ^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$");
       }
     }
     for (const key3 of Object.keys(value)) {
@@ -2388,17 +2540,21 @@ function checkProject(value: unknown, path: Path, issues: Issues): boolean {
         }
       }
     }
+    if (Object.hasOwn(value, "remote")) {
+      const value8 = value["remote"];
+      checkRemoteUrl(value8, [...path, "remote"], issues);
+    }
     if (Object.hasOwn(value, "repository")) {
-      const value8 = value["repository"];
-      if (!(typeof value8 === "string")) report(issues, [...path, "repository"], "must be a string");
-      if (typeof value8 === "string") {
-        if (Array.from(value8).length < 1) report(issues, [...path, "repository"], "must have at least 1 characters");
-        if (Array.from(value8).length > 4096) report(issues, [...path, "repository"], "must have at most 4096 characters");
+      const value9 = value["repository"];
+      if (!(typeof value9 === "string")) report(issues, [...path, "repository"], "must be a string");
+      if (typeof value9 === "string") {
+        if (Array.from(value9).length < 1) report(issues, [...path, "repository"], "must have at least 1 characters");
+        if (Array.from(value9).length > 4096) report(issues, [...path, "repository"], "must have at most 4096 characters");
       }
     }
     if (Object.hasOwn(value, "workflow")) {
-      const value9 = value["workflow"];
-      checkWorkflow(value9, [...path, "workflow"], issues);
+      const value10 = value["workflow"];
+      checkWorkflow(value10, [...path, "workflow"], issues);
     }
   }
   return issues.length === count;
@@ -2422,6 +2578,16 @@ function checkExtra(value: unknown, path: Path, issues: Issues): boolean {
       }
     }
     if (Object.keys(value).length > 16) report(issues, path, "must have at most 16 properties");
+  }
+  return issues.length === count;
+}
+
+function checkRemoteUrl(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (Array.from(value).length > 512) report(issues, path, "must have at most 512 characters");
+    if (!new RegExp("^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$", "u").test(value)) report(issues, path, "must match the pattern ^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$");
   }
   return issues.length === count;
 }
@@ -2555,21 +2721,25 @@ function checkProjectWriteResult(value: unknown, path: Path, issues: Issues): bo
         }
       }
     }
+    if (Object.hasOwn(value, "remote")) {
+      const value8 = value["remote"];
+      checkRemoteUrl(value8, [...path, "remote"], issues);
+    }
     if (Object.hasOwn(value, "repository")) {
-      const value8 = value["repository"];
-      if (!(typeof value8 === "string")) report(issues, [...path, "repository"], "must be a string");
-      if (typeof value8 === "string") {
-        if (Array.from(value8).length < 1) report(issues, [...path, "repository"], "must have at least 1 characters");
-        if (Array.from(value8).length > 4096) report(issues, [...path, "repository"], "must have at most 4096 characters");
+      const value9 = value["repository"];
+      if (!(typeof value9 === "string")) report(issues, [...path, "repository"], "must be a string");
+      if (typeof value9 === "string") {
+        if (Array.from(value9).length < 1) report(issues, [...path, "repository"], "must have at least 1 characters");
+        if (Array.from(value9).length > 4096) report(issues, [...path, "repository"], "must have at most 4096 characters");
       }
     }
     if (Object.hasOwn(value, "takenFrom")) {
-      const value9 = value["takenFrom"];
-      checkProjectKey(value9, [...path, "takenFrom"], issues);
+      const value10 = value["takenFrom"];
+      checkProjectKey(value10, [...path, "takenFrom"], issues);
     }
     if (Object.hasOwn(value, "workflow")) {
-      const value10 = value["workflow"];
-      checkWorkflow(value10, [...path, "workflow"], issues);
+      const value11 = value["workflow"];
+      checkWorkflow(value11, [...path, "workflow"], issues);
     }
   }
   return issues.length === count;
@@ -3762,9 +3932,17 @@ function checkProjectCreateInput(value: unknown, path: Path, issues: Issues): bo
         if (Array.from(value5).length > 100) report(issues, [...path, "name"], "must have at most 100 characters");
       }
     }
-    for (const key6 of Object.keys(value)) {
-      if (!(["dangerously-take-key","defaultBranch","extra","key","name"].includes(key6))) {
-        report(issues, [...path, key6], "must not be present");
+    if (Object.hasOwn(value, "remote")) {
+      const value6 = value["remote"];
+      if (!(typeof value6 === "string")) report(issues, [...path, "remote"], "must be a string");
+      if (typeof value6 === "string") {
+        if (Array.from(value6).length < 1) report(issues, [...path, "remote"], "must have at least 1 characters");
+        if (Array.from(value6).length > 512) report(issues, [...path, "remote"], "must have at most 512 characters");
+      }
+    }
+    for (const key7 of Object.keys(value)) {
+      if (!(["dangerously-take-key","defaultBranch","extra","key","name","remote"].includes(key7))) {
+        report(issues, [...path, key7], "must not be present");
       }
     }
   }
@@ -3853,25 +4031,37 @@ function checkProjectUpdateInput(value: unknown, path: Path, issues: Issues): bo
         if (Array.from(value4).length > 100) report(issues, [...path, "name"], "must have at most 100 characters");
       }
     }
+    if (Object.hasOwn(value, "preserveBoundSince")) {
+      const value5 = value["preserveBoundSince"];
+      if (!(typeof value5 === "boolean")) report(issues, [...path, "preserveBoundSince"], "must be a boolean");
+    }
     if (Object.hasOwn(value, "project")) {
-      const value5 = value["project"];
-      checkProjectKey(value5, [...path, "project"], issues);
+      const value6 = value["project"];
+      checkProjectKey(value6, [...path, "project"], issues);
     }
     if (Object.hasOwn(value, "reason")) {
-      const value6 = value["reason"];
-      if (!(typeof value6 === "string")) report(issues, [...path, "reason"], "must be a string");
-      if (typeof value6 === "string") {
-        if (Array.from(value6).length < 1) report(issues, [...path, "reason"], "must have at least 1 characters");
-        if (Array.from(value6).length > 500) report(issues, [...path, "reason"], "must have at most 500 characters");
+      const value7 = value["reason"];
+      if (!(typeof value7 === "string")) report(issues, [...path, "reason"], "must be a string");
+      if (typeof value7 === "string") {
+        if (Array.from(value7).length < 1) report(issues, [...path, "reason"], "must have at least 1 characters");
+        if (Array.from(value7).length > 500) report(issues, [...path, "reason"], "must have at most 500 characters");
+      }
+    }
+    if (Object.hasOwn(value, "remote")) {
+      const value8 = value["remote"];
+      if (!(typeof value8 === "string")) report(issues, [...path, "remote"], "must be a string");
+      if (typeof value8 === "string") {
+        if (Array.from(value8).length < 1) report(issues, [...path, "remote"], "must have at least 1 characters");
+        if (Array.from(value8).length > 512) report(issues, [...path, "remote"], "must have at most 512 characters");
       }
     }
     if (Object.hasOwn(value, "workflow")) {
-      const value7 = value["workflow"];
-      checkWorkflow(value7, [...path, "workflow"], issues);
+      const value9 = value["workflow"];
+      checkWorkflow(value9, [...path, "workflow"], issues);
     }
-    for (const key8 of Object.keys(value)) {
-      if (!(["bindRepository","defaultBranch","extra","name","project","reason","workflow"].includes(key8))) {
-        report(issues, [...path, key8], "must not be present");
+    for (const key10 of Object.keys(value)) {
+      if (!(["bindRepository","defaultBranch","extra","name","preserveBoundSince","project","reason","remote","workflow"].includes(key10))) {
+        report(issues, [...path, key10], "must not be present");
       }
     }
   }
@@ -3907,6 +4097,34 @@ function checkServerStartInput(value: unknown, path: Path, issues: Issues): bool
         report(issues, [...path, key4], "must not be present");
       }
     }
+  }
+  return issues.length === count;
+}
+
+function checkSessionRevokeInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "session")) report(issues, path, "must have the property \"session\"");
+    if (Object.hasOwn(value, "session")) {
+      const value1 = value["session"];
+      checkSessionId(value1, [...path, "session"], issues);
+    }
+    for (const key2 of Object.keys(value)) {
+      if (!(["session"].includes(key2))) {
+        report(issues, [...path, key2], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkSessionId(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (Array.from(value).length < 1) report(issues, path, "must have at least 1 characters");
+    if (Array.from(value).length > 128) report(issues, path, "must have at most 128 characters");
   }
   return issues.length === count;
 }
@@ -4279,6 +4497,12 @@ export const ActorName = app.withJsonSchema(
   { "$ref":"#/$defs/ActorName", $defs },
 );
 
+export type Principal = { readonly "id": string, readonly "kind": "user" | "token" } & { readonly [x: string]: Schema.Json };
+export const Principal = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.annotate({ "description": "Authenticated user id or service/workspace token id." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points" })), "kind": Schema.Literals(["user", "token"]) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Verified caller identity stamped by the server from authentication.", "identifier": "Principal" }),
+  { "$ref":"#/$defs/Principal", $defs },
+);
+
 export type Role = string;
 export const Role = app.withJsonSchema(
   Schema.String.annotate({ "description": "A kind of work that agents are launched for, such as `security` or `web-design`. Several agents can have one role at once. An invalid `QUADRATIQUE_ROLE` makes the `quadratique` command fail before it calls the server." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "identifier": "Role" })),
@@ -4289,6 +4513,18 @@ export type AsOf = string | string;
 export const AsOf = app.withJsonSchema(
   Schema.Union([Schema.String.annotate({ "description": "Read the state as of a moment: a `Time` (the last database commit at or before it; before the first, an empty board), or a `CommitHash` (`UnknownCommit` when no single commit has it). Default: now." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$" })), Schema.String.annotate({ "description": "Read the state as of a moment: a `Time` (the last database commit at or before it; before the first, an empty board), or a `CommitHash` (`UnknownCommit` when no single commit has it). Default: now." }).check(Schema.isPattern(new globalThis.RegExp("^[0-9a-f]{7,64}$", "u")).annotate({ "expected": "a string matching the RegExp ^[0-9a-f]{7,64}$" }))]).annotate({ "identifier": "AsOf" }),
   { "$ref":"#/$defs/AsOf", $defs },
+);
+
+export type Time = string;
+export const Time = app.withJsonSchema(
+  Schema.String.annotate({ "description": "A moment in UTC, to the second, such as `2030-01-15T09:30:00Z`." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "identifier": "Time" })),
+  { "$ref":"#/$defs/Time", $defs },
+);
+
+export type SessionId = string;
+export const SessionId = app.withJsonSchema(
+  Schema.String.annotate({ "description": "Stable id of a hosted OAuth browser session." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points", "identifier": "SessionId" })),
+  { "$ref":"#/$defs/SessionId", $defs },
 );
 
 export type BadCursor = { readonly [x: string]: Schema.Json };
@@ -4335,7 +4571,7 @@ export const Label = app.withJsonSchema(
 
 export type NotReadyReason = "category" | "blocked" | "children" | "stacked" | "assigned" | "claimed" | "mine";
 export const NotReadyReason = app.withJsonSchema(
-  Schema.Literals(["category", "blocked", "children", "stacked", "assigned", "claimed", "mine"]).annotate({ "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder: the same actor name in the same worktree, or the holder's session from any worktree.", "identifier": "NotReadyReason" }),
+  Schema.Literals(["category", "blocked", "children", "stacked", "assigned", "claimed", "mine"]).annotate({ "description": "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder.", "identifier": "NotReadyReason" }),
   { "$ref":"#/$defs/NotReadyReason", $defs },
 );
 
@@ -4387,6 +4623,12 @@ export const Link = app.withJsonSchema(
   { "$ref":"#/$defs/Link", $defs },
 );
 
+export type InvalidRemote = { readonly "remote": string } & { readonly [x: string]: Schema.Json };
+export const InvalidRemote = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "remote": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "InvalidRemote" }),
+  { "$ref":"#/$defs/InvalidRemote", $defs },
+);
+
 export type RelationKind = "blocks" | "related" | "duplicate" | "discovered-from" | "stacked-on";
 export const RelationKind = app.withJsonSchema(
   Schema.Literals(["blocks", "related", "duplicate", "discovered-from", "stacked-on"]).annotate({ "description": "`A blocks B`: B is not ready while A is unresolved. `A duplicate B`: A tracks the same work as B. `A discovered-from B`: A was found while working on B. `A stacked-on B`: A's branch starts from B's branch; A is ready once B is in review, for a caller whose branch contains B's, or once B is merged, and A moves to the `merge` status only after B. Only `blocks` and `stacked-on` affect readiness.", "identifier": "RelationKind" }),
@@ -4423,10 +4665,16 @@ export const NoWorkingCopy = app.withJsonSchema(
   { "$ref":"#/$defs/NoWorkingCopy", $defs },
 );
 
-export type NotFound = { readonly "id": string, readonly "kind": "issue" | "project" | "view" } & { readonly [x: string]: Schema.Json };
+export type NotFound = { readonly "id": string, readonly "kind": "issue" | "project" | "view" | "session" } & { readonly [x: string]: Schema.Json };
 export const NotFound = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view"]) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "NotFound" }),
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "NotFound" }),
   { "$ref":"#/$defs/NotFound", $defs },
+);
+
+export type RemoteUrl = string;
+export const RemoteUrl = app.withJsonSchema(
+  Schema.String.annotate({ "description": "Canonical HTTPS URL of a hosted Git repository (GitHub, GitLab including subgroups, Forgejo/Gitea, or Bitbucket), with credentials and `.git` stripped." }).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" })).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[A-Za-z0-9._-]+(\\/[A-Za-z0-9._-]+)+$", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[A-Za-z0-9._-]+(\\/[A-Za-z0-9._-]+)+$", "identifier": "RemoteUrl" })),
+  { "$ref":"#/$defs/RemoteUrl", $defs },
 );
 
 export type SavedViewFilter = string;
@@ -4453,12 +4701,6 @@ export const SourceName = app.withJsonSchema(
   { "$ref":"#/$defs/SourceName", $defs },
 );
 
-export type Time = string;
-export const Time = app.withJsonSchema(
-  Schema.String.annotate({ "description": "A moment in UTC, to the second, such as `2030-01-15T09:30:00Z`." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "identifier": "Time" })),
-  { "$ref":"#/$defs/Time", $defs },
-);
-
 export type TooManyViews = { readonly "most": 100 } & { readonly [x: string]: Schema.Json };
 export const TooManyViews = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "most": Schema.Literal(100) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "TooManyViews" }),
@@ -4477,16 +4719,22 @@ export const Note = app.withJsonSchema(
   { "$ref":"#/$defs/Note", $defs },
 );
 
-export type Actor = { readonly "harness"?: string, readonly "host"?: string, readonly "hostThread"?: string, readonly "kind": "human" | "agent", readonly "model"?: string, readonly "name": ActorName, readonly "parent"?: ActorName, readonly "role"?: Role, readonly "session"?: string } & { readonly [x: string]: Schema.Json };
+export type Actor = { readonly "harness"?: string, readonly "host"?: string, readonly "hostThread"?: string, readonly "kind": "human" | "agent", readonly "model"?: string, readonly "name": ActorName, readonly "parent"?: ActorName, readonly "principal"?: Principal, readonly "role"?: Role, readonly "session"?: string } & { readonly [x: string]: Schema.Json };
 export const Actor = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "harness": Schema.optionalKey(Schema.String.annotate({ "description": "The coding agent, such as `claude-code` or `codex`." }).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }))), "host": Schema.optionalKey(Schema.String.annotate({ "description": "What runs the harness, such as `t3`." }).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }))), "hostThread": Schema.optionalKey(Schema.String.annotate({ "description": "The id of the host's thread or session that runs the agent." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))), "kind": Schema.Literals(["human", "agent"]), "model": Schema.optionalKey(Schema.String.annotate({ "description": "The model of the agent." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points" }))), "name": ActorName, "parent": Schema.optionalKey(Schema.suspend((): Schema.Codec<ActorName> => ActorName).annotate({ "description": "The actor that started this one: the agent whose subagent this is, or that delegated the work." })), "role": Schema.optionalKey(Role), "session": Schema.optionalKey(Schema.String.annotate({ "description": "The id of the harness's own session." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Who made a change, as the caller's process detected it: the human, or an agent with how it runs.", "identifier": "Actor" }),
+  Schema.StructWithRest(Schema.Struct({ "harness": Schema.optionalKey(Schema.String.annotate({ "description": "The coding agent, such as `claude-code` or `codex`." }).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }))), "host": Schema.optionalKey(Schema.String.annotate({ "description": "What runs the harness, such as `t3`." }).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" }))), "hostThread": Schema.optionalKey(Schema.String.annotate({ "description": "The id of the host's thread or session that runs the agent." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))), "kind": Schema.Literals(["human", "agent"]), "model": Schema.optionalKey(Schema.String.annotate({ "description": "The model of the agent." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points" }))), "name": ActorName, "parent": Schema.optionalKey(Schema.suspend((): Schema.Codec<ActorName> => ActorName).annotate({ "description": "The actor that started this one: the agent whose subagent this is, or that delegated the work." })), "principal": Schema.optionalKey(Principal), "role": Schema.optionalKey(Role), "session": Schema.optionalKey(Schema.String.annotate({ "description": "The id of the harness's own session." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" }))) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Who made a change: verified `principal` stamped by the server when authenticated, plus self-declared kind and agent metadata.", "identifier": "Actor" }),
   { "$ref":"#/$defs/Actor", $defs },
 );
 
-export type Assignee = { readonly "kind": "human" } | { readonly "kind": "agent", readonly "role": Role };
+export type Assignee = { readonly "kind": "human", readonly "user"?: string } | { readonly "kind": "agent", readonly "role": Role };
 export const Assignee = app.withJsonSchema(
-  checked(Schema.Union([Schema.Struct({ "kind": Schema.Literal("human") }), Schema.Struct({ "kind": Schema.Literal("agent"), "role": Role })], { mode: "oneOf" }).annotate({ "description": "Who must act on the issue: the human, or every agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to the human, an agent cannot claim it or change its status or its assignee.", "identifier": "Assignee" }), checkAssignee),
+  checked(Schema.Union([Schema.Struct({ "kind": Schema.Literal("human"), "user": Schema.optionalKey(Schema.String.annotate({ "description": "Optional teammate user id; absent means any human." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points" }))) }), Schema.Struct({ "kind": Schema.Literal("agent"), "role": Role })], { mode: "oneOf" }).annotate({ "description": "Who must act on the issue: any human, a specific teammate (`user`), or any agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to a human, an agent cannot claim it or change its status or its assignee.", "identifier": "Assignee" }), checkAssignee),
   { "$ref":"#/$defs/Assignee", $defs },
+);
+
+export type AuthSession = { readonly "createdAt": Time, readonly "current": boolean, readonly "expiresAt": Time, readonly "id": SessionId, readonly "lastSeenAt": Time, readonly "userAgent"?: string } & { readonly [x: string]: Schema.Json };
+export const AuthSession = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "createdAt": Time, "current": Schema.Boolean.annotate({ "description": "True when this session is the caller's current browser session." }), "expiresAt": Time, "id": SessionId, "lastSeenAt": Time, "userAgent": Schema.optionalKey(Schema.String.annotate({ "description": "User-Agent recorded when the session was created." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "An active hosted browser session belonging to the authenticated caller.", "identifier": "AuthSession" }),
+  { "$ref":"#/$defs/AuthSession", $defs },
 );
 
 export type BaseNotMerged = { readonly "bases": ReadonlyArray<IssueId>, readonly "issue": IssueId } & { readonly [x: string]: Schema.Json };
@@ -4557,7 +4805,7 @@ export const UnknownStatus = app.withJsonSchema(
 
 export type LandedCommit = { readonly "commit": GitCommit, readonly "url"?: string };
 export const LandedCommit = app.withJsonSchema(
-  checked(Schema.Struct({ "commit": GitCommit, "url": Schema.optionalKey(Schema.String.annotate({ "description": "`<repository>/commit/<commit>`." }).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/github\\.com\\/", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/github\\.com\\/" }))) }).annotate({ "identifier": "LandedCommit" }), checkLandedCommit),
+  checked(Schema.Struct({ "commit": GitCommit, "url": Schema.optionalKey(Schema.String.annotate({ "description": "Forge commit URL for `commit`." }).check(Schema.isMaxCodePoints(2048).annotate({ "expected": "a string with at most 2048 code points" })).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[^\\s@#?]+$", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[^\\s@#?]+$" }))) }).annotate({ "identifier": "LandedCommit" }), checkLandedCommit),
   { "$ref":"#/$defs/LandedCommit", $defs },
 );
 
@@ -4591,9 +4839,9 @@ export const Change = app.withJsonSchema(
   { "$ref":"#/$defs/Change", $defs },
 );
 
-export type Claim = { readonly "branch": string, readonly "holder": Actor, readonly "since": string, readonly "worktree": string } & { readonly [x: string]: Schema.Json };
+export type Claim = { readonly "branch": string, readonly "holder": Actor, readonly "machine"?: string, readonly "since": string, readonly "worktree": string } & { readonly [x: string]: Schema.Json };
 export const Claim = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "branch": Schema.String.annotate({ "description": "The git branch of the holder." }), "holder": Actor, "since": Schema.String.annotate({ "format": "date-time" }), "worktree": Schema.String.annotate({ "description": "The absolute path of the holder's worktree." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Who holds the issue, and where the work happens. The holder is this actor's name in this worktree, or, from any worktree, an agent with the holder's session: the holder's `harness` and `session`, not `hostThread`, both given and not blank, the holder an agent. A holder without both has none. One agent per worktree at a time; acting from another worktree changes neither `branch` nor `worktree`.", "identifier": "Claim" }),
+  Schema.StructWithRest(Schema.Struct({ "branch": Schema.String.annotate({ "description": "The git branch of the holder." }), "holder": Actor, "machine": Schema.optionalKey(Schema.String.annotate({ "description": "Stable id of the client machine that started the claim." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(128).annotate({ "expected": "a string with at most 128 code points" }))), "since": Schema.String.annotate({ "format": "date-time" }), "worktree": Schema.String.annotate({ "description": "The absolute path of the holder's worktree." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Who holds the issue, and where the work happens. Ownership matches `(principal, actor.kind, harness, session)` for sessioned agents, or `(principal, actor.kind, actor.name, machine, worktree)` as fallback. One holder per claim; acting from another worktree changes neither `branch`, `machine` nor `worktree`.", "identifier": "Claim" }),
   { "$ref":"#/$defs/Claim", $defs },
 );
 
@@ -4605,7 +4853,7 @@ export const Workflow = app.withJsonSchema(
 
 export type Work = { readonly "branch"?: string, readonly "commits": ReadonlyArray<LandedCommit>, readonly "pullRequest"?: string };
 export const Work = app.withJsonSchema(
-  checked(Schema.Struct({ "branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it." })), "commits": Schema.Array(LandedCommit).annotate({ "description": "The commits on the default branch that landed the issue: a branch's tip, or a commit whose `Refs` trailer names it." }), "pullRequest": Schema.optionalKey(Schema.String.annotate({ "description": "`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch." }).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/github\\.com\\/", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/github\\.com\\/" }))) }).annotate({ "description": "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge.", "identifier": "Work" }), checkWork),
+  checked(Schema.Struct({ "branch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it." })), "commits": Schema.Array(LandedCommit).annotate({ "description": "The commits on the default branch that landed the issue: a branch's tip, or a commit whose `Refs` trailer names it." }), "pullRequest": Schema.optionalKey(Schema.String.annotate({ "description": "Forge pull/merge request URL for `branch`. Absent when the branch is the default branch or no supported remote is bound." }).check(Schema.isMaxCodePoints(2048).annotate({ "expected": "a string with at most 2048 code points" })).check(Schema.isPattern(new globalThis.RegExp("^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[^\\s@#?]+$", "u")).annotate({ "expected": "a string matching the RegExp ^https:\\/\\/[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?\\/[^\\s@#?]+$" }))) }).annotate({ "description": "Where the issue's work is in git, read from the project's repository or canonical remote: only `issue.get` gives it, and only for an issue with a branch or a landed commit. Links are built from normalized GitHub, GitLab, Forgejo/Gitea, or Bitbucket remotes without contacting the forge.", "identifier": "Work" }), checkWork),
   { "$ref":"#/$defs/Work", $defs },
 );
 
@@ -4633,15 +4881,15 @@ export const Held = app.withJsonSchema(
   { "$ref":"#/$defs/Held", $defs },
 );
 
-export type Project = { readonly "defaultBranch"?: string, readonly "extra"?: Extra, readonly "key": ProjectKey, readonly "name": string, readonly "oldKeys"?: ReadonlyArray<ProjectKey>, readonly "repository"?: string, readonly "workflow": Workflow } & { readonly [x: string]: Schema.Json };
+export type Project = { readonly "defaultBranch"?: string, readonly "extra"?: Extra, readonly "key": ProjectKey, readonly "name": string, readonly "oldKeys"?: ReadonlyArray<ProjectKey>, readonly "remote"?: RemoteUrl, readonly "repository"?: string, readonly "workflow": Workflow } & { readonly [x: string]: Schema.Json };
 export const Project = app.withJsonSchema(
-  checked(Schema.StructWithRest(Schema.Struct({ "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." })), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "oldKeys": Schema.optionalKey(Schema.Array(ProjectKey).annotate({ "description": "Previous keys of this project that still resolve to it." })), "repository": Schema.optionalKey(Schema.String.annotate({ "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))), "workflow": Workflow }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "Project" }), checkProject),
+  checked(Schema.StructWithRest(Schema.Struct({ "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." })), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "oldKeys": Schema.optionalKey(Schema.Array(ProjectKey).annotate({ "description": "Previous keys of this project that still resolve to it." })), "remote": Schema.optionalKey(RemoteUrl), "repository": Schema.optionalKey(Schema.String.annotate({ "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))), "workflow": Workflow }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "Project" }), checkProject),
   { "$ref":"#/$defs/Project", $defs },
 );
 
-export type ProjectWriteResult = { readonly "defaultBranch"?: string, readonly "extra"?: Extra, readonly "key": ProjectKey, readonly "name": string, readonly "oldKeys"?: ReadonlyArray<ProjectKey>, readonly "repository"?: string, readonly "takenFrom"?: ProjectKey, readonly "workflow": Workflow } & { readonly [x: string]: Schema.Json };
+export type ProjectWriteResult = { readonly "defaultBranch"?: string, readonly "extra"?: Extra, readonly "key": ProjectKey, readonly "name": string, readonly "oldKeys"?: ReadonlyArray<ProjectKey>, readonly "remote"?: RemoteUrl, readonly "repository"?: string, readonly "takenFrom"?: ProjectKey, readonly "workflow": Workflow } & { readonly [x: string]: Schema.Json };
 export const ProjectWriteResult = app.withJsonSchema(
-  checked(Schema.StructWithRest(Schema.Struct({ "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." })), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "oldKeys": Schema.optionalKey(Schema.Array(ProjectKey).annotate({ "description": "Previous keys of this project that still resolve to it." })), "repository": Schema.optionalKey(Schema.String.annotate({ "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))), "takenFrom": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "When `dangerously-take-key` took the key from another project, that project's current key." })), "workflow": Workflow }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "ProjectWriteResult" }), checkProjectWriteResult),
+  checked(Schema.StructWithRest(Schema.Struct({ "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." })), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "oldKeys": Schema.optionalKey(Schema.Array(ProjectKey).annotate({ "description": "Previous keys of this project that still resolve to it." })), "remote": Schema.optionalKey(RemoteUrl), "repository": Schema.optionalKey(Schema.String.annotate({ "description": "The absolute git common directory of the bound repository. Every worktree of it belongs to this project." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" }))), "takenFrom": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "When `dangerously-take-key` took the key from another project, that project's current key." })), "workflow": Workflow }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "ProjectWriteResult" }), checkProjectWriteResult),
   { "$ref":"#/$defs/ProjectWriteResult", $defs },
 );
 
@@ -4688,7 +4936,7 @@ export const FailureBadCursor = app.withJsonSchema(
 export type FailureBadCursor = typeof FailureBadCursor.Type;
 
 export const FailureNotFound = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "$ref":"#/$defs/NotFound", $defs },
 );
 export type FailureNotFound = typeof FailureNotFound.Type;
@@ -4952,7 +5200,7 @@ export const IssuesFinishOutput = app.withJsonSchema(
 export type IssuesFinishOutput = typeof IssuesFinishOutput.Type;
 
 export const FailureNotFinished = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "failure": Schema.Union([Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "claim": Claim, "issue": IssueId, "_tag": Schema.Literal("Held") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("HumanOnly") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "bases": Schema.Array(IssueId).annotate({ "description": "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused." }), "issue": IssueId, "_tag": Schema.Literal("BaseNotMerged") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "_tag": Schema.Literal("NotClaimed") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "status": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "The status of the canceled category that the issue is in." }), "_tag": Schema.Literal("Resolved") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))])], { mode: "oneOf" }).annotate({ "description": "The failure of `issue.finish` on that issue, with its `_tag`." }), "issue": IssueId, "_tag": Schema.Literal("NotFinished") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  Schema.StructWithRest(Schema.Struct({ "failure": Schema.Union([Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "claim": Claim, "issue": IssueId, "_tag": Schema.Literal("Held") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("HumanOnly") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "bases": Schema.Array(IssueId).annotate({ "description": "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused." }), "issue": IssueId, "_tag": Schema.Literal("BaseNotMerged") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "_tag": Schema.Literal("NotClaimed") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "status": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "The status of the canceled category that the issue is in." }), "_tag": Schema.Literal("Resolved") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))])], { mode: "oneOf" }).annotate({ "description": "The failure of `issue.finish` on that issue, with its `_tag`." }), "issue": IssueId, "_tag": Schema.Literal("NotFinished") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "properties":{"failure":{"description":"The failure of `issue.finish` on that issue, with its `_tag`.","oneOf":[{"allOf":[{"$ref":"#/$defs/NotFound"},{"properties":{"_tag":{"const":"NotFound"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/Held"},{"properties":{"_tag":{"const":"Held"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/HumanOnly"},{"properties":{"_tag":{"const":"HumanOnly"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/BaseNotMerged"},{"properties":{"_tag":{"const":"BaseNotMerged"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/NotClaimed"},{"properties":{"_tag":{"const":"NotClaimed"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/Resolved"},{"properties":{"_tag":{"const":"Resolved"}},"required":["_tag"]}]}]},"issue":{"$ref":"#/$defs/IssueId"}},"required":["issue","failure"],"type":"object", $defs },
 );
 export type FailureNotFinished = typeof FailureNotFinished.Type;
@@ -4970,8 +5218,8 @@ export const ProgramUpgradeOutput = app.withJsonSchema(
 export type ProgramUpgradeOutput = typeof ProgramUpgradeOutput.Type;
 
 export const ProjectCreateInput = app.withJsonSchema(
-  checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })) }).annotate({ "title": "ProjectCreateInput" }), checkProjectCreateInput),
-  { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra"},"key":{"$ref":"#/$defs/ProjectKey"},"name":{"maxLength":100,"minLength":1,"type":"string"}},"required":["key","name"],"title":"ProjectCreateInput","type":"object", $defs },
+  checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "remote": Schema.optionalKey(Schema.String.annotate({ "description": "Override the canonical repository remote URL (for fork workflows)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))) }).annotate({ "title": "ProjectCreateInput" }), checkProjectCreateInput),
+  { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra"},"key":{"$ref":"#/$defs/ProjectKey"},"name":{"maxLength":100,"minLength":1,"type":"string"},"remote":{"description":"Override the canonical repository remote URL (for fork workflows).","maxLength":512,"minLength":1,"type":"string"}},"required":["key","name"],"title":"ProjectCreateInput","type":"object", $defs },
 );
 export type ProjectCreateInput = typeof ProjectCreateInput.Type;
 
@@ -4980,6 +5228,12 @@ export const FailureClaimsHeld = app.withJsonSchema(
   { "$ref":"#/$defs/ClaimsHeld", $defs },
 );
 export type FailureClaimsHeld = typeof FailureClaimsHeld.Type;
+
+export const FailureInvalidRemote = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "remote": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" })), "_tag": Schema.Literal("InvalidRemote") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "$ref":"#/$defs/InvalidRemote", $defs },
+);
+export type FailureInvalidRemote = typeof FailureInvalidRemote.Type;
 
 export const FailureKeyReserved = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "project": ProjectKey, "_tag": Schema.Literal("KeyReserved") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
@@ -5006,8 +5260,8 @@ export const ProjectRenameInput = app.withJsonSchema(
 export type ProjectRenameInput = typeof ProjectRenameInput.Type;
 
 export const ProjectUpdateInput = app.withJsonSchema(
-  checked(Schema.Struct({ "bindRepository": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Bind the git repository of the caller's working directory to the project.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Schema.suspend((): Schema.Codec<Extra> => Extra).annotate({ "description": "Replaces every extra field; `{}` empties them." })), "name": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))), "project": ProjectKey, "reason": Schema.optionalKey(Schema.String.annotate({ "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" }))), "workflow": Schema.optionalKey(Workflow) }).annotate({ "title": "ProjectUpdateInput" }), checkProjectUpdateInput),
-  { "additionalProperties":false,"properties":{"bindRepository":{"default":false,"description":"Bind the git repository of the caller's working directory to the project.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra","description":"Replaces every extra field; `{}` empties them."},"name":{"maxLength":100,"minLength":1,"type":"string"},"project":{"$ref":"#/$defs/ProjectKey"},"reason":{"description":"Why the change is made, in free text. It goes in the message of the database commit, after the operation.","maxLength":500,"minLength":1,"type":"string"},"workflow":{"$ref":"#/$defs/Workflow"}},"required":["project"],"title":"ProjectUpdateInput","type":"object", $defs },
+  checked(Schema.Struct({ "bindRepository": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Bind the git repository of the caller's working directory to the project.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Schema.suspend((): Schema.Codec<Extra> => Extra).annotate({ "description": "Replaces every extra field; `{}` empties them." })), "name": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" }))), "preserveBoundSince": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Preserve projects.bound_since when rebinding a repository or remote so existing claims and landings stay attributed.", "default": false })), "project": ProjectKey, "reason": Schema.optionalKey(Schema.String.annotate({ "description": "Why the change is made, in free text. It goes in the message of the database commit, after the operation." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" }))), "remote": Schema.optionalKey(Schema.String.annotate({ "description": "Set or update the canonical repository remote URL." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "workflow": Schema.optionalKey(Workflow) }).annotate({ "title": "ProjectUpdateInput" }), checkProjectUpdateInput),
+  { "additionalProperties":false,"properties":{"bindRepository":{"default":false,"description":"Bind the git repository of the caller's working directory to the project.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra","description":"Replaces every extra field; `{}` empties them."},"name":{"maxLength":100,"minLength":1,"type":"string"},"preserveBoundSince":{"default":false,"description":"Preserve projects.bound_since when rebinding a repository or remote so existing claims and landings stay attributed.","type":"boolean"},"project":{"$ref":"#/$defs/ProjectKey"},"reason":{"description":"Why the change is made, in free text. It goes in the message of the database commit, after the operation.","maxLength":500,"minLength":1,"type":"string"},"remote":{"description":"Set or update the canonical repository remote URL.","maxLength":512,"minLength":1,"type":"string"},"workflow":{"$ref":"#/$defs/Workflow"}},"required":["project"],"title":"ProjectUpdateInput","type":"object", $defs },
 );
 export type ProjectUpdateInput = typeof ProjectUpdateInput.Type;
 
@@ -5094,6 +5348,24 @@ export const ServerStopOutput = app.withJsonSchema(
   { "title":"ServerStopped","type":"object", $defs },
 );
 export type ServerStopOutput = typeof ServerStopOutput.Type;
+
+export const SessionListOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "items": Schema.Array(AuthSession).annotate({ "description": "Active browser sessions for the authenticated user, newest first." }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "SessionList" }),
+  { "properties":{"items":{"description":"Active browser sessions for the authenticated user, newest first.","items":{"$ref":"#/$defs/AuthSession"},"type":"array"}},"required":["items"],"title":"SessionList","type":"object", $defs },
+);
+export type SessionListOutput = typeof SessionListOutput.Type;
+
+export const SessionRevokeInput = app.withJsonSchema(
+  checked(Schema.Struct({ "session": SessionId }).annotate({ "title": "SessionRevokeInput" }), checkSessionRevokeInput),
+  { "additionalProperties":false,"properties":{"session":{"$ref":"#/$defs/SessionId"}},"required":["session"],"title":"SessionRevokeInput","type":"object", $defs },
+);
+export type SessionRevokeInput = typeof SessionRevokeInput.Type;
+
+export const SessionRevokeOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "revoked": Schema.Boolean, "session": SessionId }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "SessionRevoked" }),
+  { "properties":{"revoked":{"type":"boolean"},"session":{"$ref":"#/$defs/SessionId"}},"required":["session","revoked"],"title":"SessionRevoked","type":"object", $defs },
+);
+export type SessionRevokeOutput = typeof SessionRevokeOutput.Type;
 
 export const TokenCreateInput = app.withJsonSchema(
   checked(Schema.Struct({ "file": Schema.String.annotate({ "description": "The absolute path of a file that does not exist yet, outside the server's data folder. The value is written there and nowhere else." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(4096).annotate({ "expected": "a string with at most 4096 code points" })), "label": Schema.String.annotate({ "description": "The name of the agent that the token stands for: lowercase letters, digits and single hyphens, as a role. Unique among the tokens, and never the name of one of the server's own actors (`quadratique`, `agent`, `browser`, `human`), else `LabelTaken`." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$" })) }).annotate({ "title": "TokenCreateInput" }), checkTokenCreateInput),
@@ -5400,11 +5672,11 @@ export const programUpgrade = {
 
 export const projectCreate = {
   id: "project.create",
-  "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+  "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
   "audience": ["cli","socket","web"],
   input: ProjectCreateInput,
   output: ProjectWriteResult,
-  failures: [FailureClaimsHeld, FailureHumanOnly, FailureKeyReserved, FailureRepositoryBound],
+  failures: [FailureClaimsHeld, FailureHumanOnly, FailureInvalidRemote, FailureKeyReserved, FailureRepositoryBound],
 } as const;
 
 export const projectList = {
@@ -5426,11 +5698,11 @@ export const projectRename = {
 
 export const projectUpdate = {
   id: "project.update",
-  "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+  "description": "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had (`NoWorkingCopy` when the caller has no working directory in a git repository; `RepositoryBound` when another project has it). With `remote`, set or update the canonical repository remote URL (`InvalidRemote` when malformed; `RepositoryBound` when another project has it). With `preserveBoundSince`, keep existing `projects.bound_since` during rebind so prior claims and landings stay attributed. A new repository (unless binding an initial canonical remote without changing repository or default branch), changed existing remote, or new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`). A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
   "audience": ["cli","socket","web"],
   input: ProjectUpdateInput,
   output: Project,
-  failures: [FailureClaimsHeld, FailureDuplicateStatus, FailureHumanOnly, FailureInvalidMove, FailureMergedBeforeBase, FailureNoWorkingCopy, FailureNotFound, FailureRepositoryBound, FailureStatusInUse],
+  failures: [FailureClaimsHeld, FailureDuplicateStatus, FailureHumanOnly, FailureInvalidMove, FailureInvalidRemote, FailureMergedBeforeBase, FailureNoWorkingCopy, FailureNotFound, FailureRepositoryBound, FailureStatusInUse],
 } as const;
 
 export const serverPair = {
@@ -5470,6 +5742,23 @@ export const serverStop = {
   "description": "Stop the server of this home: ask it on the socket, and never signal it.",
   "audience": ["cli"],
   output: ServerStopOutput,
+} as const;
+
+export const sessionList = {
+  id: "session.list",
+  "description": "List active hosted browser sessions belonging to the authenticated caller.",
+  "readOnly": true,
+  "audience": ["cli","socket","web"],
+  output: SessionListOutput,
+} as const;
+
+export const sessionRevoke = {
+  id: "session.revoke",
+  "description": "Revoke an active hosted browser session belonging to the authenticated caller (or any session for an admin) and immediately close live streams tied to it.",
+  "audience": ["cli","socket","web"],
+  input: SessionRevokeInput,
+  output: SessionRevokeOutput,
+  failures: [FailureNotFound],
 } as const;
 
 export const tokenCreate = {
@@ -5598,7 +5887,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
+  capabilities: [historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, sessionList, sessionRevoke, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
   events: [issueChanged, viewChanged],
 } as const;
 

@@ -83,4 +83,7 @@ pub enum Failure {
     ClaimsHeld {
         issues: Vec<IssueId>,
     },
+    InvalidRemote {
+        remote: String,
+    },
 }

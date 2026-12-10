@@ -3,12 +3,10 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::future::BoxFuture;
 use quadratique_core::app::{CredentialCreateError, CredentialStore};
+use quadratique_core::auth::{format_utc_seconds, hash_secret, random_secret};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::domain::FIXED_ACTOR_NAMES;
 
@@ -157,45 +155,27 @@ impl Credentials {
     }
 
     pub fn create(&self, label: &str, file: &Path) -> Result<Token, CredentialCreateError> {
-        if !file.is_absolute() {
-            return Err(CredentialCreateError::NotAbsolute);
-        }
-        if self.in_data_folder(file) {
-            return Err(CredentialCreateError::InDataFolder);
-        }
+        validate_token_file(self.path.parent(), file)?;
         let mut live = self.live();
         if FIXED_ACTOR_NAMES.contains(&label) || live.iter().any(|verifier| verifier.label == label)
         {
             return Err(CredentialCreateError::LabelTaken);
         }
-        let value = new_value().map_err(|error| CredentialCreateError::Io(error.to_string()))?;
-        let mut holder = match new_private_file(file) {
-            Ok(holder) => holder,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                return Err(CredentialCreateError::FileExists);
-            }
-            Err(error) => return Err(CredentialCreateError::Io(naming(file, error).to_string())),
-        };
+        let (value, guard) = create_token_file(file)?;
         let token = Token {
             label: label.to_owned(),
-            created: jiff::Timestamp::now()
-                .strftime("%Y-%m-%dT%H:%M:%SZ")
-                .to_string(),
+            created: format_utc_seconds(jiff::Timestamp::now()),
         };
         let mut tokens = live.clone();
         tokens.push(Verifier {
             label: token.label.clone(),
-            sha256: digest(&value),
+            sha256: hash_secret(&value),
             created: token.created.clone(),
         });
-        let written = write_all_synced(&mut holder, value.as_bytes())
-            .map_err(|error| naming(file, error))
-            .and_then(|()| self.write_whole(&tokens));
-        if let Err(error) = written {
-            drop(holder);
-            let _ = std::fs::remove_file(file);
+        if let Err(error) = self.write_whole(&tokens) {
             return Err(CredentialCreateError::Io(error.to_string()));
         }
+        guard.keep();
         *live = tokens;
         Ok(token)
     }
@@ -228,17 +208,11 @@ impl Credentials {
 
     /// The label of the live token whose value this is, from memory alone.
     pub fn label_of(&self, value: &str) -> Option<String> {
-        let wanted = digest(value);
+        let wanted = hash_secret(value);
         self.live()
             .iter()
             .find(|verifier| verifier.sha256 == wanted)
             .map(|verifier| verifier.label.clone())
-    }
-
-    fn in_data_folder(&self, file: &Path) -> bool {
-        let real = |folder: Option<&Path>| folder.and_then(|folder| folder.canonicalize().ok());
-        let data_folder = real(self.path.parent());
-        data_folder.is_some() && real(file.parent()) == data_folder
     }
 
     fn write_whole(&self, tokens: &[Verifier]) -> std::io::Result<()> {
@@ -259,20 +233,76 @@ impl Credentials {
     }
 }
 
-fn new_value() -> std::io::Result<String> {
-    let mut bytes = [0_u8; RANDOM_BYTES];
-    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
-    Ok(format!("{VALUE_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
+pub(crate) fn is_in_folder(folder: &Path, file: &Path) -> bool {
+    let Ok(data_folder) = folder.canonicalize() else {
+        return false;
+    };
+    let mut current = file.parent();
+    while let Some(dir) = current {
+        if let Ok(real_dir) = dir.canonicalize() {
+            return real_dir.starts_with(&data_folder);
+        }
+        current = dir.parent();
+    }
+    false
 }
 
-fn digest(value: &str) -> String {
-    Sha256::digest(value.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+pub(crate) fn validate_token_file(
+    data_folder: Option<&Path>,
+    file: &Path,
+) -> Result<(), CredentialCreateError> {
+    if !file.is_absolute() {
+        return Err(CredentialCreateError::NotAbsolute);
+    }
+    if data_folder.is_some_and(|dir| is_in_folder(dir, file)) {
+        return Err(CredentialCreateError::InDataFolder);
+    }
+    Ok(())
 }
 
-fn naming(path: &Path, error: std::io::Error) -> std::io::Error {
+pub(crate) struct TokenFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TokenFileGuard {
+    pub(crate) fn keep(mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TokenFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) fn create_token_file(
+    file: &Path,
+) -> Result<(String, TokenFileGuard), CredentialCreateError> {
+    let value = new_value().map_err(|error| CredentialCreateError::Io(error.to_string()))?;
+    let mut holder = match new_private_file(file) {
+        Ok(holder) => holder,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            return Err(CredentialCreateError::FileExists);
+        }
+        Err(error) => return Err(CredentialCreateError::Io(naming(file, error).to_string())),
+    };
+    let guard = TokenFileGuard {
+        path: Some(file.to_path_buf()),
+    };
+    write_all_synced(&mut holder, value.as_bytes())
+        .map_err(|error| CredentialCreateError::Io(naming(file, error).to_string()))?;
+    Ok((value, guard))
+}
+
+pub(crate) fn new_value() -> std::io::Result<String> {
+    let secret = random_secret(RANDOM_BYTES).map_err(std::io::Error::other)?;
+    Ok(format!("{VALUE_PREFIX}{secret}"))
+}
+
+pub(crate) fn naming(path: &Path, error: std::io::Error) -> std::io::Error {
     std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
@@ -289,13 +319,13 @@ fn prepare(partial: &Path, tokens: &[Verifier]) -> std::io::Result<()> {
     write_all_synced(&mut file, &text)
 }
 
-fn write_all_synced(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_all_synced(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()
 }
 
 /// `create_new` is `O_CREAT | O_EXCL`: it fails on anything already at the path, a dangling symbolic link included.
-fn new_private_file(path: &Path) -> std::io::Result<File> {
+pub(crate) fn new_private_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -305,6 +335,9 @@ fn new_private_file(path: &Path) -> std::io::Result<File> {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
     use super::*;
 
     fn credentials(home: &Path) -> Credentials {

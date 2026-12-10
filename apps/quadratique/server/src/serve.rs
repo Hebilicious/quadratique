@@ -2,9 +2,12 @@
 //! only, and the socket's connections need a request limit.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use acid_cat_core::remote::{RequestBody, ResponseBody, Routes, request_body};
@@ -12,9 +15,10 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Empty};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 /// How long a client has to send a whole request, head and body, from the moment its connection opens or its last
 /// answer ends, on the Unix socket and on TCP: a client that sends part of a request, or keeps the connection idle, is
@@ -159,7 +163,7 @@ impl RequestLimit {
 
 /// Runs `at_end` once, when the body has given its last frame or is dropped, whichever comes first. It keeps the body's
 /// size, so that an answer of known length is still sent with its `Content-Length`.
-fn on_end<E: Send + 'static>(
+pub(crate) fn on_end<E: Send + 'static>(
     body: http_body_util::combinators::UnsyncBoxBody<Bytes, E>,
     at_end: impl FnOnce() + Send + Unpin + 'static,
 ) -> http_body_util::combinators::UnsyncBoxBody<Bytes, E> {
@@ -218,11 +222,107 @@ where
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct ConnectionRevoker {
+    token: CancellationToken,
+    guards: Arc<Mutex<Vec<Box<dyn Send + Sync>>>>,
+}
+
+impl ConnectionRevoker {
+    fn new(token: CancellationToken) -> Self {
+        Self {
+            token,
+            guards: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+
+    pub(crate) fn hold(&self, guard: impl Send + Sync + 'static) {
+        self.guards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::new(guard));
+    }
+}
+
+struct RevocableIo<S> {
+    inner: S,
+    revoked: Pin<Box<WaitForCancellationFutureOwned>>,
+    guards: Arc<Mutex<Vec<Box<dyn Send + Sync>>>>,
+}
+
+impl<S> RevocableIo<S> {
+    fn new(inner: S, revoker: &ConnectionRevoker) -> Self {
+        Self {
+            inner,
+            revoked: Box::pin(revoker.token.clone().cancelled_owned()),
+            guards: Arc::clone(&revoker.guards),
+        }
+    }
+
+    fn is_revoked(&mut self, cx: &mut Context<'_>) -> bool {
+        self.revoked.as_mut().poll(cx).is_ready()
+    }
+}
+
+impl<S> Drop for RevocableIo<S> {
+    fn drop(&mut self) {
+        self.guards
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for RevocableIo<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.is_revoked(cx) {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for RevocableIo<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        if self.is_revoked(cx) {
+            return Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
+        }
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_revoked(cx) {
+            return Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)));
+        }
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.is_revoked(cx) {
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// What a connection gives each of its requests and their answers: the request limit, and on the socket what a stop
 /// request sets.
 #[derive(Clone)]
 struct OnConnection {
     stop_after: Option<StopAfterAnswer>,
+    revoker: ConnectionRevoker,
     limit: RequestLimit,
 }
 
@@ -233,6 +333,7 @@ impl OnConnection {
         if let Some(stop_after) = &self.stop_after {
             request.extensions_mut().insert(stop_after.clone());
         }
+        request.extensions_mut().insert(self.revoker.clone());
         if request.body().is_end_stream() {
             self.limit.received();
             return request;
@@ -242,6 +343,9 @@ impl OnConnection {
     }
 
     fn answer(&self, response: Response<ResponseBody>) -> Response<ResponseBody> {
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            return response;
+        }
         let limit = self.limit.clone();
         response.map(|body| on_end(body, move || limit.answered()))
     }
@@ -437,14 +541,17 @@ pub fn serve_on(
             let routes = routes.clone();
             let stopped = stopped.clone();
             let open = opened.clone();
+            let conn_cancel = stopped.child_token();
             tokio::spawn(async move {
+                let revoker = ConnectionRevoker::new(conn_cancel);
                 let on_tcp = OnConnection {
                     stop_after: None,
+                    revoker: revoker.clone(),
                     limit: RequestLimit::starting(limit),
                 };
                 let limit = on_tcp.limit.clone();
                 tokio::select! {
-                    () = answer(stream, routes, on_tcp) => {}
+                    () = answer(RevocableIo::new(stream, &revoker), routes, on_tcp) => {}
                     () = limit.expired() => {}
                     () = stopped.cancelled() => {}
                 }
@@ -548,18 +655,21 @@ pub fn serve_socket(
             let routes = routes.clone();
             let stopped = stopped.clone();
             let open = opened.clone();
+            let conn_cancel = stopped.child_token();
             let when_answered = StopWhenAnswered {
                 after: StopAfterAnswer::default(),
                 gate: gate.clone(),
             };
             tokio::spawn(async move {
+                let revoker = ConnectionRevoker::new(conn_cancel);
                 let on_socket = OnConnection {
                     stop_after: Some(when_answered.after.clone()),
+                    revoker: revoker.clone(),
                     limit: RequestLimit::starting(limit),
                 };
                 let limit = on_socket.limit.clone();
                 tokio::select! {
-                    () = answer(stream, routes, on_socket) => {}
+                    () = answer(RevocableIo::new(stream, &revoker), routes, on_socket) => {}
                     () = limit.expired() => {}
                     () = stopped.cancelled() => {}
                 }
@@ -595,6 +705,7 @@ where
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+        .with_upgrades()
         .await;
 }
 

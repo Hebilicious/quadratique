@@ -25,14 +25,14 @@ fn assignee_only() -> Event {
 
 /// An issue assigned to the human, unclaimed, in the unstarted status.
 fn decision(board: &Board) -> quadratique_server::domain::Issue {
-    assigned(board.issue(board.todo), Assignee::Human)
+    assigned(board.issue(board.todo), Assignee::human())
 }
 
 /// An issue that `agent()` holds in progress, then assigned to the human.
 fn held_decision(board: &Board) -> quadratique_server::domain::Issue {
     assigned(
         claimed(board.issue(board.in_progress), claim_of(&agent())),
-        Assignee::Human,
+        Assignee::human(),
     )
 }
 
@@ -185,7 +185,7 @@ fn rule_4_with_high_confidence_the_rules_after_human_only_still_apply() {
     for board in boards() {
         let held_by_another = assigned(
             claimed(board.issue(board.in_progress), claim_of(&other_agent())),
-            Assignee::Human,
+            Assignee::human(),
         );
         for event in [update_to(board.in_review), Event::Finish, Event::Release] {
             assert!(
@@ -250,7 +250,7 @@ fn rule_4_at_medium_or_low_a_refusal_after_human_only_keeps_its_place() {
     for board in boards() {
         let held_by_another = assigned(
             claimed(board.issue(board.in_progress), claim_of(&other_agent())),
-            Assignee::Human,
+            Assignee::human(),
         );
         for confidence in [Confidence::Medium, Confidence::Low] {
             for event in [update_to(board.in_review), Event::Finish, Event::Release] {

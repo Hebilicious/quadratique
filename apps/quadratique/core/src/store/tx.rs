@@ -376,25 +376,30 @@ impl<'c> Tx<'c> {
         take_key: bool,
     ) -> Result<Option<String>, StoreError> {
         if let Some(repository) = &project.repository {
-            self.refuse_bound_repository(None, repository)?;
+            self.refuse_bound("repository", None, repository)?;
+        }
+        if let Some(remote) = &project.remote {
+            self.refuse_bound("remote", None, remote)?;
         }
         let taken_from = self.take_or_reserve_key(&project.key, None, take_key)?;
-        let bound_since = project
-            .repository
-            .as_ref()
-            .map_or(SqlValue::Null, |_| SqlValue::from(self.next_seq));
+        let bound_since = if project.repository.is_some() || project.remote.is_some() {
+            SqlValue::from(self.next_seq)
+        } else {
+            SqlValue::Null
+        };
         let params = vec![
             project.key.as_str().into(),
             project.name.as_str().into(),
             text_param(project.repository.as_deref()),
+            text_param(project.remote.as_deref()),
             project.default_branch.as_str().into(),
             canonical("moves", &project.workflow.moves)?.into(),
             canonical("extra", &project.extra)?.into(),
             bound_since,
         ];
         self.execute(
-            "INSERT INTO projects (key, name, repository, default_branch, moves, extra, bound_since) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO projects (key, name, repository, remote, default_branch, moves, extra, bound_since) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             &params,
         )?;
         let project_id = self.view.backend().last_insert_rowid();
@@ -498,26 +503,28 @@ impl<'c> Tx<'c> {
     ) -> Result<(), StoreError> {
         let project_id = self.require_project_id(key)?;
         if let Some(Some(repository)) = &changes.repository {
-            self.refuse_bound_repository(Some(project_id), repository)?;
+            self.refuse_bound("repository", Some(project_id), repository)?;
+        }
+        if let Some(Some(remote)) = &changes.remote {
+            self.refuse_bound("remote", Some(project_id), remote)?;
         }
         self.track_project(project_id)?;
-        let repository_changed = if let Some(next_repo) = &changes.repository {
-            let current = self
-                .row(
-                    "SELECT repository FROM projects WHERE id = ?",
-                    &[project_id.into()],
-                )?
-                .and_then(|row| Cells(&row).opt_text(0));
-            current != *next_repo
-        } else {
-            false
-        };
+        let (current_repo, current_remote, current_bound_since) = self
+            .row(
+                "SELECT repository, remote, bound_since FROM projects WHERE id = ?",
+                &[project_id.into()],
+            )?
+            .map(|row| {
+                let cells = Cells(&row);
+                (cells.opt_text(0), cells.opt_text(1), cells.opt_int(2))
+            })
+            .unwrap_or((None, None, None));
         let extra = changes
             .extra
             .as_deref()
             .map(|extra| canonical("extra", extra))
             .transpose()?;
-        let updates: [(&str, Option<SqlValue>); 4] = [
+        let updates: [(&str, Option<SqlValue>); 5] = [
             ("name", changes.name.as_deref().map(SqlValue::from)),
             (
                 "default_branch",
@@ -529,6 +536,13 @@ impl<'c> Tx<'c> {
                     .repository
                     .as_ref()
                     .map(|repository| text_param(repository.as_deref())),
+            ),
+            (
+                "remote",
+                changes
+                    .remote
+                    .as_ref()
+                    .map(|remote| text_param(remote.as_deref())),
             ),
             ("extra", extra.map(SqlValue::from)),
         ];
@@ -542,13 +556,35 @@ impl<'c> Tx<'c> {
                 )?;
             }
         }
-        if repository_changed && let Some(next_repo) = &changes.repository {
-            let since = next_repo
-                .as_ref()
-                .map_or(SqlValue::Null, |_| SqlValue::from(self.next_seq));
+        let next_repo = changes.repository.as_ref().unwrap_or(&current_repo);
+        let next_remote = changes.remote.as_ref().unwrap_or(&current_remote);
+        let repo_changed = changes
+            .repository
+            .as_ref()
+            .is_some_and(|next| *next != current_repo);
+        let remote_changed = changes
+            .remote
+            .as_ref()
+            .is_some_and(|next| *next != current_remote);
+        let next_bound_since = if next_repo.is_none() && next_remote.is_none() {
+            None
+        } else if changes.preserve_bound_since {
+            current_bound_since.or(Some(self.next_seq))
+        } else if repo_changed
+            || (remote_changed && current_remote.is_some())
+            || (current_bound_since.is_none() && (next_repo.is_some() || next_remote.is_some()))
+        {
+            Some(self.next_seq)
+        } else {
+            current_bound_since
+        };
+        if next_bound_since != current_bound_since {
             self.execute(
                 "UPDATE projects SET bound_since = ? WHERE id = ?",
-                &[since, project_id.into()],
+                &[
+                    next_bound_since.map_or(SqlValue::Null, SqlValue::from),
+                    project_id.into(),
+                ],
             )?;
         }
         Ok(())
@@ -587,19 +623,20 @@ impl<'c> Tx<'c> {
         Ok(())
     }
 
-    fn refuse_bound_repository(
+    fn refuse_bound(
         &self,
+        column: &str,
         project_id: Option<i64>,
-        repository: &str,
+        value: &str,
     ) -> Result<(), StoreError> {
         let bound = match project_id {
             Some(project_id) => self.row(
-                "SELECT key FROM projects WHERE repository = ? AND id <> ?",
-                &[repository.into(), project_id.into()],
+                &format!("SELECT key FROM projects WHERE {column} = ? AND id <> ?"),
+                &[value.into(), project_id.into()],
             )?,
             None => self.row(
-                "SELECT key FROM projects WHERE repository = ?",
-                &[repository.into()],
+                &format!("SELECT key FROM projects WHERE {column} = ?"),
+                &[value.into()],
             )?,
         };
         match bound {
@@ -808,6 +845,7 @@ impl<'c> Tx<'c> {
         key: &str,
         branch: &str,
         worktree: &str,
+        machine: Option<&str>,
     ) -> Result<bool, StoreError> {
         let issue_id = self.require_issue_id(id)?;
         self.track_issue(issue_id)?;
@@ -816,6 +854,7 @@ impl<'c> Tx<'c> {
             key.into(),
             branch.into(),
             worktree.into(),
+            text_param(machine),
             self.now.as_str().into(),
             branch.into(),
             self.next_seq.into(),
@@ -823,7 +862,7 @@ impl<'c> Tx<'c> {
         ];
         let won = self.execute(
             "UPDATE issues SET claim_holder = ?, claim_key = ?, claim_branch = ?, claim_worktree = ?, \
-             claim_since = ?, last_claim_branch = ?, last_claim_seq = ? \
+             claim_machine = ?, claim_since = ?, last_claim_branch = ?, last_claim_seq = ? \
              WHERE id = ? AND claim_holder IS NULL",
             &params,
         )? == 1;
@@ -838,7 +877,8 @@ impl<'c> Tx<'c> {
         self.track_issue(issue_id)?;
         let cleared = self.execute(
             "UPDATE issues SET claim_holder = NULL, claim_key = NULL, claim_branch = NULL, \
-             claim_worktree = NULL, claim_since = NULL WHERE id = ? AND claim_holder IS NOT NULL",
+             claim_worktree = NULL, claim_machine = NULL, claim_since = NULL \
+             WHERE id = ? AND claim_holder IS NOT NULL",
             &[issue_id.into()],
         )? == 1;
         if cleared {

@@ -26,8 +26,14 @@ pub fn check_project_update(
         });
     }
 
-    let binding_changes = proposed.repository != current.repository
-        || proposed.default_branch != current.default_branch;
+    let remote_rebound_only = current.remote.is_none()
+        && proposed.remote.is_some()
+        && proposed.repository == current.repository
+        && proposed.default_branch == current.default_branch;
+    let binding_changes = !remote_rebound_only
+        && (proposed.repository != current.repository
+            || proposed.remote != current.remote
+            || proposed.default_branch != current.default_branch);
     let in_proposed_merge_status = |issue: &Issue| issue.status == proposed.workflow.moves.merge;
     let held: Vec<IssueId> = issues
         .iter()

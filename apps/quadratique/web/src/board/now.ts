@@ -42,8 +42,14 @@ export function nowView(now: Issues, projects: readonly Project[]): NowView {
     if (issue.claim === undefined) {
       continue;
     }
-    const { holder, worktree } = issue.claim;
-    const key = JSON.stringify([holder.name, worktree]);
+    const { holder, machine, worktree } = issue.claim;
+    const key = JSON.stringify([
+      holder.principal ?? null,
+      holder.kind,
+      holder.name,
+      machine ?? null,
+      worktree,
+    ]);
     const known = holders.get(key) ?? { holder, worktree, issues: [] };
     known.issues.push(issue);
     holders.set(key, known);

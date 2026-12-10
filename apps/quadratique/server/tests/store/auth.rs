@@ -1,0 +1,626 @@
+use jiff::{SignedDuration, Timestamp};
+use quadratique_server::auth::plus_seconds;
+use quadratique_server::auth::store::{
+    AuthError, AuthStore, NewWsTicket, OAuthLogin, Role, TokenScope,
+};
+use quadratique_server::domain::Principal;
+use quadratique_server::store::{AsOf, export_store, import_store, verify_store};
+
+use crate::support::open;
+
+#[tokio::test]
+async fn bootstrap_cf_access_oauth_allowlist_cascade_and_token_precedence() {
+    let board = open();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    board
+        .store
+        .auth_write(move |db| AuthStore::bootstrap_admin(db, "Alice", t0))
+        .await
+        .expect("bootstrap");
+
+    let non_allowlisted = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-mallory",
+                    raw_session_token: "raw-mallory",
+                    new_user_id: "usr-mallory",
+                    login: "mallory",
+                    email: Some("m@example.com"),
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )
+        })
+        .await;
+    assert!(matches!(non_allowlisted, Err(AuthError::Forbidden(_))));
+
+    let (alice, alice_sess) = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-alice",
+                    raw_session_token: "raw-alice",
+                    new_user_id: "usr-alice",
+                    login: "alice",
+                    email: Some("alice@example.com"),
+                    display_name: Some("Alice"),
+                    user_agent: Some("Browser/1"),
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )
+        })
+        .await
+        .expect("alice allowlisted");
+    assert_eq!(alice.role, Role::Admin);
+    assert_eq!(alice_sess.id, "sess-alice");
+
+    board
+        .store
+        .auth_write(move |db| AuthStore::bootstrap_admin(db, "latecomer", t0))
+        .await
+        .expect("noop");
+    let entries = board
+        .store
+        .auth_read(AuthStore::list_allowlist)
+        .await
+        .expect("allowlist");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].login, "alice");
+
+    board
+        .store
+        .auth_write(move |db| AuthStore::add_allowlist(db, "Bob", Role::Member, Some("alice"), t0))
+        .await
+        .expect("add bob");
+    let (bob, _) = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-bob",
+                    raw_session_token: "raw-bob",
+                    new_user_id: "usr-bob",
+                    login: "bob",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )
+        })
+        .await
+        .expect("bob logs in");
+    assert_eq!(bob.role, Role::Member);
+
+    let bob_id = bob.id.clone();
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::create_token(db, "tok-bob-1", Some(&bob_id), "cli", "secret-1", t0, None)?;
+            AuthStore::create_token(
+                db,
+                "tok-shared",
+                None,
+                "shared-ci",
+                "secret-shared",
+                t0,
+                None,
+            )?;
+            AuthStore::issue_ws_ticket(
+                db,
+                NewWsTicket {
+                    id: "wst-bob-sess",
+                    raw_ticket: "raw-wst-sess",
+                    principal: &Principal::User { id: bob_id.clone() },
+                    session_id: Some("sess-bob"),
+                    token_id: None,
+                    actor_name: "bob",
+                    now: t0,
+                    expires_at: plus_seconds(t0, 60),
+                },
+            )?;
+            AuthStore::issue_ws_ticket(
+                db,
+                NewWsTicket {
+                    id: "wst-bob-bearer",
+                    raw_ticket: "raw-wst-bearer",
+                    principal: &Principal::User { id: bob_id.clone() },
+                    session_id: None,
+                    token_id: Some("tok-bob-1"),
+                    actor_name: "bob",
+                    now: t0,
+                    expires_at: plus_seconds(t0, 60),
+                },
+            )?;
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .expect("tokens & tickets");
+
+    let dup = board
+        .store
+        .auth_write({
+            let bob_id = bob.id.clone();
+            move |db| {
+                AuthStore::create_token(db, "tok-dup", Some(&bob_id), "cli", "secret-dup", t0, None)
+            }
+        })
+        .await;
+    assert!(matches!(dup, Err(AuthError::Conflict(_))));
+
+    let t1 = t0 + SignedDuration::from_secs(5);
+    let bob_id = bob.id.clone();
+    let (_, revoked_first) = board
+        .store
+        .auth_write({
+            let bob_id = bob_id.clone();
+            move |db| AuthStore::revoke_token(db, "cli", TokenScope::User(&bob_id), t1)
+        })
+        .await
+        .expect("revoke first");
+    assert!(revoked_first);
+    board
+        .store
+        .auth_write({
+            let bob_id = bob_id.clone();
+            move |db| {
+                AuthStore::create_token(db, "tok-bob-2", Some(&bob_id), "cli", "secret-2", t1, None)
+            }
+        })
+        .await
+        .expect("recreate after revoke");
+
+    let (_, revoked_second) = board
+        .store
+        .auth_write({
+            let bob_id = bob_id.clone();
+            move |db| AuthStore::revoke_token(db, "cli", TokenScope::User(&bob_id), t1)
+        })
+        .await
+        .expect("revoke second by label targets active one");
+    assert!(revoked_second);
+
+    board
+        .store
+        .auth_write({
+            let bob_id = bob_id.clone();
+            move |db| {
+                AuthStore::create_token(db, "tok-bob-3", Some(&bob_id), "cli", "secret-3", t1, None)
+            }
+        })
+        .await
+        .expect("recreate third");
+
+    let t2 = t0 + SignedDuration::from_secs(10);
+    let effect = board
+        .store
+        .auth_write(move |db| AuthStore::remove_allowlist(db, "bob", t2))
+        .await
+        .expect("remove bob");
+    assert_eq!(effect.session_ids, vec!["sess-bob"]);
+    assert_eq!(effect.token_ids, vec!["tok-bob-3"]);
+    assert_eq!(effect.principal_ids, vec![bob.id.clone()]);
+
+    assert!(
+        board
+            .store
+            .auth_read(move |db| AuthStore::verify_oauth_session(db, "raw-bob", t2))
+            .await
+            .expect("read")
+            .is_none()
+    );
+    assert!(
+        board
+            .store
+            .auth_read(move |db| AuthStore::verify_token(db, "secret-3", t2))
+            .await
+            .expect("read")
+            .is_none()
+    );
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-sess", t2))
+            .await
+            .expect("write")
+            .is_none()
+    );
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-bearer", t2))
+            .await
+            .expect("write")
+            .is_none()
+    );
+    assert!(
+        board
+            .store
+            .auth_read(move |db| AuthStore::verify_oauth_session(db, "raw-alice", t2))
+            .await
+            .expect("read")
+            .is_some()
+    );
+    assert!(
+        board
+            .store
+            .auth_read(move |db| AuthStore::verify_token(db, "secret-shared", t2))
+            .await
+            .expect("read")
+            .is_some()
+    );
+
+    board.project("DEM").await;
+    board.issue("DEM", "Issue 1").await;
+    let mut bundle = Vec::new();
+    export_store(board.store.path(), &mut bundle).expect("export");
+    let bundle_text = String::from_utf8(bundle.clone()).expect("utf8 bundle");
+    assert!(!bundle_text.contains("raw-alice"));
+    assert!(!bundle_text.contains("secret-shared"));
+    assert!(!bundle_text.contains("oauth_sessions"));
+
+    let imported_dir = tempfile::tempdir().expect("imported dir");
+    let imported_db = imported_dir.path().join("workspace.sqlite");
+    import_store(
+        std::io::BufReader::new(bundle.as_slice()),
+        &imported_db,
+        false,
+    )
+    .expect("import");
+    let verify = verify_store(&imported_db).expect("verify");
+    assert!(verify.full_replay_verified);
+
+    let reopened = quadratique_server::store::Store::open(&imported_db).expect("open imported");
+    assert!(
+        reopened
+            .auth_read(AuthStore::list_users)
+            .await
+            .expect("list users")
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .auth_read(AuthStore::list_allowlist)
+            .await
+            .expect("list allowlist")
+            .is_empty()
+    );
+    assert_eq!(
+        reopened
+            .read(AsOf::Now, |view| view.project("DEM"))
+            .await
+            .expect("project exists")
+            .expect("DEM")
+            .key,
+        "DEM"
+    );
+}
+
+#[tokio::test]
+async fn cf_access_jit_roles_and_session_scoping() {
+    let board = open();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    let first = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::ensure_cf_access_user(
+                db,
+                "cf-1",
+                "first@example.com",
+                Some("first@example.com"),
+                Some("First"),
+                t0,
+            )
+        })
+        .await
+        .expect("first cf user");
+    let second = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::ensure_cf_access_user(
+                db,
+                "cf-2",
+                "second@example.com",
+                Some("second@example.com"),
+                Some("Second"),
+                t0,
+            )
+        })
+        .await
+        .expect("second cf user");
+    assert_eq!(first.role, Role::Admin);
+    assert_eq!(second.role, Role::Member);
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::add_allowlist(db, "first@example.com", Role::Admin, None, t0)?;
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-1",
+                    raw_session_token: "raw-1",
+                    new_user_id: &first.id,
+                    login: "first@example.com",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )?;
+            AuthStore::issue_ws_ticket(
+                db,
+                NewWsTicket {
+                    id: "wst-1",
+                    raw_ticket: "raw-wst-1",
+                    principal: &Principal::User {
+                        id: first.id.clone(),
+                    },
+                    session_id: Some("sess-1"),
+                    token_id: None,
+                    actor_name: "first@example.com",
+                    now: t0,
+                    expires_at: plus_seconds(t0, 60),
+                },
+            )?;
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .expect("session + ticket");
+
+    let wrong_owner = board
+        .store
+        .auth_write({
+            let other = second.id.clone();
+            move |db| AuthStore::revoke_oauth_session(db, Some(&other), "sess-1", t0)
+        })
+        .await;
+    assert!(matches!(wrong_owner, Err(AuthError::NotFound(_))));
+
+    let first_ticket = board
+        .store
+        .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-1", t0))
+        .await
+        .expect("consume")
+        .expect("valid ticket");
+    assert_eq!(first_ticket.session_id.as_deref(), Some("sess-1"));
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-1", t0))
+            .await
+            .expect("replay")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn cf_access_admin_respects_allowlist_and_demotes_on_removal() {
+    let board = open();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    board
+        .store
+        .auth_write(move |db| AuthStore::bootstrap_admin(db, "alice", t0))
+        .await
+        .expect("bootstrap");
+
+    let outsider = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::ensure_cf_access_user(
+                db,
+                "cf-outsider",
+                "mallory@example.com",
+                Some("mallory@example.com"),
+                Some("Mallory"),
+                t0,
+            )
+        })
+        .await
+        .expect("cf outsider");
+    assert_eq!(outsider.role, Role::Member);
+
+    let (alice, _) = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-a",
+                    raw_session_token: "raw-a",
+                    new_user_id: "usr-a",
+                    login: "alice",
+                    email: Some("alice@example.com"),
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )
+        })
+        .await
+        .expect("alice login");
+    assert_eq!(alice.role, Role::Admin);
+
+    board
+        .store
+        .auth_write(move |db| AuthStore::remove_allowlist(db, "alice", t0))
+        .await
+        .expect("remove alice");
+
+    let alice_after = board
+        .store
+        .auth_write(move |db| {
+            AuthStore::ensure_cf_access_user(
+                db,
+                "usr-a",
+                "alice",
+                Some("alice@example.com"),
+                None,
+                t0,
+            )
+        })
+        .await
+        .expect("cf alice after removal");
+    assert_eq!(alice_after.role, Role::Member);
+}
+
+#[tokio::test]
+async fn oauth_states_evicts_oldest_past_cap_and_token_scope_isolates_tickets() {
+    let board = open();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+
+    board
+        .store
+        .auth_write(move |db| {
+            for i in 0..1030 {
+                let state = format!("state-{i}");
+                let exp = plus_seconds(t0, 600 + i);
+                AuthStore::store_oauth_state(db, &state, Some("/"), "ver", t0, exp)?;
+            }
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .expect("seed states");
+
+    let count: i64 = board
+        .store
+        .auth_read(|db| {
+            Ok::<_, AuthError>(
+                db.query_one("SELECT count(*) FROM oauth_states", &[])?
+                    .map(|r| quadratique_core::store::Cells(&r).int(0))
+                    .unwrap(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(count, 1024);
+
+    assert!(matches!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_oauth_state(db, "state-0", t0))
+            .await,
+        Err(AuthError::Forbidden(_))
+    ));
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_oauth_state(db, "state-1029", t0))
+            .await
+            .is_ok()
+    );
+
+    board
+        .store
+        .auth_write(move |db| {
+            AuthStore::add_allowlist(db, "alice", Role::Admin, None, t0)?;
+            AuthStore::complete_oauth_login(
+                db,
+                OAuthLogin {
+                    session_id: "sess-a",
+                    raw_session_token: "raw-a",
+                    new_user_id: "usr-a",
+                    login: "alice",
+                    email: None,
+                    display_name: None,
+                    user_agent: None,
+                    now: t0,
+                    expires_at: plus_seconds(t0, 3600),
+                },
+            )?;
+            AuthStore::create_token(db, "tok-a", Some("usr-a"), "a-cli", "sec-a", t0, None)?;
+            AuthStore::create_token(db, "tok-ws", None, "ws-ci", "sec-ws", t0, None)?;
+            AuthStore::issue_ws_ticket(
+                db,
+                NewWsTicket {
+                    id: "wst-personal",
+                    raw_ticket: "raw-wst-personal",
+                    principal: &Principal::User { id: "usr-a".into() },
+                    session_id: None,
+                    token_id: Some("tok-a"),
+                    actor_name: "alice",
+                    now: t0,
+                    expires_at: plus_seconds(t0, 60),
+                },
+            )?;
+            AuthStore::issue_ws_ticket(
+                db,
+                NewWsTicket {
+                    id: "wst-ws",
+                    raw_ticket: "raw-wst-ws",
+                    principal: &Principal::Token {
+                        id: "tok-ws".into(),
+                    },
+                    session_id: None,
+                    token_id: Some("tok-ws"),
+                    actor_name: "ws-ci",
+                    now: t0,
+                    expires_at: plus_seconds(t0, 60),
+                },
+            )?;
+            Ok::<_, AuthError>(())
+        })
+        .await
+        .expect("seed tokens");
+
+    let ws_tokens = board
+        .store
+        .auth_read(|db| AuthStore::list_tokens(db, TokenScope::Workspace, true))
+        .await
+        .unwrap();
+    assert_eq!(ws_tokens.len(), 1);
+    assert_eq!(ws_tokens[0].id, "tok-ws");
+
+    let cross_revoke = board
+        .store
+        .auth_write(move |db| AuthStore::revoke_token(db, "tok-a", TokenScope::Workspace, t0))
+        .await;
+    assert!(matches!(cross_revoke, Err(AuthError::NotFound(_))));
+
+    let (eff_personal, rev_personal) = board
+        .store
+        .auth_write(move |db| AuthStore::revoke_token(db, "a-cli", TokenScope::User("usr-a"), t0))
+        .await
+        .unwrap();
+    assert!(rev_personal);
+    assert_eq!(eff_personal.token_ids, vec!["tok-a"]);
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-personal", t0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let (eff_ws, rev_ws) = board
+        .store
+        .auth_write(move |db| AuthStore::revoke_token(db, "ws-ci", TokenScope::Workspace, t0))
+        .await
+        .unwrap();
+    assert!(rev_ws);
+    assert_eq!(eff_ws.token_ids, vec!["tok-ws"]);
+    assert!(
+        board
+            .store
+            .auth_write(move |db| AuthStore::consume_ws_ticket(db, "raw-wst-ws", t0))
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

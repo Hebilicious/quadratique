@@ -62,7 +62,8 @@ local function text(text: String?): Dynamic = new {
 
 local function webAddress(text: String): Dynamic = new {
   type = "string"
-  pattern = "^https://github\\.com/"
+  maxLength = 2048
+  pattern = "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[^\\s@#?]+$"
   description = text
 }
 
@@ -313,11 +314,45 @@ types {
     maxLength = 420
     description = "The name of an actor. An agent's is built from its members, `[<role>]<harness>(<host>)@<worktree directory name>`, each part absent when its member is and `agent` for an absent harness: `[security]claude-code(t3)@fix-login`, `claude-code@fix-login`; through `webmcp`, harness `browser` and no worktree: `browser`. The human's is the login name. The server's own changes are by the agent `quadratique`; a call with no actor is by the agent `agent`."
   }
+  ["Principal"] {
+    type = "object"
+    description = "Verified caller identity stamped by the server from authentication."
+    properties {
+      kind { type = "string"; enum { "user"; "token" } }
+      id = string(128, "Authenticated user id or service/workspace token id.")
+    }
+    required { "kind"; "id" }
+  }
+  ["RemoteUrl"] {
+    type = "string"
+    maxLength = 512
+    pattern = "^https://[a-z0-9-]+(\\.[a-z0-9-]+)+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$"
+    description = "Canonical HTTPS URL of a hosted Git repository (GitHub, GitLab including subgroups, Forgejo/Gitea, or Bitbucket), with credentials and `.git` stripped."
+  }
+  ["SessionId"] = string(128, "Stable id of a hosted OAuth browser session.")
+  ["AuthSession"] {
+    type = "object"
+    description = "An active hosted browser session belonging to the authenticated caller."
+    properties {
+      id = module.ref("SessionId")
+      createdAt = module.ref("Time")
+      expiresAt = module.ref("Time")
+      lastSeenAt = module.ref("Time")
+      userAgent = string(512, "User-Agent recorded when the session was created.")
+      current {
+        type = "boolean"
+        description = "True when this session is the caller's current browser session."
+      }
+    }
+    required { "id"; "createdAt"; "expiresAt"; "lastSeenAt"; "current" }
+  }
   ["Role"] = token(32, "A kind of work that agents are launched for, such as `security` or `web-design`. Several agents can have one role at once. An invalid `QUADRATIQUE_ROLE` makes the `quadratique` command fail before it calls the server.")
   ["Assignee"] {
-    description = "Who must act on the issue: the human, or every agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to the human, an agent cannot claim it or change its status or its assignee."
+    description = "Who must act on the issue: any human, a specific teammate (`user`), or any agent with one role. An issue assigned to someone is ready only for them; one assigned to nobody is ready for everyone. On an issue assigned to a human, an agent cannot claim it or change its status or its assignee."
     oneOf {
-      tagged("kind", "human", new Dynamic {}, new Listing {})
+      tagged("kind", "human", new Dynamic {
+        user = string(128, "Optional teammate user id; absent means any human.")
+      }, new Listing {})
       tagged("kind", "agent", new Dynamic { role = module.ref("Role") }, new Listing { "role" })
     }
   }
@@ -356,10 +391,11 @@ types {
   }
   ["Actor"] {
     type = "object"
-    description = "Who made a change, as the caller's process detected it: the human, or an agent with how it runs."
+    description = "Who made a change: verified `principal` stamped by the server when authenticated, plus self-declared kind and agent metadata."
     properties {
       kind { type = "string"; enum { "human"; "agent" } }
       name = module.ref("ActorName")
+      principal = module.ref("Principal")
       role = module.ref("Role")
       harness = token(64, "The coding agent, such as `claude-code` or `codex`.")
       host = token(64, "What runs the harness, such as `t3`.")
@@ -382,11 +418,12 @@ types {
   }
   ["Claim"] {
     type = "object"
-    description = "Who holds the issue, and where the work happens. The holder is this actor's name in this worktree, or, from any worktree, an agent with the holder's session: the holder's `harness` and `session`, not `hostThread`, both given and not blank, the holder an agent. A holder without both has none. One agent per worktree at a time; acting from another worktree changes neither `branch` nor `worktree`."
+    description = "Who holds the issue, and where the work happens. Ownership matches `(principal, actor.kind, harness, session)` for sessioned agents, or `(principal, actor.kind, actor.name, machine, worktree)` as fallback. One holder per claim; acting from another worktree changes neither `branch`, `machine` nor `worktree`."
     properties {
       holder = module.ref("Actor")
       branch = text("The git branch of the holder.")
       worktree = string(4096, "The absolute path of the holder's worktree.")
+      machine = string(128, "Stable id of the client machine that started the claim.")
       since = timestamp
     }
     required { "holder"; "branch"; "worktree"; "since" }
@@ -394,7 +431,7 @@ types {
   ["NotReadyReason"] {
     type = "string"
     enum { "category"; "blocked"; "children"; "stacked"; "assigned"; "claimed"; "mine" }
-    description = "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder: the same actor name in the same worktree, or the holder's session from any worktree."
+    description = "`category`: the status is not of the unstarted category. `blocked`: a blocker of the issue or of an ancestor is unresolved. `children`: a child is unresolved. `stacked`: the unresolved issue is stacked on an issue that is before the workflow's `review` status or canceled, or, when nobody holds it, on an issue in review whose branch the caller's branch does not contain. `assigned`: the issue is assigned, and not to the caller. `claimed`: someone else holds it. `mine`: the caller holds it, as `Claim` defines the holder."
   }
   ["IssueSummary"] {
     type = "object"
@@ -423,11 +460,11 @@ types {
   }
   ["Work"] {
     type = "object"
-    description = "Where the issue's work is in git, read from the project's repository: only `issue.get` gives it, and only for an issue with a branch or a landed commit. The addresses come only when the remote that the default branch tracks (else `origin`) is on github.com; the server builds them from that remote's owner and name and never contacts the forge."
+    description = "Where the issue's work is in git, read from the project's repository or canonical remote: only `issue.get` gives it, and only for an issue with a branch or a landed commit. Links are built from normalized GitHub, GitLab, Forgejo/Gitea, or Bitbucket remotes without contacting the forge."
     additionalProperties = false
     properties {
       branch = text("The branch of the issue's claim, or of its last claim once the claim has ended; else the branch that landed it.")
-      pullRequest = webAddress("`<repository>/pull/<branch>`, which github.com sends on to the branch's pull request. Absent when the branch is the default branch.")
+      pullRequest = webAddress("Forge pull/merge request URL for `branch`. Absent when the branch is the default branch or no supported remote is bound.")
       commits = array(module.ref("LandedCommit"), null, "The commits on the default branch that landed the issue: a branch's tip, or a commit whose `Refs` trailer names it.")
     }
     required { "commits" }
@@ -437,7 +474,7 @@ types {
     additionalProperties = false
     properties {
       commit = module.ref("GitCommit")
-      url = webAddress("`<repository>/commit/<commit>`.")
+      url = webAddress("Forge commit URL for `commit`.")
     }
     required { "commit" }
   }
@@ -572,6 +609,7 @@ types {
       oldKeys = array(module.ref("ProjectKey"), null, "Previous keys of this project that still resolve to it.")
       name = string(100, null)
       repository = string(4096, "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.")
+      remote = module.ref("RemoteUrl")
       defaultBranch = text("The branch whose commits are merged work.")
       workflow = module.ref("Workflow")
       extra = module.ref("Extra")
@@ -585,6 +623,7 @@ types {
       oldKeys = array(module.ref("ProjectKey"), null, "Previous keys of this project that still resolve to it.")
       name = string(100, null)
       repository = string(4096, "The absolute git common directory of the bound repository. Every worktree of it belongs to this project.")
+      remote = module.ref("RemoteUrl")
       defaultBranch = text("The branch whose commits are merged work.")
       workflow = module.ref("Workflow")
       extra = module.ref("Extra")
@@ -672,7 +711,7 @@ types {
   }
 
   ["NotFound"] = failure(new Dynamic {
-    kind { type = "string"; enum { "issue"; "project"; "view" } }
+    kind { type = "string"; enum { "issue"; "project"; "view"; "session" } }
     id = string(64, null)
   }, new Listing { "kind"; "id" })
   ["NoProject"] = failure(new Dynamic {}, new Listing {})
@@ -712,6 +751,9 @@ types {
   ["RepositoryBound"] = failure(new Dynamic {
     project = module.ref("ProjectKey")
   }, new Listing { "project" })
+  ["InvalidRemote"] = failure(new Dynamic {
+    remote = string(512, null)
+  }, new Listing { "remote" })
   ["KeyReserved"] = failure(new Dynamic {
     project = module.ref("ProjectKey")
   }, new Listing { "project" })
@@ -832,7 +874,7 @@ capabilities {
   }
 
   ["project.create"] {
-    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository to it: each worktree of it then belongs to the project (`RepositoryBound` when another project has it). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
+    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
     audience { "cli"; "socket"; "web" }
     input {
       type = "object"
@@ -842,6 +884,7 @@ capabilities {
         key = module.ref("ProjectKey")
         name = string(100, null)
         defaultBranch = string(255, "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.")
+        remote = string(512, "Override the canonical repository remote URL (for fork workflows).")
         extra = module.ref("Extra")
         ["dangerously-take-key"] {
           type = "boolean"
@@ -852,7 +895,7 @@ capabilities {
       required { "key"; "name" }
     }
     output = module.ref("ProjectWriteResult")
-    failures { ...failures(new Listing { "KeyReserved"; "RepositoryBound"; "HumanOnly"; "ClaimsHeld" }) }
+    failures { ...failures(new Listing { "KeyReserved"; "RepositoryBound"; "InvalidRemote"; "HumanOnly"; "ClaimsHeld" }) }
   }
 
   ["project.rename"] {
@@ -879,7 +922,7 @@ capabilities {
   }
 
   ["project.update"] {
-    description = "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had, for example after the repository moved (`NoWorkingCopy` when the caller has no working directory in a git repository, such as the web app; `RepositoryBound` when another project has it). A new repository or a new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`): release or finish them first. A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository." + projectCommitted
+    description = "Change a project: the given members, and leave the others. Only the human (`HumanOnly`). With `bindRepository`, the git repository of the caller's working directory replaces the one the project had (`NoWorkingCopy` when the caller has no working directory in a git repository; `RepositoryBound` when another project has it). With `remote`, set or update the canonical repository remote URL (`InvalidRemote` when malformed; `RepositoryBound` when another project has it). With `preserveBoundSince`, keep existing `projects.bound_since` during rebind so prior claims and landings stay attributed. A new repository (unless binding an initial canonical remote without changing repository or default branch), changed existing remote, or new `defaultBranch` is refused while issues of the project hold a claim (`ClaimsHeld`). A new `workflow` is refused with `DuplicateStatus` or `InvalidMove` when it breaks a rule of `Workflow`, and with `StatusInUse` when issues are in a status that it drops or puts in another category: move those issues first. A new `workflow` is also refused with `MergedBeforeBase` when, under it, an issue would be at the `merge` status or later while an issue it is stacked on is not merged; a held landing whose bases all count as merged under it moves its issue to the `merge` status in the same write. Writes nothing into the repository." + projectCommitted
     audience { "cli"; "socket"; "web" }
     input {
       type = "object"
@@ -894,6 +937,12 @@ capabilities {
           ["default"] = false
           description = "Bind the git repository of the caller's working directory to the project."
         }
+        remote = string(512, "Set or update the canonical repository remote URL.")
+        preserveBoundSince {
+          type = "boolean"
+          ["default"] = false
+          description = "Preserve projects.bound_since when rebinding a repository or remote so existing claims and landings stay attributed."
+        }
         workflow = module.ref("Workflow")
         extra {
           ["$ref"] = "#/$defs/Extra"
@@ -905,7 +954,7 @@ capabilities {
     }
     output = module.ref("Project")
     failures {
-      ...failures(new Listing { "NotFound"; "NoWorkingCopy"; "RepositoryBound"; "HumanOnly"; "MergedBeforeBase" })
+      ...failures(new Listing { "NotFound"; "NoWorkingCopy"; "RepositoryBound"; "InvalidRemote"; "HumanOnly"; "MergedBeforeBase" })
       ["DuplicateStatus"] = failure(new Dynamic {
         status = module.ref("Status")
       }, new Listing { "status" })
@@ -1468,6 +1517,42 @@ capabilities {
       }
       required { "label"; "revoked" }
     }
+  }
+
+  ["session.list"] {
+    description = "List active hosted browser sessions belonging to the authenticated caller."
+    audience { "cli"; "socket"; "web" }
+    output {
+      type = "object"
+      title = "SessionList"
+      properties {
+        items = array(module.ref("AuthSession"), null, "Active browser sessions for the authenticated user, newest first.")
+      }
+      required { "items" }
+    }
+    readOnly = true
+  }
+
+  ["session.revoke"] {
+    description = "Revoke an active hosted browser session belonging to the authenticated caller (or any session for an admin) and immediately close live streams tied to it."
+    audience { "cli"; "socket"; "web" }
+    input {
+      type = "object"
+      title = "SessionRevokeInput"
+      additionalProperties = false
+      properties { session = module.ref("SessionId") }
+      required { "session" }
+    }
+    output {
+      type = "object"
+      title = "SessionRevoked"
+      properties {
+        session = module.ref("SessionId")
+        revoked { type = "boolean" }
+      }
+      required { "session"; "revoked" }
+    }
+    failures { ...failures(new Listing { "NotFound" }) }
   }
 
   // The command line's own commands. It runs them in its process: no target that the server serves has them.

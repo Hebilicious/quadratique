@@ -27,6 +27,14 @@ pub struct GitWorkLinks {
 pub trait GitRuntime: Send + Sync {
     fn default_branch(&self, repository: &str) -> Option<String>;
 
+    fn canonical_remote<'a>(
+        &'a self,
+        _repository: &'a str,
+        _default_branch: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+
     fn branch_tip<'a>(
         &'a self,
         repository: &'a str,
@@ -49,6 +57,7 @@ pub trait GitRuntime: Send + Sync {
     fn work_links<'a>(
         &'a self,
         repository: &'a str,
+        remote: Option<&'a str>,
         default_branch: &'a str,
         pull_request_branch: Option<&'a str>,
         commits: &'a [String],
@@ -99,6 +108,7 @@ impl GitRuntime for NoGit {
     fn work_links<'a>(
         &'a self,
         _repository: &'a str,
+        _remote: Option<&'a str>,
         _default_branch: &'a str,
         _pull_request_branch: Option<&'a str>,
         _commits: &'a [String],
@@ -137,4 +147,22 @@ pub trait CredentialStore: Send + Sync {
     fn list(&self) -> BoxFuture<'_, Result<Vec<Token>, String>>;
 
     fn revoke<'a>(&'a self, label: &'a str) -> BoxFuture<'a, Result<bool, String>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthSessionInfo {
+    pub id: String,
+    pub created_at: String,
+    pub expires_at: String,
+    pub last_seen_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    pub current: bool,
+}
+
+pub trait SessionStore: Send + Sync {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<AuthSessionInfo>, String>>;
+
+    fn revoke<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, String>>;
 }

@@ -22,7 +22,7 @@ export function assigneeLabel(assignee: Assignee | undefined): string | undefine
   if (assignee === undefined) {
     return undefined;
   }
-  return assignee.kind === "human" ? "You" : assignee.role;
+  return assignee.kind === "human" ? (assignee.user ?? "You") : assignee.role;
 }
 
 export function worktreeName(worktree: string): string {
@@ -73,6 +73,8 @@ export function failureText(error: unknown): string {
       return "Choose a project for the issue.";
     case "UnknownCommit":
       return `No single database commit has the hash ${known.commit}.`;
+    case "InvalidRemote":
+      return `"${known.remote}" is not a valid git remote address.`;
     default: {
       const unhandled: never = known;
       return unhandled;
@@ -201,6 +203,7 @@ const FIELD_NAMES: Readonly<Record<string, string>> = {
   source: "Source",
   links: "Links",
   name: "Name",
+  remote: "Remote",
   workflow: "Workflow",
 };
 
@@ -235,8 +238,13 @@ function valueText(field: string, value: unknown, statusName: (key: string) => s
       return statusName(text(value));
     case "priority":
       return typeof value === "number" ? priorityLabel(value) : text(value);
-    case "assignee":
-      return member(value, "kind") === "human" ? "you" : `role ${text(member(value, "role"))}`;
+    case "assignee": {
+      if (member(value, "kind") !== "human") {
+        return `role ${text(member(value, "role"))}`;
+      }
+      const user = member(value, "user");
+      return typeof user === "string" && user.length > 0 ? user : "you";
+    }
     case "claim":
       return `${text(member(member(value, "holder"), "name"))} on ${text(member(value, "branch"))}`;
     case "labels":

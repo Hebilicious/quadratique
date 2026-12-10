@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::actor::{Actor, ActorKind};
+use super::actor::{Actor, ActorKind, Principal};
 use super::stack::Base;
 use super::workflow::{Category, Status, Workflow};
 
@@ -11,14 +11,32 @@ pub type IssueId = String;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Assignee {
-    Human,
-    Agent { role: String },
+    Human {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user: Option<String>,
+    },
+    Agent {
+        role: String,
+    },
 }
 
 impl Assignee {
+    pub fn human() -> Assignee {
+        Assignee::Human { user: None }
+    }
+
+    pub fn human_user(user: impl Into<String>) -> Assignee {
+        Assignee::Human {
+            user: Some(user.into()),
+        }
+    }
+
     pub fn is(&self, actor: &Actor) -> bool {
         match self {
-            Assignee::Human => actor.kind == ActorKind::Human,
+            Assignee::Human { user: None } => actor.kind == ActorKind::Human,
+            Assignee::Human {
+                user: Some(user_id),
+            } => actor.kind == ActorKind::Human && actor.user_id() == Some(user_id.as_str()),
             Assignee::Agent { role } => {
                 actor.kind == ActorKind::Agent && actor.role.as_ref() == Some(role)
             }
@@ -31,12 +49,14 @@ pub struct Claim {
     pub holder: Actor,
     pub branch: String,
     pub worktree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub since: String,
 }
 
 impl Claim {
     pub fn holder_key(&self) -> HolderKey {
-        HolderKey::of(&self.holder.name, &self.worktree)
+        HolderKey::of(&self.holder, self.machine.as_deref(), &self.worktree)
     }
 }
 
@@ -44,8 +64,13 @@ impl Claim {
 pub struct HolderKey(String);
 
 impl HolderKey {
-    fn of(name: &str, worktree: &str) -> HolderKey {
-        HolderKey(serde_json::json!([name, worktree]).to_string())
+    fn of(actor: &Actor, machine: Option<&str>, worktree: &str) -> HolderKey {
+        let principal = actor.principal.as_ref().map(|p| (p.kind(), p.id()));
+        let kind = match actor.kind {
+            ActorKind::Human => "human",
+            ActorKind::Agent => "agent",
+        };
+        HolderKey(serde_json::json!([principal, kind, actor.name, machine, worktree]).to_string())
     }
 
     pub fn as_str(&self) -> &str {
@@ -56,8 +81,10 @@ impl HolderKey {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkingCopy {
     pub repository: Option<String>,
+    pub remote: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
+    pub machine: Option<String>,
     /// The base branches that git verified `branch` contains, in `repository`; `None` when no
     /// decision asked git.
     pub contains: Option<BTreeSet<String>>,
@@ -70,23 +97,29 @@ pub struct Caller {
 }
 
 impl Caller {
+    pub fn with_principal(mut self, principal: Principal) -> Self {
+        self.actor.principal = Some(principal);
+        self
+    }
+
     pub fn holder_key(&self) -> HolderKey {
         HolderKey::of(
-            &self.actor.name,
+            &self.actor,
+            self.working_copy.machine.as_deref(),
             self.working_copy.worktree.as_deref().unwrap_or_default(),
         )
     }
 
-    /// The holder is the same actor name in the same worktree, or, from any worktree, an actor
-    /// with the holder's harness and session, both agents: the match of `issue.list --claim mine`.
     pub fn holds(&self, claim: &Claim) -> bool {
         self.holder_key() == claim.holder_key() || self.in_session_of(&claim.holder)
     }
 
     fn in_session_of(&self, holder: &Actor) -> bool {
-        self.actor
-            .agent_session()
-            .is_some_and(|session| holder.agent_session() == Some(session))
+        self.actor.principal == holder.principal
+            && self
+                .actor
+                .agent_session()
+                .is_some_and(|session| holder.agent_session() == Some(session))
     }
 
     pub fn is_human(&self) -> bool {
@@ -108,7 +141,7 @@ pub struct Issue {
 
 impl Issue {
     pub fn assigned_to_human(&self) -> bool {
-        self.assignee == Some(Assignee::Human)
+        matches!(self.assignee, Some(Assignee::Human { .. }))
     }
 }
 
@@ -117,4 +150,12 @@ pub struct Project {
     pub workflow: Workflow,
     pub default_branch: String,
     pub repository: Option<String>,
+    pub remote: Option<String>,
+}
+
+impl Project {
+    pub fn matches_working_copy(&self, working_copy: &WorkingCopy) -> bool {
+        (self.remote.is_some() && self.remote == working_copy.remote)
+            || (self.repository.is_some() && self.repository == working_copy.repository)
+    }
 }

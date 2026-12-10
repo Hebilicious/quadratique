@@ -125,6 +125,7 @@ fn project(workflow: Workflow) -> Project {
         workflow,
         default_branch: "main".into(),
         repository: Some(DEMO_REPOSITORY.into()),
+        remote: None,
     }
 }
 
@@ -139,6 +140,7 @@ pub fn actor(kind: ActorKind, name: &str, role: Option<&str>) -> Actor {
         parent: None,
         model: None,
         session: None,
+        principal: None,
     }
 }
 
@@ -150,7 +152,7 @@ pub fn agent_in(worktree: &str, branch: &str) -> Caller {
             repository: Some(DEMO_REPOSITORY.into()),
             worktree: Some(worktree.into()),
             branch: Some(branch.into()),
-            contains: None,
+            ..WorkingCopy::default()
         },
     }
 }
@@ -182,6 +184,7 @@ pub fn claim_of(caller: &Caller) -> Claim {
         holder: caller.actor.clone(),
         branch: caller.working_copy.branch.clone().unwrap_or_default(),
         worktree: caller.working_copy.worktree.clone().unwrap_or_default(),
+        machine: caller.working_copy.machine.clone(),
         since: "2026-11-18T09:30:00Z".into(),
     }
 }

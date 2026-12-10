@@ -24,7 +24,7 @@ async fn exactly_one_of_many_racing_claimers_wins_and_authors_the_commit() {
                         {
                             let holder = actor(&name);
                             let key = name.clone();
-                            move |tx| tx.take_claim(&id, &holder, &key, "feature", &worktree)
+                            move |tx| tx.take_claim(&id, &holder, &key, "feature", &worktree, None)
                         },
                     )
                     .await?;

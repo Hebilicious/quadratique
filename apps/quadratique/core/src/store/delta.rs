@@ -279,8 +279,8 @@ impl View<'_> {
             .collect();
         let rows = self.rows(
             "SELECT id, project_id, number, title, status, priority, assignee, parent_id, \
-             milestone, sort_order, due, labels, claim_holder, claim_branch, claim_worktree, claim_since, \
-             last_claim_branch, revision, updated_at \
+             milestone, sort_order, due, labels, claim_holder, claim_branch, claim_worktree, claim_machine, \
+             claim_since, last_claim_branch, revision, updated_at \
              FROM issues ORDER BY id",
             &[],
         )?;
@@ -291,7 +291,8 @@ impl View<'_> {
                 holder,
                 branch: cells.text(13),
                 worktree: cells.text(14),
-                since: cells.text(15),
+                machine: cells.opt_text(15),
+                since: cells.text(16),
             });
             let id = cells.int(0);
             issues.insert(
@@ -310,9 +311,9 @@ impl View<'_> {
                     due: cells.opt_text(10),
                     labels: super::bundle::parse_labels_json(&cells.text(11))?,
                     claim,
-                    last_claim_branch: cells.opt_text(16),
-                    revision: cells.int(17),
-                    updated_at: cells.text(18),
+                    last_claim_branch: cells.opt_text(17),
+                    revision: cells.int(18),
+                    updated_at: cells.text(19),
                 },
             );
         }

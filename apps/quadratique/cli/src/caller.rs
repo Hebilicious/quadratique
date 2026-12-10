@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 use acid_cat_core::http::HttpClient;
 use acid_cat_core::{CallFailure, Kind, Outcome};
 use quadratique_server::app::{
-    ACTOR_HEADER, BRANCH_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER, encode_header,
+    ACTOR_HEADER, BRANCH_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER,
+    encode_header,
 };
 use quadratique_server::domain::{Actor, ActorError, Binding, Caller, WorkingCopy};
 use quadratique_server::git::environment;
@@ -124,8 +125,10 @@ pub fn client(caller: &Caller, endpoint: &Endpoint) -> Result<Client, String> {
     let headers = [
         (ACTOR_HEADER, Some(actor)),
         (REPOSITORY_HEADER, copy.repository.clone()),
+        (REMOTE_HEADER, copy.remote.clone()),
         (WORKTREE_HEADER, copy.worktree.clone()),
         (BRANCH_HEADER, copy.branch.clone()),
+        (MACHINE_HEADER, copy.machine.clone()),
     ];
     let client = HttpClient::new(&endpoint.base)?.unix_socket(&endpoint.socket);
     let http = headers
@@ -151,7 +154,7 @@ fn working_copy(directory: &Path) -> WorkingCopy {
             &["rev-parse", "--path-format=absolute", "--show-toplevel"],
         ),
         branch: branch_in(directory),
-        contains: None,
+        ..WorkingCopy::default()
     }
 }
 

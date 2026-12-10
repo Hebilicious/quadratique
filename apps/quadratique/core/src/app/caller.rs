@@ -8,8 +8,12 @@ use crate::domain::{Actor, Caller, WorkingCopy};
 
 pub const ACTOR_HEADER: &str = "quadratique-actor";
 pub const REPOSITORY_HEADER: &str = "quadratique-repository";
+pub const REMOTE_HEADER: &str = "quadratique-remote";
 pub const WORKTREE_HEADER: &str = "quadratique-worktree";
 pub const BRANCH_HEADER: &str = "quadratique-branch";
+pub const MACHINE_HEADER: &str = "quadratique-machine";
+
+const MAX_MACHINE_LEN: usize = 128;
 
 static ACTOR_SCHEMA: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
     let schema = json!({ "$ref": "#/$defs/Actor", "$defs": super::catalog::types() });
@@ -21,12 +25,25 @@ pub fn caller_of(headers: &HeaderMap) -> Result<Caller, Refusal> {
         None => Actor::without_header(),
         Some(record) => actor_of(&record)?,
     };
+    let machine = header(headers, MACHINE_HEADER)?
+        .filter(|value| value.chars().count() <= MAX_MACHINE_LEN && !value.trim().is_empty());
+    let remote = match header(headers, REMOTE_HEADER)? {
+        None => None,
+        Some(raw) => Some(crate::git::remote::normalize_remote(&raw).ok_or_else(|| {
+            Refusal::new(
+                400,
+                format!("The header {REMOTE_HEADER} is not a valid Git remote URL."),
+            )
+        })?),
+    };
     Ok(Caller {
         actor,
         working_copy: WorkingCopy {
             repository: header(headers, REPOSITORY_HEADER)?,
+            remote,
             worktree: header(headers, WORKTREE_HEADER)?,
             branch: header(headers, BRANCH_HEADER)?,
+            machine,
             contains: None,
         },
     })
@@ -85,6 +102,6 @@ fn actor_of(record: &str) -> Result<Actor, Refusal> {
         return Err(invalid("it does not agree with the catalog's Actor"));
     }
     serde_json::from_value(value)
-        .map(Actor::without_blank_ids)
+        .map(|actor: Actor| actor.without_blank_ids().with_principal(None))
         .map_err(|error| invalid(&error.to_string()))
 }

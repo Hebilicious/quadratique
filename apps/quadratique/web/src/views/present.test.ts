@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
+  assigneeLabel,
   changeLines,
   operationText,
   relationLabel,
@@ -139,4 +140,23 @@ describe("web addresses in an issue's text", () => {
     expect(parts.map((part) => part.text).join("")).toBe(text);
     expect(meter.steps).toBeLessThanOrEqual(4 * text.length);
   });
+});
+
+test("user-scoped human assignees render the teammate login in labels and history", () => {
+  expect(assigneeLabel(undefined)).toBeUndefined();
+  expect(assigneeLabel({ kind: "human" })).toBe("You");
+  expect(assigneeLabel({ kind: "human", user: "alice" })).toBe("alice");
+  expect(assigneeLabel({ kind: "agent", role: "security" })).toBe("security");
+
+  const lines = changeLines(
+    [
+      {
+        field: "assignee",
+        before: JSON.stringify({ kind: "human" }),
+        after: JSON.stringify({ kind: "human", user: "alice" }),
+      },
+    ],
+    statusName,
+  );
+  expect([lines[0]?.before, lines[0]?.after]).toEqual(["you", "alice"]);
 });

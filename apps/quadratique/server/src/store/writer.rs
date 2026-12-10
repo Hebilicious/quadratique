@@ -5,6 +5,7 @@ use std::sync::{Arc, RwLock};
 use quadratique_core::store::{Call, Commit, StoreCore, StoreError, Tx, WriteWork, Written};
 use tokio::sync::{broadcast, mpsc};
 
+use super::backend::SqlBackend;
 use super::engine::RusqliteBackend;
 use super::migrate::Migration;
 use super::readiness::ReadinessGraph;
@@ -168,6 +169,10 @@ impl Writer {
             self.commits.publish(commit.clone());
         }
         Ok(commit)
+    }
+
+    pub(crate) fn with_backend<T>(&mut self, work: impl FnOnce(&dyn SqlBackend) -> T) -> T {
+        work(self.core.backend())
     }
 
     #[cfg(test)]

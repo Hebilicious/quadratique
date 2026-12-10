@@ -18,6 +18,7 @@ mod links;
 mod model;
 pub mod ports;
 mod projects;
+mod sessions;
 mod tokens;
 mod views;
 
@@ -28,20 +29,23 @@ use futures::{Stream, StreamExt};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::domain::{Caller, Failure};
-use crate::store::{AsOf, Author, Call, Kind, Store, StoreError, Tx, View, Written};
+use crate::store::{
+    AsOf, Author, Call, CommitEvent, CommitReceiver, Kind, Store, StoreError, Tx, View, Written,
+};
 use model::IssueSummary;
 
 pub use board::board_loads_on_this_thread;
 pub use caller::{
-    ACTOR_HEADER, BRANCH_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER, caller_of, decode_header,
-    encode_header,
+    ACTOR_HEADER, BRANCH_HEADER, MACHINE_HEADER, REMOTE_HEADER, REPOSITORY_HEADER, WORKTREE_HEADER,
+    caller_of, decode_header, encode_header,
 };
 pub use catalog::{CATALOG_JSON, input_refusal, interface};
 pub use ports::{
-    AdvanceGitError, CredentialCreateError, CredentialStore, DeployedCommitHistory, GitRuntime,
-    GitWorkLinks, NoGit, Token,
+    AdvanceGitError, AuthSessionInfo, CredentialCreateError, CredentialStore,
+    DeployedCommitHistory, GitRuntime, GitWorkLinks, NoGit, SessionStore, Token,
 };
 
 type IssueReader<R> = fn(&View<'_>, &str, &Caller) -> Result<R, Refused>;
@@ -51,6 +55,8 @@ pub struct Context {
     caller: Caller,
     git: Arc<dyn GitRuntime>,
     credentials: Option<Arc<dyn CredentialStore>>,
+    sessions: Option<Arc<dyn SessionStore>>,
+    revoked: Option<CancellationToken>,
 }
 
 impl Context {
@@ -60,6 +66,8 @@ impl Context {
             caller,
             git: Arc::new(NoGit),
             credentials: None,
+            sessions: None,
+            revoked: None,
         }
     }
 
@@ -74,6 +82,20 @@ impl Context {
         }
     }
 
+    pub fn with_sessions(self, sessions: Arc<dyn SessionStore>) -> Context {
+        Context {
+            sessions: Some(sessions),
+            ..self
+        }
+    }
+
+    pub fn with_revocation(self, revoked: CancellationToken) -> Context {
+        Context {
+            revoked: Some(revoked),
+            ..self
+        }
+    }
+
     pub fn git(&self) -> &dyn GitRuntime {
         &*self.git
     }
@@ -82,6 +104,16 @@ impl Context {
         self.credentials.as_deref().ok_or_else(|| {
             Refused::defect("this route has no credentials: only the command line manages tokens")
         })
+    }
+
+    fn sessions(&self) -> Result<&dyn SessionStore, Refused> {
+        self.sessions.as_deref().ok_or_else(|| {
+            Refused::defect("this route has no sessions: only hosted sessions can be managed")
+        })
+    }
+
+    pub(crate) fn revocation(&self) -> Option<&CancellationToken> {
+        self.revoked.as_ref()
     }
 
     fn store(&self) -> Result<&Store, Refused> {
@@ -185,6 +217,8 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(tokens::create())
         .capability(tokens::list())
         .capability(tokens::revoke())
+        .capability(sessions::list())
+        .capability(sessions::revoke())
         .capability(views::list())
         .capability(views::save())
         .capability(views::rename())
@@ -288,6 +322,27 @@ fn ended<T: Serialize, O: DeserializeOwned, F>(
         }),
         Err(Refused::Store(error)) => Err(RunError::Defect(Defect::from(error))),
         Err(Refused::Defect(message)) => Err(RunError::Defect(Defect::new(message))),
+    }
+}
+
+pub(super) async fn next_commit_or_revoked(
+    commits: &mut CommitReceiver,
+    revoked: Option<&CancellationToken>,
+) -> Option<CommitEvent> {
+    match revoked {
+        Some(token) => {
+            if token.is_cancelled() {
+                return None;
+            }
+            let next = commits.next();
+            let cancelled = token.cancelled();
+            futures::pin_mut!(next, cancelled);
+            match futures::future::select(next, cancelled).await {
+                futures::future::Either::Left((item, _)) => item,
+                futures::future::Either::Right(((), _)) => None,
+            }
+        }
+        None => commits.next().await,
     }
 }
 

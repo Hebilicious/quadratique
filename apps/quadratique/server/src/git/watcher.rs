@@ -506,7 +506,8 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
         return Ok(false);
     }
     let repository = Repository::at(&project.repository, memory.git_limit);
-    let Some(web_address) = remote::web_address(&repository, &project.default_branch).await else {
+    let Some(web_address) = remote::github_web_address(&repository, &project.default_branch).await
+    else {
         return Err("its repository has no remote on github.com".into());
     };
     let remote = remote::remote_of(&repository, &project.default_branch).await;

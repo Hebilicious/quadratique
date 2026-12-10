@@ -5,6 +5,54 @@ use serde::{Deserialize, Serialize};
 
 pub type ActorName = String;
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Principal {
+    User { id: String },
+    Token { id: String },
+}
+
+impl Principal {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Principal::User { .. } => "user",
+            Principal::Token { .. } => "token",
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Principal::User { id } | Principal::Token { id } => id.as_str(),
+        }
+    }
+
+    pub fn from_parts(kind: &str, id: String) -> Option<Self> {
+        match kind {
+            "user" => Some(Principal::User { id }),
+            "token" => Some(Principal::Token { id }),
+            _ => None,
+        }
+    }
+
+    pub fn user_id(&self) -> Option<&str> {
+        match self {
+            Principal::User { id } => Some(id.as_str()),
+            Principal::Token { .. } => None,
+        }
+    }
+
+    pub fn token_id(&self) -> Option<&str> {
+        match self {
+            Principal::Token { id } => Some(id.as_str()),
+            Principal::User { .. } => None,
+        }
+    }
+
+    pub fn tag(&self) -> String {
+        format!("{}:{}", self.kind(), self.id())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActorKind {
@@ -17,6 +65,8 @@ pub enum ActorKind {
 pub struct Actor {
     pub kind: ActorKind,
     pub name: ActorName,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<Principal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +174,15 @@ impl Actor {
         self
     }
 
+    pub fn with_principal(mut self, principal: Option<Principal>) -> Actor {
+        self.principal = principal;
+        self
+    }
+
+    pub fn user_id(&self) -> Option<&str> {
+        self.principal.as_ref().and_then(Principal::user_id)
+    }
+
     pub fn server() -> Actor {
         Actor {
             harness: Some(SERVER_NAME.into()),
@@ -149,6 +208,7 @@ impl Actor {
         Actor {
             kind: ActorKind::Agent,
             name: name.into(),
+            principal: None,
             role: None,
             harness: None,
             host: None,
@@ -243,6 +303,7 @@ impl Actor {
         let mut actor = Actor {
             kind,
             name: String::new(),
+            principal: None,
             role,
             harness,
             host,

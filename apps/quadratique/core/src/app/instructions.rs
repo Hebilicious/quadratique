@@ -46,13 +46,10 @@ pub(super) fn instructions() -> CapabilityDefinition<Context> {
 
 async fn give_instructions(context: &Context) -> Result<Instructions, Refused> {
     let caller = context.caller.clone();
-    let repository = caller.working_copy.repository.clone();
+    let working_copy = caller.working_copy.clone();
     let project = context
-        .read(AsOf::Now, move |view| match &repository {
-            Some(repository) => Ok(view
-                .project_by_repository(repository)?
-                .map(|project| project.key)),
-            None => Ok(None),
+        .read(AsOf::Now, move |view| {
+            Ok(super::board::bound_project(view, &working_copy)?.map(|project| project.key))
         })
         .await?;
     Ok(Instructions {

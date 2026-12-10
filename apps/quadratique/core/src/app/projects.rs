@@ -42,6 +42,7 @@ pub(super) struct CreateInput {
     key: String,
     name: String,
     default_branch: Option<String>,
+    remote: Option<String>,
     extra: Option<Value>,
     #[serde(rename = "dangerously-take-key", default)]
     dangerously_take_key: bool,
@@ -73,10 +74,20 @@ async fn create_project(
                 .and_then(|repository| context.git().default_branch(repository))
         })
         .unwrap_or_else(|| "main".into());
+    let remote = resolve_remote(
+        context,
+        input.remote,
+        true,
+        repository.as_deref(),
+        Some(&default_branch),
+        None,
+    )
+    .await?;
     let project = store::Project {
         key: input.key,
         name: input.name,
         repository,
+        remote,
         default_branch,
         extra: input
             .extra
@@ -164,6 +175,9 @@ pub(super) struct UpdateInput {
     default_branch: Option<String>,
     #[serde(default)]
     bind_repository: bool,
+    remote: Option<String>,
+    #[serde(default)]
+    preserve_bound_since: bool,
     workflow: Option<Workflow>,
     extra: Option<Value>,
     reason: Option<String>,
@@ -187,6 +201,15 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
         (true, Some(repository)) => Some(repository.clone()),
         (true, None) => return Err(Failure::NoWorkingCopy.into()),
     };
+    let remote = resolve_remote(
+        context,
+        input.remote,
+        input.bind_repository,
+        repository.as_deref(),
+        input.default_branch.as_deref(),
+        Some(&input.project),
+    )
+    .await?;
     let reason = input.reason.clone();
     let result = project_written(context, "project.update", reason, move |tx| {
         let Some(current) = tx.project(&input.project)? else {
@@ -203,6 +226,9 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
         if let Some(repository) = &repository {
             proposed.repository = Some(repository.clone());
         }
+        if let Some(remote) = &remote {
+            proposed.remote = Some(remote.clone());
+        }
         let filter = IssueFilter {
             project: Some(current.key.clone()),
             ..IssueFilter::default()
@@ -218,6 +244,8 @@ async fn update_project(context: &Context, input: UpdateInput) -> Result<Project
                 name: input.name,
                 default_branch: input.default_branch,
                 repository: repository.map(Some),
+                remote: remote.map(Some),
+                preserve_bound_since: input.preserve_bound_since,
                 extra: input.extra.map(|extra| extra.to_string()),
             },
         )?;
@@ -251,6 +279,46 @@ fn keep_stacks_in_order(
     }
     let held = tx.held_merges()?;
     release_held(tx, held)
+}
+
+async fn resolve_remote(
+    context: &Context,
+    explicit: Option<String>,
+    detect: bool,
+    repository: Option<&str>,
+    default_branch: Option<&str>,
+    project_key: Option<&str>,
+) -> Result<Option<String>, Refused> {
+    if let Some(raw) = explicit {
+        return crate::git::remote::normalize_remote(&raw)
+            .map(Some)
+            .ok_or_else(|| Failure::InvalidRemote { remote: raw }.into());
+    }
+    if !detect {
+        return Ok(None);
+    }
+    match (&context.caller.working_copy.remote, repository) {
+        (Some(remote), _) => Ok(Some(remote.clone())),
+        (None, Some(repo)) => {
+            let branch = match (default_branch, project_key) {
+                (Some(branch), _) => branch.to_owned(),
+                (None, Some(key)) => {
+                    let key = key.to_owned();
+                    context
+                        .read(AsOf::Now, move |view| {
+                            Ok(view.project(&key)?.map(|p| p.default_branch))
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "main".into())
+                }
+                (None, None) => "main".into(),
+            };
+            Ok(context.git().canonical_remote(repo, &branch).await)
+        }
+        (None, None) => Ok(None),
+    }
 }
 
 async fn project_written<F>(
