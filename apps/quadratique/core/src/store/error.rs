@@ -26,7 +26,7 @@ pub enum StoreError {
     Engine(String),
     #[error(
         "found an unmigrated doltlite store at {} and no SQLite store at {}.\n\
-         Migrate it with:\n  \
+         Install the one-time migrator (`cargo install quadratique-migrate-doltlite`), then migrate with:\n  \
          quadratique-migrate-doltlite {} bundle.jsonl && quadratique store import bundle.jsonl\n\
          ({} stays untouched as a backup.)",
         old_path.display(),

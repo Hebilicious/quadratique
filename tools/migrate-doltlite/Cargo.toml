@@ -7,6 +7,11 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 repository = "https://github.com/Hebilicious/quadratique"
+homepage = "https://github.com/Hebilicious/quadratique"
+readme = "README.md"
+keywords = ["quadratique", "doltlite", "sqlite", "migration", "cli"]
+categories = ["command-line-utilities", "database"]
+include = ["/src/**/*", "/README.md", "/LICENSE"]
 description = "Export a 0.x DoltLite Quadratique workspace.db into a portable JSONL bundle for 1.0.0 SQLite import"
 
 [dependencies]

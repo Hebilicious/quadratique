@@ -925,7 +925,7 @@ file that `server status` names. Never copy over the file while a server runs: t
 "database disk image is malformed" and the store does not open, until you stop the server and
 copy the backup over it again. The backup file itself is not harmed.
 
-Legacy DoltLite `workspace.db` files are untouched when you upgrade: run `quadratique-migrate-doltlite path/to/workspace.db bundle.jsonl && quadratique store import bundle.jsonl` to import full history into `workspace.sqlite`.
+Legacy DoltLite `workspace.db` files are untouched when you upgrade: install the one-time migrator (`cargo install quadratique-migrate-doltlite`), then run `quadratique-migrate-doltlite path/to/workspace.db bundle.jsonl && quadratique store import bundle.jsonl` to import full history into `workspace.sqlite`.
 
 ## License
 
