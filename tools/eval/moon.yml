@@ -35,3 +35,9 @@ tasks:
     options:
       cache: false
       runInCI: false
+  multiplayer:
+    command: "uv run --directory harness qeval multiplayer"
+    inputs: ["@group(harness)"]
+    options:
+      cache: false
+      runInCI: false

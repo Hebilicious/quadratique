@@ -82,6 +82,14 @@ moon run quadratique-eval:report -- --run "$run"                # results.json -
 
 To compare local SQLite (`quadratique`) against a deployed Cloudflare Worker (`quadratique-cf`), set `QEVAL_CF_URL`, `QEVAL_CF_TOKEN_FILE`, and `QEVAL_CF_WEBHOOK_SECRET_FILE` and pass `--tools quadratique,quadratique-cf`.
 
+To test multi-user hosted and Cloudflare Worker isolation (three principals, permission boundaries, live WebSocket revocation, and two autonomous waves), use `multiplayer`:
+
+```sh
+moon run quadratique-eval:multiplayer -- --local --skip-agents --rounds 5
+```
+
+For a full deployed Cloudflare Worker run, also set `QEVAL_CF_ACCESS_ISSUER`, `QEVAL_CF_ACCESS_AUDIENCE`, `QEVAL_CF_JWKS_KEY_FILE` (and optional `QEVAL_CF_JWKS_KID`) and omit `--local --skip-agents`.
+
 The run folders are in `~/.cache/quadratique-eval/runs/`, or in the folder that `QEVAL_RUNS` names.
 While a sandbox runs, its Quadratique data folder is apart from its run folder: a private folder
 with an unpredictable name in the system's temporary folder (`qeval-…`), because the server's socket

@@ -180,11 +180,8 @@ def build_push_payload(repo: Path, env: dict[str, str]) -> dict:
     }
 
 
-def after_merge(sb: Sandbox, repo: Path) -> None:
-    url, _, webhook_secret_file = _cf_env()
-    payload = build_push_payload(repo, sb.env())
+def deliver_github_webhook(url: str, secret: bytes, payload: dict) -> dict:
     body = json.dumps(payload).encode("utf-8")
-    secret = webhook_secret_file.read_text(encoding="utf-8").strip().encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "X-GitHub-Event": "push",
@@ -197,7 +194,15 @@ def after_merge(sb: Sandbox, repo: Path) -> None:
         with urllib.request.urlopen(request, timeout=30) as response:
             if response.status != 200:
                 raise RuntimeError(f"webhook delivery returned HTTP {response.status}")
-            response.read()
+            raw = response.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"webhook delivery failed with HTTP {error.code}: {detail}") from None
+
+
+def after_merge(sb: Sandbox, repo: Path) -> None:
+    url, _, webhook_secret_file = _cf_env()
+    payload = build_push_payload(repo, sb.env())
+    secret = webhook_secret_file.read_text(encoding="utf-8").strip().encode("utf-8")
+    deliver_github_webhook(url, secret, payload)

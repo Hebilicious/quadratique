@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from qeval import report, sandbox, scripted
+from qeval import multiplayer, report, sandbox, scripted
 from qeval.adapters import beads, lific, quadratique, quadratique_cf
 from qeval.adapters.contract import Adapter
 
@@ -86,6 +86,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="agents=, scripted= or all=<run folder>[:tool,...]; repeat it")
     r.add_argument("--out", type=Path)
     sub.add_parser("check-home")
+    m = sub.add_parser("multiplayer")
+    m.add_argument("--run", type=Path)
+    m.add_argument("--local", action="store_true")
+    m.add_argument("--driver", choices=("claude", "muse"), default="muse")
+    m.add_argument("--model")
+    m.add_argument("--effort")
+    m.add_argument("--rounds", type=int, default=20)
+    m.add_argument("--skip-agents", action="store_true")
     args = parser.parse_args(argv)
 
     if args.command == "check-home":
@@ -109,27 +117,41 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     quadratique_bin = sandbox.build_quadratique()
-    tools = args.tools.split(",")
-    if args.command == "scripted":
-        run = args.run or sandbox.RUNS / datetime.now().strftime("%Y%m%d-%H%M%S")
-        run.mkdir(parents=True, exist_ok=True)
-        print(f"run folder: {run}", flush=True)
-        run_scripted(run, tools, args.rounds, args.repeats, quadratique_bin)
-        print(report.write(run))
-    elif args.command == "agents":
-        from qeval import agents
+    if args.command == "multiplayer":
+        run = args.run or sandbox.RUNS / f"multiplayer-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        results = multiplayer.run_multiplayer(
+            run,
+            quadratique_bin,
+            local=args.local,
+            driver=args.driver,
+            model=args.model,
+            effort=args.effort,
+            rounds=args.rounds,
+            skip_agents=args.skip_agents,
+        )
+        print(multiplayer.render_markdown(results))
+    else:
+        tools = args.tools.split(",")
+        if args.command == "scripted":
+            run = args.run or sandbox.RUNS / datetime.now().strftime("%Y%m%d-%H%M%S")
+            run.mkdir(parents=True, exist_ok=True)
+            print(f"run folder: {run}", flush=True)
+            run_scripted(run, tools, args.rounds, args.repeats, quadratique_bin)
+            print(report.write(run))
+        elif args.command == "agents":
+            from qeval import agents
 
-        for name in tools:
-            _save(args.run, "agents", name, agents.run_tool(
-                ADAPTERS[name], args.run / name / "agents", quadratique_bin,
-                driver=args.driver, model=args.model, effort=args.effort))
-        print(report.write(args.run))
-    elif args.command == "reanalyze":
-        from qeval import agents
+            for name in tools:
+                _save(args.run, "agents", name, agents.run_tool(
+                    ADAPTERS[name], args.run / name / "agents", quadratique_bin,
+                    driver=args.driver, model=args.model, effort=args.effort))
+            print(report.write(args.run))
+        elif args.command == "reanalyze":
+            from qeval import agents
 
-        for name in tools:
-            _save(args.run, "agents", name, agents.reanalyze(ADAPTERS[name], args.run / name / "agents", quadratique_bin))
-        print(report.write(args.run))
+            for name in tools:
+                _save(args.run, "agents", name, agents.reanalyze(ADAPTERS[name], args.run / name / "agents", quadratique_bin))
+            print(report.write(args.run))
     found = sandbox.real_home_check()
     if any(found.values()):
         print("REAL HOME CHANGED:", json.dumps(found))

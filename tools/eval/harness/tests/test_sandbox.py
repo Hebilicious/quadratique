@@ -55,6 +55,17 @@ class QuadratiqueHome(unittest.TestCase):
 
         self.assertIn("the server did not stop", str(raised.exception))
 
+    def test_sandbox_survives_source_binary_removal(self):
+        fake = self.root / "ephemeral-quadratique"
+        fake.write_text("#!/bin/sh\nprintf 'still here\\n'\n")
+        fake.chmod(0o755)
+        made = self.made(self.root / "run", {"quadratique": fake})
+        fake.unlink()
+
+        done = made.run(["quadratique"], self.root)
+
+        self.assertEqual(done.stdout.strip(), "still here")
+
 
 if __name__ == "__main__":
     unittest.main()
