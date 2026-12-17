@@ -4,9 +4,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
-import { test as base, type Locator } from "@playwright/test";
+import { test as base, type Locator, type Page } from "@playwright/test";
 
+import { NOT_PAIRED_AFTER, NOT_PAIRED_BEFORE, PAIR_COMMAND } from "../src/pairing/pairing.ts";
 import { HANG_GUARD_MS } from "./hang-guard.ts";
+
+export const NOT_PAIRED = `${NOT_PAIRED_BEFORE}${PAIR_COMMAND}${NOT_PAIRED_AFTER}`;
+
+export const notPaired = (page: Page): Locator => page.getByText(NOT_PAIRED);
+
+export function seedDemo(workspace: Workspace): void {
+  const { repository } = workspace;
+  workspace.quadratique("human", repository, "project", "create", "--key", "DEM", "--name", "Demo");
+  workspace.quadratique(
+    "human",
+    repository,
+    "create",
+    "--title",
+    "Serve the web app",
+    "--acceptance",
+    "It is done.",
+  );
+}
 
 const BINARY = fileURLToPath(
   new URL(
@@ -202,7 +221,13 @@ export class Workspace {
     return answer.link;
   }
 
-  quadratique(who: Who, directory: string, ...args: string[]): unknown {
+  tryQuadratique(
+    who: Who,
+    directory: string,
+    ...args: string[]
+  ):
+    | { readonly ok: true; readonly body: unknown }
+    | { readonly ok: false; readonly stderr: string; readonly status: number | null } {
     const result = spawnSync(BINARY, args, {
       cwd: directory,
       encoding: "utf8",
@@ -210,12 +235,19 @@ export class Workspace {
       timeout: HANG_GUARD_MS,
     });
     if (result.status !== 0) {
+      return { ok: false, stderr: result.stderr, status: result.status };
+    }
+    return { ok: true, body: JSON.parse(result.stdout) };
+  }
+
+  quadratique(who: Who, directory: string, ...args: string[]): unknown {
+    const outcome = this.tryQuadratique(who, directory, ...args);
+    if (!outcome.ok) {
       throw new Error(
-        `quadratique ${args.join(" ")} exited ${String(result.status)}: ${result.stderr}`,
+        `quadratique ${args.join(" ")} exited ${String(outcome.status)}: ${outcome.stderr}`,
       );
     }
-    // BOUNDARY: the command line writes JSON; each caller reads only what it checks.
-    return JSON.parse(result.stdout);
+    return outcome.body;
   }
 
   async git(directory: string, ...args: string[]): Promise<void> {

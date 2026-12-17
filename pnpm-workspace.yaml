@@ -15,7 +15,8 @@ catalog:
   "@playwright/test": 1.64.1
   "@types/node": 26.6.6
   "@vizejs/vite-plugin": 0.838.0
-  "@xstate/vue": 6.0.0-alpha.3
+  "@xstate/test": 2.0.0-beta.8
+  "@xstate/vue": 6.0.0-beta.2
   effect: 4.1.4
   joki-ui: 0.3.2
   oxfmt: 0.71.0
@@ -26,7 +27,7 @@ catalog:
   vize: 0.838.0
   vue: 3.6.0-rc.17
   wrangler: 4.172.1
-  xstate: 6.0.0-alpha.63
+  xstate: 6.0.0-beta.13
 
 minimumReleaseAgeExclude:
   - "@acid-cat/catalog@0.27.0"

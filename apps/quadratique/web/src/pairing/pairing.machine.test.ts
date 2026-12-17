@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createActor, waitFor } from "xstate";
 
-import { HANG_GUARD } from "../test/fixtures.ts";
+import { HANG_GUARD, memoryStorage } from "../test/fixtures.ts";
 import { pairingMachine, type PairingStart } from "./pairing.machine.ts";
 import { takeCode, tokenStore, TOKEN_KEY } from "./pairing.ts";
 
@@ -305,16 +305,7 @@ describe("the code in the address", () => {
 
 describe("the saved token", () => {
   test("is dropped only while it is still the one saved", () => {
-    const values = new Map<string, string>();
-    const storage = {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        values.set(key, value);
-      },
-      removeItem: (key: string) => {
-        values.delete(key);
-      },
-    } as unknown as Storage;
+    const { values, storage } = memoryStorage();
     const tokens = tokenStore(() => storage);
 
     tokens.save("old");

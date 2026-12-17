@@ -188,9 +188,12 @@ catalogs:
     '@vizejs/vite-plugin':
       specifier: 0.838.0
       version: 0.838.0
+    '@xstate/test':
+      specifier: 2.0.0-beta.8
+      version: 2.0.0-beta.8
     '@xstate/vue':
-      specifier: 6.0.0-alpha.3
-      version: 6.0.0-alpha.3
+      specifier: 6.0.0-beta.2
+      version: 6.0.0-beta.2
     effect:
       specifier: 4.1.4
       version: 4.1.4
@@ -222,8 +225,8 @@ catalogs:
       specifier: 4.172.1
       version: 4.172.1
     xstate:
-      specifier: 6.0.0-alpha.63
-      version: 6.0.0-alpha.63
+      specifier: 6.0.0-beta.13
+      version: 6.0.0-beta.13
 
 importers:
 
@@ -245,13 +248,13 @@ importers:
         version: 0.27.0
       '@xstate/vue':
         specifier: 'catalog:'
-        version: 6.0.0-alpha.3(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63)
+        version: 6.0.0-beta.2(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13)
       effect:
         specifier: 'catalog:'
         version: 4.1.4
       joki-ui:
         specifier: 'catalog:'
-        version: 0.3.2(@xstate/vue@6.0.0-alpha.3(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63))(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63)
+        version: 0.3.2(@xstate/vue@6.0.0-beta.2(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13))(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13)
       quadratique-catalog:
         specifier: workspace:*
         version: link:../catalog
@@ -260,7 +263,7 @@ importers:
         version: 3.6.0-rc.17(typescript@6.0.3)
       xstate:
         specifier: 'catalog:'
-        version: 6.0.0-alpha.63
+        version: 6.0.0-beta.13
     devDependencies:
       '@hebilicious/cssforge':
         specifier: 'catalog:'
@@ -277,6 +280,9 @@ importers:
       '@vizejs/vite-plugin':
         specifier: 'catalog:'
         version: 0.838.0(esbuild@0.28.2)(rolldown@1.2.19)(vite@8.3.3(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))(vue@3.6.0-rc.17(typescript@6.0.3))
+      '@xstate/test':
+        specifier: 'catalog:'
+        version: 2.0.0-beta.8(effect@4.1.4)(fast-check@4.10.2)(vitest@5.0.3(@types/node@26.6.6)(vite@8.3.3(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))(xstate@6.0.0-beta.13)(zod@4.6.7)
       oxfmt:
         specifier: 'catalog:'
         version: 0.71.0
@@ -1524,14 +1530,29 @@ packages:
   '@vue/shared@3.6.0-rc.17':
     resolution: {integrity: sha512-6KU7KUWILSkhzL5Um2ij+nG7OIm/1beHWvqXybStQxRmStYMotE5c+Q1IMfS5ltSbnlKeqI+JBcHCodWRMkHlQ==}
 
-  '@xstate/vue@6.0.0-alpha.3':
-    resolution: {integrity: sha512-vayzR2P4VmYMDr1lOHK8prVq6pYx/nPs+RSI44/S67eV1lRvOBalq7f01vCZ/Xcygo0S5ldOMJWKASkKaFFBeQ==}
+  '@xstate/test@2.0.0-beta.8':
+    resolution: {integrity: sha512-+bN5WVnxX4R0Eyj3NooMyCZWMD6nR3UuzG0t5qTP1Zbg57rlmG1oSYW+Bj1cyjJtukG3f+zbAVgFdJjCU6msbQ==}
     peerDependencies:
-      vue: ^3.0.0
-      xstate: ^6.0.0-alpha.61
+      effect: ^4.0.0
+      fast-check: ^4.9.0
+      vitest: ^3.0.0 || ^4.0.0
+      xstate: ^6.0.0-beta.13
+      zod: ^3.25.0 || ^4.0.0
     peerDependenciesMeta:
-      xstate:
+      effect:
         optional: true
+      fast-check:
+        optional: true
+      vitest:
+        optional: true
+      zod:
+        optional: true
+
+  '@xstate/vue@6.0.0-beta.2':
+    resolution: {integrity: sha512-W9BTjVV0B35MJrRhcI65ELRFlHJrVOVmu2Du1jFhBuV6xQd2xhpkymA4p8I0TShEqL8O1ESbR79C3w07pvqCOg==}
+    peerDependencies:
+      vue: ^3.2.0
+      xstate: ^6.0.0-beta.8
 
   abort-controller@3.0.0:
     resolution: {integrity: sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==}
@@ -2256,8 +2277,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  xstate@6.0.0-alpha.63:
-    resolution: {integrity: sha512-Rotr6iQ1fuikVy7AGZ6dHQQ2hJTXFZ4o1HXSKp+EJKz7qERjIVDqvjW7P1qu1oSV7FmzE50QAM84zDfNKOsJ1g==}
+  xstate@6.0.0-beta.13:
+    resolution: {integrity: sha512-RyoiIi6WhouQLkiIR4tyxaZwJAXFE7gayDE4j3q/cv1H3vXCPrivtLu35h7hivJ2lccsM+RfEuhnOqXStDQjMw==}
     hasBin: true
 
   yaml@2.9.1:
@@ -3134,11 +3155,19 @@ snapshots:
 
   '@vue/shared@3.6.0-rc.17': {}
 
-  '@xstate/vue@6.0.0-alpha.3(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63)':
+  '@xstate/test@2.0.0-beta.8(effect@4.1.4)(fast-check@4.10.2)(vitest@5.0.3(@types/node@26.6.6)(vite@8.3.3(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))(xstate@6.0.0-beta.13)(zod@4.6.7)':
+    dependencies:
+      xstate: 6.0.0-beta.13
+    optionalDependencies:
+      effect: 4.1.4
+      fast-check: 4.10.2
+      vitest: 5.0.3(@types/node@26.6.6)(vite@8.3.3(@types/node@26.6.6)(yaml@2.9.1))
+      zod: 4.6.7
+
+  '@xstate/vue@6.0.0-beta.2(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13)':
     dependencies:
       vue: 3.6.0-rc.17(typescript@6.0.3)
-    optionalDependencies:
-      xstate: 6.0.0-alpha.63
+      xstate: 6.0.0-beta.13
 
   abort-controller@3.0.0:
     dependencies:
@@ -3345,11 +3374,11 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  joki-ui@0.3.2(@xstate/vue@6.0.0-alpha.3(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63))(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63):
+  joki-ui@0.3.2(@xstate/vue@6.0.0-beta.2(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13))(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13):
     dependencies:
-      '@xstate/vue': 6.0.0-alpha.3(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-alpha.63)
+      '@xstate/vue': 6.0.0-beta.2(vue@3.6.0-rc.17(typescript@6.0.3))(xstate@6.0.0-beta.13)
       vue: 3.6.0-rc.17(typescript@6.0.3)
-      xstate: 6.0.0-alpha.63
+      xstate: 6.0.0-beta.13
 
   jose@6.2.18: {}
 
@@ -3790,7 +3819,7 @@ snapshots:
 
   ws@8.23.1: {}
 
-  xstate@6.0.0-alpha.63: {}
+  xstate@6.0.0-beta.13: {}
 
   yaml@2.9.1: {}
 
