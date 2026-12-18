@@ -21,6 +21,7 @@
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@vizejs/vite-plugin": "catalog:",
+    "@xstate/test": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "typescript": "catalog:",

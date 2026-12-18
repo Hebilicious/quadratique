@@ -2,12 +2,12 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import { createActor, waitFor } from "xstate";
 
 import type { Change, Head, Quadratique } from "../core/quadratique.ts";
-import { Calls, HANG_GUARD, summary, demo } from "../test/fixtures.ts";
+import { atSecond, Calls, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
 import { boardMachine } from "./board.machine.ts";
 import { projectScope } from "./view.ts";
 import type { IssueSummary } from "./model.ts";
 
-const at = (second: number) => `2026-11-18T10:00:${String(second).padStart(2, "0")}.000Z`;
+const at = atSecond;
 
 class Stream {
   private push: ((change: Change) => void) | undefined;

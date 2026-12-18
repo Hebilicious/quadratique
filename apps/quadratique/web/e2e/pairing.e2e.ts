@@ -1,28 +1,12 @@
 import type { Page } from "@playwright/test";
 
-import { expect, test, type Workspace } from "./workspace.ts";
+import { expect, notPaired, seedDemo, test } from "./workspace.ts";
 
-const NOT_PAIRED =
-  "To open Quadratique in this browser, run quadratique server pair in a terminal.";
-
-const notPaired = (page: Page) => page.getByText(NOT_PAIRED);
 const live = (page: Page) => page.getByRole("status");
 const issueTitle = (page: Page, title: string) =>
   page.getByRole("article").filter({ hasText: title });
 
-function seed(workspace: Workspace): void {
-  const { repository } = workspace;
-  workspace.quadratique("human", repository, "project", "create", "--key", "DEM", "--name", "Demo");
-  workspace.quadratique(
-    "human",
-    repository,
-    "create",
-    "--title",
-    "Serve the web app",
-    "--acceptance",
-    "It is done.",
-  );
-}
+const seed = seedDemo;
 
 test("a person opens the link of server start once and is in: the code leaves the address, and a reload and a second tab need nothing", async ({
   page,

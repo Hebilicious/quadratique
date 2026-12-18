@@ -1,6 +1,31 @@
+import type { StateValue } from "xstate";
+
 import type { IssueSummary, Project } from "../board/model.ts";
 
 export const HANG_GUARD = { timeout: 30_000 };
+
+export const atSecond = (second: number): string =>
+  `2026-11-18T10:00:${String(second).padStart(2, "0")}.000Z`;
+
+export const serializeStateValue = (value: StateValue): string =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+export function memoryStorage(): {
+  readonly values: Map<string, string>;
+  readonly storage: Storage;
+} {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  } as unknown as Storage;
+  return { values, storage };
+}
 
 export const demo: Project = {
   key: "DEM",
