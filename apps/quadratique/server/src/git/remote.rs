@@ -30,7 +30,6 @@ pub async fn github_web_address(repository: &Repository, default_branch: &str) -
         .map(|remote| remote.url)
 }
 
-/// The remote that `default_branch` tracks, else `origin`.
 pub async fn remote_of(repository: &Repository, default_branch: &str) -> String {
     repository
         .line(&[
@@ -40,6 +39,16 @@ pub async fn remote_of(repository: &Repository, default_branch: &str) -> String 
         ])
         .await
         .unwrap_or_else(|| DEFAULT_REMOTE.to_owned())
+}
+
+pub async fn remote_branch_of(repository: &Repository, default_branch: &str) -> String {
+    repository
+        .line(&["config", "--get", &format!("branch.{default_branch}.merge")])
+        .await
+        .as_deref()
+        .and_then(|merge| merge.strip_prefix("refs/heads/"))
+        .filter(|branch| !branch.is_empty())
+        .map_or_else(|| default_branch.to_owned(), str::to_owned)
 }
 
 pub fn pull_request(web_address: &str, branch: &str) -> String {

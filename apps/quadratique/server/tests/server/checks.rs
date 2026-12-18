@@ -59,6 +59,7 @@ fn check(name: &str, state: State) -> Check {
 struct GitHubState {
     responses: BTreeMap<String, Found>,
     calls: Vec<String>,
+    branches: Vec<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -77,22 +78,31 @@ impl GitHub {
         self.0.lock().expect("the table").calls.clone()
     }
 
+    fn branches(&self) -> Vec<(String, String)> {
+        self.0.lock().expect("the table").branches.clone()
+    }
+
     fn clear_calls(&self) {
-        self.0.lock().expect("the table").calls.clear();
+        let mut guard = self.0.lock().expect("the table");
+        guard.calls.clear();
+        guard.branches.clear();
     }
 
     fn checks(&self) -> Checks {
         let state = Arc::clone(&self.0);
-        Checks::Given(Arc::new(move |web_address: &str, commit: &str| {
-            assert_eq!(web_address, WEB_ADDRESS);
-            let mut guard = state.lock().expect("the table");
-            guard.calls.push(commit.to_owned());
-            Ok(guard
-                .responses
-                .get(commit)
-                .cloned()
-                .unwrap_or(Found::Unknown))
-        }))
+        Checks::Given(Arc::new(
+            move |web_address: &str, commit: &str, branch: &str| {
+                assert_eq!(web_address, WEB_ADDRESS);
+                let mut guard = state.lock().expect("the table");
+                guard.calls.push(commit.to_owned());
+                guard.branches.push((commit.to_owned(), branch.to_owned()));
+                Ok(guard
+                    .responses
+                    .get(commit)
+                    .cloned()
+                    .unwrap_or(Found::Unknown))
+            },
+        ))
     }
 }
 
@@ -200,7 +210,7 @@ impl Board {
 
     fn land(&self, issue: &str) -> String {
         let landing = self.commit_unpushed(issue);
-        self.push();
+        self.push_origin_main();
         landing
     }
 
@@ -212,12 +222,12 @@ impl Board {
         )
     }
 
-    /// GitHub's `main` takes the local `main`, as after a push and a fetch.
-    fn push(&self) {
-        git(
-            &self.repository.root,
-            &["update-ref", "refs/remotes/origin/main", "main"],
-        );
+    fn push_origin_main(&self) {
+        self.push_ref("refs/remotes/origin/main");
+    }
+
+    fn push_ref(&self, remote_ref: &str) {
+        git(&self.repository.root, &["update-ref", remote_ref, "main"]);
     }
 
     fn land_with_workflows(&self, issue: &str, files: &[(&str, &str)]) -> String {
@@ -235,7 +245,7 @@ impl Board {
             &["commit", "--quiet", "--message", &message],
         );
         let landing = self.repository.tip(&self.repository.root, "HEAD");
-        self.push();
+        self.push_origin_main();
         landing
     }
 
@@ -324,7 +334,7 @@ async fn a_failed_check_leaves_the_issue_merged_with_a_note_and_a_newer_green_co
     let newer = board
         .repository
         .commit(&board.repository.root, "readme.md", "Fix the build");
-    board.push();
+    board.push_origin_main();
     board.github.set(&newer, vec![check("ci", State::Passed)]);
     board.look().await;
 
@@ -450,7 +460,7 @@ async fn a_landing_that_github_s_main_lacks_waits_even_with_green_checks() {
     board.look().await;
     assert_eq!(board.status(&issue).await, "merged");
 
-    board.push();
+    board.push_origin_main();
     board.look().await;
     assert_eq!(board.status(&issue).await, "done");
     board.stop().await;
@@ -464,7 +474,7 @@ async fn the_landing_commit_decides_when_a_newer_commit_reaches_github_in_the_sa
     let newer = board
         .repository
         .commit(&board.repository.root, "readme.md", "Fix the build");
-    board.push();
+    board.push_origin_main();
     board.github.set(&landing, vec![check("ci", State::Failed)]);
     board.github.set(&newer, vec![check("ci", State::Passed)]);
 
@@ -500,7 +510,7 @@ async fn every_commit_of_a_merged_branch_is_judged_once_on_the_merge_commit() {
     let merge = board
         .repository
         .merge(&["--no-ff", "-m", "Merge parse-headers", "parse-headers"]);
-    board.push();
+    board.push_origin_main();
     board
         .github
         .set(&first, vec![check("feature ci", State::Passed)]);
@@ -531,26 +541,113 @@ async fn every_commit_of_a_merged_branch_is_judged_once_on_the_merge_commit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_github_s_default_branch_counts_when_main_tracks_another_branch() {
+async fn tracked_remote_branch_counts_when_default_branch_tracks_another_branch() {
     let board = Board::open(CODE, Some("done")).await;
     let issue = board.issue_in_review().await;
+    git(
+        &board.repository.root,
+        &["config", "branch.main.merge", "refs/heads/bartering"],
+    );
+    board.push_ref("refs/remotes/origin/bartering");
     let landing = board.commit_unpushed(&issue);
-    git(
-        &board.repository.root,
-        &["config", "branch.main.merge", "refs/heads/feature"],
-    );
-    git(
-        &board.repository.root,
-        &["update-ref", "refs/remotes/origin/feature", "main"],
-    );
+    board.push_origin_main();
     board.github.set(&landing, vec![check("ci", State::Passed)]);
 
     board.look().await;
     assert_eq!(board.status(&issue).await, "merged");
+    assert!(board.github.branches().is_empty());
 
-    board.push();
+    board.push_ref("refs/remotes/origin/bartering");
     board.look().await;
     assert_eq!(board.status(&issue).await, "done");
+    assert_eq!(board.github.branches(), vec![(landing, "bartering".into())]);
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checks_fall_back_to_default_branch_when_merge_config_is_unset_or_not_a_head() {
+    let board = Board::open(CODE, Some("done")).await;
+    git(
+        &board.repository.root,
+        &["config", "--unset", "branch.main.merge"],
+    );
+    let first = board.issue_in_review().await;
+    let first_landing = board.land(&first);
+    board
+        .github
+        .set(&first_landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&first).await, "done");
+    assert_eq!(
+        board.github.branches(),
+        vec![(first_landing, "main".into())]
+    );
+
+    board.github.clear_calls();
+    git(
+        &board.repository.root,
+        &["config", "branch.main.merge", "refs/tags/v1"],
+    );
+    let second = board.issue_in_review().await;
+    let second_landing = board.land(&second);
+    board
+        .github
+        .set(&second_landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&second).await, "done");
+    assert_eq!(
+        board.github.branches(),
+        vec![(second_landing, "main".into())]
+    );
+
+    board.github.clear_calls();
+    git(
+        &board.repository.root,
+        &["config", "branch.main.merge", "refs/heads/"],
+    );
+    let third = board.issue_in_review().await;
+    let third_landing = board.land(&third);
+    board
+        .github
+        .set(&third_landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&third).await, "done");
+    assert_eq!(
+        board.github.branches(),
+        vec![(third_landing, "main".into())]
+    );
+    board.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tracked_remote_branch_uses_configured_non_origin_remote() {
+    let board = Board::open(CODE, Some("done")).await;
+    git(
+        &board.repository.root,
+        &["remote", "add", "upstream", &format!("{WEB_ADDRESS}.git")],
+    );
+    git(
+        &board.repository.root,
+        &["config", "branch.main.remote", "upstream"],
+    );
+    git(
+        &board.repository.root,
+        &["config", "branch.main.merge", "refs/heads/release/v2"],
+    );
+    let issue = board.issue_in_review().await;
+    let landing = board.commit_unpushed(&issue);
+    board.push_ref("refs/remotes/upstream/release/v2");
+    board.github.set(&landing, vec![check("ci", State::Passed)]);
+
+    board.look().await;
+    assert_eq!(board.status(&issue).await, "done");
+    assert_eq!(
+        board.github.branches(),
+        vec![(landing, "release/v2".into())]
+    );
     board.stop().await;
 }
 
@@ -696,7 +793,7 @@ async fn a_passed_commit_of_a_multi_commit_issue_is_not_queried_again_while_anot
         "lexer.rs",
         &format!("Finish headers\n\nRefs: {issue}"),
     );
-    board.push();
+    board.push_origin_main();
     board.github.set(&first, vec![check("ci", State::Passed)]);
     board.github.set(&second, vec![check("ci", State::Running)]);
 
