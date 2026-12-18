@@ -511,7 +511,8 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
         return Err("its repository has no remote on github.com".into());
     };
     let remote = remote::remote_of(&repository, &project.default_branch).await;
-    let on_github = format!("refs/remotes/{remote}/{}", project.default_branch);
+    let remote_branch = remote::remote_branch_of(&repository, &project.default_branch).await;
+    let on_github = format!("refs/remotes/{remote}/{remote_branch}");
     let Some(github_tip) = repository
         .commit_of(&on_github)
         .await
@@ -565,7 +566,8 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
                         continue;
                     }
                     CommitDecision::Query => {
-                        match verdict_on(&repository, &web_address, project, &commit, memory).await
+                        match verdict_on(&repository, &web_address, &remote_branch, &commit, memory)
+                            .await
                         {
                             Ok(verdict) => {
                                 memory.record_commit_verdict(
@@ -597,8 +599,6 @@ async fn check(store: &Store, project: &Watched, memory: &mut Memory) -> Result<
     first_problem.map_or(Ok(true), Err)
 }
 
-/// The commit of GitHub's default branch that brought `landed` in; `None` while that branch
-/// lacks it, since GitHub's checks of the commit can then only come from another branch.
 async fn landing_commit(
     repository: &Repository,
     landed: &str,
@@ -618,19 +618,14 @@ async fn landing_commit(
 async fn verdict_on(
     repository: &Repository,
     web_address: &str,
-    project: &Watched,
+    remote_branch: &str,
     commit: &str,
     memory: &Memory,
 ) -> Result<Verdict, String> {
     let found = memory
         .checking
         .checks
-        .of(
-            web_address,
-            commit,
-            &project.default_branch,
-            memory.git_limit,
-        )
+        .of(web_address, commit, remote_branch, memory.git_limit)
         .await?;
     let expects_actions = repository
         .may_trigger_push_workflow(commit)

@@ -5,7 +5,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-pub type GiveChecks = dyn Fn(&str, &str) -> Result<Found, String> + Send + Sync;
+pub type GiveChecks = dyn Fn(&str, &str, &str) -> Result<Found, String> + Send + Sync;
 
 #[derive(Clone)]
 pub enum Checks {
@@ -23,22 +23,22 @@ impl Checks {
         &self,
         web_address: &str,
         commit: &str,
-        default_branch: &str,
+        branch: &str,
         limit: Duration,
     ) -> Result<Found, String> {
         match self {
-            Checks::Given(given) => given(web_address, commit),
-            Checks::GitHub => from_github(web_address, commit, default_branch, limit).await,
+            Checks::Given(given) => given(web_address, commit, branch),
+            Checks::GitHub => from_github(web_address, commit, branch, limit).await,
         }
     }
 }
 
-/// Only the check runs of the check suites that GitHub made for `default_branch` count: the same
+/// Only the check runs of the check suites that GitHub made for `branch` count: the same
 /// commit can also carry the runs of a push to another branch.
 async fn from_github(
     web_address: &str,
     commit: &str,
-    default_branch: &str,
+    branch: &str,
     limit: Duration,
 ) -> Result<Found, String> {
     let repository = web_address
@@ -53,7 +53,7 @@ async fn from_github(
         return Ok(Found::Unknown);
     };
     let suites: Vec<CheckSuites> = parse_github_json("check suites", &suites)?;
-    let suite_ids = branch_suite_ids(suites, default_branch);
+    let suite_ids = branch_suite_ids(suites, branch);
     let runs: Vec<CheckRuns> = if suite_ids.is_empty() {
         Vec::new()
     } else {
