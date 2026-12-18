@@ -58,8 +58,7 @@ fn check(name: &str, state: State) -> Check {
 #[derive(Default)]
 struct GitHubState {
     responses: BTreeMap<String, Found>,
-    calls: Vec<String>,
-    branches: Vec<(String, String)>,
+    calls: Vec<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -75,17 +74,21 @@ impl GitHub {
     }
 
     fn calls(&self) -> Vec<String> {
-        self.0.lock().expect("the table").calls.clone()
+        self.0
+            .lock()
+            .expect("the table")
+            .calls
+            .iter()
+            .map(|(commit, _)| commit.clone())
+            .collect()
     }
 
     fn branches(&self) -> Vec<(String, String)> {
-        self.0.lock().expect("the table").branches.clone()
+        self.0.lock().expect("the table").calls.clone()
     }
 
     fn clear_calls(&self) {
-        let mut guard = self.0.lock().expect("the table");
-        guard.calls.clear();
-        guard.branches.clear();
+        self.0.lock().expect("the table").calls.clear();
     }
 
     fn checks(&self) -> Checks {
@@ -94,8 +97,7 @@ impl GitHub {
             move |web_address: &str, commit: &str, branch: &str| {
                 assert_eq!(web_address, WEB_ADDRESS);
                 let mut guard = state.lock().expect("the table");
-                guard.calls.push(commit.to_owned());
-                guard.branches.push((commit.to_owned(), branch.to_owned()));
+                guard.calls.push((commit.to_owned(), branch.to_owned()));
                 Ok(guard
                     .responses
                     .get(commit)
@@ -567,58 +569,21 @@ async fn tracked_remote_branch_counts_when_default_branch_tracks_another_branch(
 #[tokio::test(flavor = "multi_thread")]
 async fn checks_fall_back_to_default_branch_when_merge_config_is_unset_or_not_a_head() {
     let board = Board::open(CODE, Some("done")).await;
-    git(
-        &board.repository.root,
-        &["config", "--unset", "branch.main.merge"],
-    );
-    let first = board.issue_in_review().await;
-    let first_landing = board.land(&first);
-    board
-        .github
-        .set(&first_landing, vec![check("ci", State::Passed)]);
+    for args in [
+        &["config", "--unset", "branch.main.merge"][..],
+        &["config", "branch.main.merge", "refs/tags/v1"][..],
+        &["config", "branch.main.merge", "refs/heads/"][..],
+    ] {
+        board.github.clear_calls();
+        git(&board.repository.root, args);
+        let issue = board.issue_in_review().await;
+        let landing = board.land(&issue);
+        board.github.set(&landing, vec![check("ci", State::Passed)]);
 
-    board.look().await;
-    assert_eq!(board.status(&first).await, "done");
-    assert_eq!(
-        board.github.branches(),
-        vec![(first_landing, "main".into())]
-    );
-
-    board.github.clear_calls();
-    git(
-        &board.repository.root,
-        &["config", "branch.main.merge", "refs/tags/v1"],
-    );
-    let second = board.issue_in_review().await;
-    let second_landing = board.land(&second);
-    board
-        .github
-        .set(&second_landing, vec![check("ci", State::Passed)]);
-
-    board.look().await;
-    assert_eq!(board.status(&second).await, "done");
-    assert_eq!(
-        board.github.branches(),
-        vec![(second_landing, "main".into())]
-    );
-
-    board.github.clear_calls();
-    git(
-        &board.repository.root,
-        &["config", "branch.main.merge", "refs/heads/"],
-    );
-    let third = board.issue_in_review().await;
-    let third_landing = board.land(&third);
-    board
-        .github
-        .set(&third_landing, vec![check("ci", State::Passed)]);
-
-    board.look().await;
-    assert_eq!(board.status(&third).await, "done");
-    assert_eq!(
-        board.github.branches(),
-        vec![(third_landing, "main".into())]
-    );
+        board.look().await;
+        assert_eq!(board.status(&issue).await, "done");
+        assert_eq!(board.github.branches(), vec![(landing, "main".into())]);
+    }
     board.stop().await;
 }
 
