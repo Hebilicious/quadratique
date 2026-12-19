@@ -93,10 +93,14 @@ export function connectionMachine(quadratique: Pick<Quadratique, "changes">) {
 export type ConnectionPhase = "connecting" | "live" | "reconnecting";
 
 export function connectionPhase(snapshot: {
+  context: { readonly attempts: number };
   matches: (state: "reconnecting" | { following: "live" }) => boolean;
 }): ConnectionPhase {
-  if (snapshot.matches("reconnecting")) {
+  if (snapshot.matches({ following: "live" })) {
+    return "live";
+  }
+  if (snapshot.matches("reconnecting") || snapshot.context.attempts > 0) {
     return "reconnecting";
   }
-  return snapshot.matches({ following: "live" }) ? "live" : "connecting";
+  return "connecting";
 }

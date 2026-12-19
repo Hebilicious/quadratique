@@ -2,11 +2,11 @@ import { assertTestCoverage, createSut, testPaths } from "@xstate/test/paths";
 import { afterEach, describe, test, vi } from "vitest";
 import { createActor, waitFor } from "xstate";
 
-import type { Change, Head, Quadratique } from "../core/quadratique.ts";
-import { atSecond, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
+import type { Change, Head } from "../core/quadratique.ts";
+import { atSecond, ControllableStream, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
 import { boardMachine } from "./board.machine.ts";
 import { boardModel } from "./board.model.ts";
-import { connectionPhase, type ConnectionPhase } from "./connection.machine.ts";
+import type { ConnectionPhase } from "./connection.machine.ts";
 import type { IssueSummary } from "./model.ts";
 import { projectScope } from "./view.ts";
 
@@ -35,74 +35,14 @@ const changeOf = (
   },
 });
 
-interface PendingStream {
-  readonly cursor: string | undefined;
-  readonly open: () => void;
-  readonly fail: () => void;
-  readonly push: (change: Change) => void;
-  readonly close: () => void;
-}
-
-class ControllableStream {
-  readonly openings: PendingStream[] = [];
-  active: PendingStream | undefined;
-
-  readonly changes: Quadratique["changes"] = async (cursor, signal) => {
-    const queue: Change[] = [];
-    let closed = false;
-    let wake: (() => void) | undefined;
-    let resolveOpen!: () => void;
-    let rejectOpen!: (error: Error) => void;
-    const gate = new Promise<void>((resolve, reject) => {
-      resolveOpen = resolve;
-      rejectOpen = reject;
-    });
-
-    const handle: PendingStream = {
-      cursor,
-      open: () => {
-        this.active = handle;
-        resolveOpen();
-      },
-      fail: () => {
-        rejectOpen(new Error("connection refused"));
-      },
-      push: (change) => {
-        queue.push(change);
-        wake?.();
-      },
-      close: () => {
-        closed = true;
-        wake?.();
-      },
-    };
-    this.openings.push(handle);
-    signal.addEventListener(
-      "abort",
-      () => {
-        closed = true;
-        wake?.();
-      },
-      { once: true },
-    );
-
-    await gate;
-    return (async function* () {
-      while (!signal.aborted) {
-        const next = queue.shift();
-        if (next !== undefined) {
-          yield next;
-        } else if (closed) {
-          return;
-        } else {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-        }
-      }
-    })();
-  };
-}
+const connectionStateOf = (snapshot: {
+  matches: (state: "reconnecting" | { following: "live" }) => boolean;
+}): ConnectionPhase => {
+  if (snapshot.matches("reconnecting")) {
+    return "reconnecting";
+  }
+  return snapshot.matches({ following: "live" }) ? "live" : "connecting";
+};
 
 const issuesViewOf = (snapshot: {
   matches: (state: { issues: "unselected" | "ready" | "past" }) => boolean;
@@ -159,13 +99,16 @@ function createBoardSut() {
       const settleConnection = async (expected: ConnectionPhase) => {
         await waitFor(
           connection(),
-          (snapshot) => connectionPhase(snapshot) === expected,
+          (snapshot) => connectionStateOf(snapshot) === expected,
           HANG_GUARD,
         );
       };
 
       const settleChange = async (nextRev: number, gap?: "truncated" | "cut") => {
-        if (connectionPhase(connection().getSnapshot()) !== "live" || stream.active === undefined) {
+        if (
+          connectionStateOf(connection().getSnapshot()) !== "live" ||
+          stream.active === undefined
+        ) {
           throw new Error("Expected a live stream before delivering a change");
         }
         serverRev = nextRev;
@@ -212,7 +155,7 @@ function createBoardSut() {
             }
           },
           STREAM_DROP: async () => {
-            const phase = connectionPhase(connection().getSnapshot());
+            const phase = connectionStateOf(connection().getSnapshot());
             if (phase === "connecting") {
               await waitFor(connection(), () => stream.openings.length > 0, HANG_GUARD);
               stream.openings.at(-1)?.fail();
@@ -261,7 +204,7 @@ function createBoardSut() {
           const snap = actor.getSnapshot();
           const issue = snap.context.issues["DEM-1"];
           return {
-            connection: connectionPhase(connection().getSnapshot()),
+            connection: connectionStateOf(connection().getSnapshot()),
             view: issuesViewOf(snap),
             visibleRev: issue?.revision ?? null,
             visibleReady: issue?.ready ?? null,
