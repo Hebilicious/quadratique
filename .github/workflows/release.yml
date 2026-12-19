@@ -614,7 +614,7 @@ jobs:
           for spec in "quadratique-server:quadratique-core" "quadratique:quadratique-server"; do
             crate=${spec%%:*}
             dep=${spec#*:}
-            wanted=$(jq -r --arg crate "$crate" --arg dep "$dep" '.packages[] | select(.name == $crate) | .dependencies[] | select(.name == $dep) | .req' <<< "$metadata")
+            wanted=$(jq -r --arg crate "$crate" --arg dep "$dep" '[.packages[] | select(.name == $crate) | .dependencies[] | select(.name == $dep) | .req] | unique | join(",")' <<< "$metadata")
             [ "$wanted" = "^$VERSION" ] || { echo "::error::the crate $crate requires $dep '$wanted', not ^$VERSION" >&2; exit 1; }
           done
 
