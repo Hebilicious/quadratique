@@ -41,10 +41,17 @@ try {
   }
 
   assert-eq $plan.hasRelease true "kazix release plan finds a release"
+  assert-eq ($plan.packages | length) 1 "kazix plans a single package release"
+  assert-eq ($plan.publications | length) 1 "kazix plans a single publication"
   let pkg = ($plan.packages | first)
   let next = $pkg.nextVersion
   assert-eq $pkg.tag $"v($next)" "kazix release tag is v<version>"
   assert-eq ($plan.publications | first | get policy) "draft" "kazix release publishes as a draft"
+
+  let pr_dry = (^kazix ci release-pr --dry-run | from json)
+  assert-eq $pr_dry.hasPending true "kazix ci release-pr dry-run detects pending release"
+  assert-eq $pr_dry.branch "kazix-release/main" "kazix ci release-pr targets kazix-release/main"
+  assert-eq $pr_dry.bumpedPackages ["quadratique"] "kazix ci release-pr bumps only quadratique"
 
   ^kazix release accept | ignore
 

@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       released: ${{ steps.release.outputs.released }}
-      tags: ${{ steps.release.outputs.tags }}
+      publications: ${{ steps.release.outputs.publications }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,7 +108,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELEASED: ${{ needs.kazix.outputs.released }}
-          RELEASED_TAGS: ${{ needs.kazix.outputs.tags }}
+          RELEASED_PUBLICATIONS: ${{ needs.kazix.outputs.publications }}
         run: |
           set -euo pipefail
           repo=repos/$GITHUB_REPOSITORY
@@ -119,9 +119,10 @@ jobs:
           version=$(package_version "$GITHUB_SHA")
           case $version in '' | *[!0-9A-Za-z.+-]*) fail "package.json at $GITHUB_SHA has no version: $version" ;; esac
           tag=v$version
+          released_sha=""
           if [ "$RELEASED" = true ]; then
-            jq -e --arg tag "$tag" 'index($tag) != null' <<< "${RELEASED_TAGS:-[]}" > /dev/null \
-              || fail "kazix released $RELEASED_TAGS, but package.json at $GITHUB_SHA says $version"
+            released_sha=$(jq -r --arg tag "$tag" '[.[] | select(.tag == $tag and .result != "skipped")] | .[0].sha // ""' <<< "${RELEASED_PUBLICATIONS:-[]}")
+            [ -n "$released_sha" ] || fail "kazix released $RELEASED_PUBLICATIONS, which does not name $tag for package.json version $version"
           fi
           releases=$(gh api --paginate "$repo/releases?per_page=100" | jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
           case $(jq length <<< "$releases") in
@@ -159,13 +160,14 @@ jobs:
           fi
           sha=$(gh api "$repo/commits/refs/tags/$tag" --jq .sha) || fail "the draft release $tag has no tag $tag"
           if [ "$RELEASED" = true ]; then
-            [ "$sha" = "$GITHUB_SHA" ] || fail "the tag $tag points at $sha, not at $GITHUB_SHA, which kazix released"
-          else
-            [ "$(package_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose package.json does not say $version"
-            case $(gh api "$repo/compare/$sha...$GITHUB_SHA" --jq .status) in
-              ahead | identical) ;;
-              *) fail "the tag $tag points at $sha, which is not in the history of $GITHUB_SHA" ;;
-            esac
+            [ "$sha" = "$released_sha" ] || fail "the tag $tag points at $sha, not at $released_sha, which kazix released"
+          fi
+          [ "$(package_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose package.json does not say $version"
+          case $(gh api "$repo/compare/$sha...$GITHUB_SHA" --jq .status) in
+            ahead | identical) ;;
+            *) fail "the tag $tag points at $sha, which is not in the history of $GITHUB_SHA" ;;
+          esac
+          if [ "$RELEASED" != true ]; then
             echo "The draft release $tag is not finished: building it again."
           fi
           [ "$(jq -r '.[0].target_commitish' <<< "$releases")" = "$sha" ] || fail "the draft release $tag targets another commit than its tag, $sha"
