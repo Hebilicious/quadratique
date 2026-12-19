@@ -1,8 +1,7 @@
 name: Release
 
 # GitHub starts no workflows for tags that GITHUB_TOKEN makes, and holds the checks of pull requests that GITHUB_TOKEN
-# opens. So every step that writes to the repository uses a token of the release GitHub App, minted with only the
-# permissions that step needs, in a job that runs no project code.
+# opens.
 on:
   push:
     branches: [main]
@@ -10,8 +9,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
-      - "release-please-config.json"
-      - ".release-please-manifest.json"
+      - "kazix.pkl"
       - ".github/release-tests/**"
       - "apps/quadratique/install/**"
       - "apps/quadratique/npm/**"
@@ -26,41 +24,61 @@ concurrency:
 
 jobs:
   # Opens or updates the release pull request; once it is merged, creates the tag and a draft release.
-  release-please:
-    name: release-please
+  kazix:
+    name: kazix
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 10
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
-      tag: ${{ steps.release.outputs.tag_name }}
-      sha: ${{ steps.release.outputs.sha }}
+      released: ${{ steps.release.outputs.released }}
+      publications: ${{ steps.release.outputs.publications }}
     steps:
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        id: app
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
-          permission-pull-requests: write
+          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - name: Check whether this commit needs a GitHub release
+        id: check
+        run: |
+          set -euo pipefail
+          current=$(jq -r .version package.json)
+          previous=$(git show HEAD^1:package.json 2>/dev/null | jq -r .version || true)
+          if [ "$current" != "$previous" ] || ! git rev-parse --verify --quiet "refs/tags/v$current^{commit}" >/dev/null; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: Hebilicious/kazix@f72178be3c1cf5c406a22b34dc485ad7d4171af4 # v0.6.0
+        if: steps.check.outputs.publish == 'true'
         id: release
         with:
-          token: ${{ steps.app.outputs.token }}
+          version: "0.6.0"
+          command: github release
+          oidc-url: https://kazix-app.hebilicious.workers.dev
 
-  # Names the release to finish, even when release-please failed after it made the draft: the release whose tag is
-  # `v` and the version that `.release-please-manifest.json` says at the pushed commit. A draft is built when its tag
-  # points at the commit that release-please released; a published release with its four files needs no build; a
-  # published release without them fails here and is not changed. For a draft or a complete release, it also names
-  # the commit that the crates are published from: the commit that both the tag and the release point at. Checks out
-  # nothing and runs no project code; its token can see drafts, which needs write access to contents.
+      - uses: Hebilicious/kazix@f72178be3c1cf5c406a22b34dc485ad7d4171af4 # v0.6.0
+        if: steps.release.outputs.released != 'true'
+        id: release-pr
+        with:
+          version: "0.6.0"
+          command: ci release-pr
+          oidc-url: https://kazix-app.hebilicious.workers.dev
+
+  # GitHub's releases API only returns draft releases to tokens with contents: write access.
   pending:
     name: release to finish
-    needs: release-please
+    needs: kazix
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.pending.outputs.tag }}
       sha: ${{ steps.pending.outputs.sha }}
@@ -68,34 +86,43 @@ jobs:
       release: ${{ steps.pending.outputs.release }}
       crates-sha: ${{ steps.pending.outputs.crates-sha }}
     steps:
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - name: Exchange OIDC JWT for kazix-app token
         id: app
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+        env:
+          OIDC_URL: https://kazix-app.hebilicious.workers.dev
+          OIDC_AUDIENCE: kazix-app
+        run: |
+          set -euo pipefail
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || { echo "::error::id-token: write permission is required" >&2; exit 1; }
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in *\?*) sep="&" ;; *) sep="?" ;; esac
+          oidc_jwt=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 60 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" | jq -r '.value // empty')
+          [ -n "$oidc_jwt" ] || { echo "::error::failed to acquire GitHub Actions OIDC token" >&2; exit 1; }
+          echo "::add-mask::$oidc_jwt"
+          minted=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 60 -X POST -H "Authorization: Bearer $oidc_jwt" -H "Content-Type: application/json" -d "{\"repository\":\"$GITHUB_REPOSITORY\"}" "$OIDC_URL/token" | jq -r '.token // empty')
+          [ -n "$minted" ] || { echo "::error::kazix-app /token exchange returned no token" >&2; exit 1; }
+          echo "::add-mask::$minted"
+          echo "token=$minted" >> "$GITHUB_OUTPUT"
 
       - name: Name the release to finish
         id: pending
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          CREATED: ${{ needs.release-please.outputs.created }}
-          CREATED_TAG: ${{ needs.release-please.outputs.tag }}
-          CREATED_SHA: ${{ needs.release-please.outputs.sha }}
+          RELEASED: ${{ needs.kazix.outputs.released }}
+          RELEASED_PUBLICATIONS: ${{ needs.kazix.outputs.publications }}
         run: |
           set -euo pipefail
           repo=repos/$GITHUB_REPOSITORY
           fail() { echo "::error::$*" >&2; exit 1; }
-          manifest_version() {
-            gh api "$repo/contents/.release-please-manifest.json?ref=$1" --jq .content | base64 -d | jq -r '.["."]'
+          package_version() {
+            gh api "$repo/contents/package.json?ref=$1" --jq .content | base64 -d | jq -r '.version'
           }
-          version=$(manifest_version "$GITHUB_SHA")
-          case $version in '' | *[!0-9A-Za-z.+-]*) fail "the manifest at $GITHUB_SHA has no version: $version" ;; esac
+          version=$(package_version "$GITHUB_SHA")
+          case $version in '' | *[!0-9A-Za-z.+-]*) fail "package.json at $GITHUB_SHA has no version: $version" ;; esac
           tag=v$version
-          if [ "$CREATED" = true ] && [ "$CREATED_TAG" != "$tag" ]; then
-            fail "release-please created $CREATED_TAG, but the manifest at $GITHUB_SHA says $version"
+          released_sha=""
+          if [ "$RELEASED" = true ]; then
+            released_sha=$(jq -r --arg tag "$tag" '[.[] | select(.tag == $tag and .result != "skipped")] | .[0].sha // ""' <<< "${RELEASED_PUBLICATIONS:-[]}")
+            [ -n "$released_sha" ] || fail "kazix released $RELEASED_PUBLICATIONS, which does not name $tag for package.json version $version"
           fi
           releases=$(gh api --paginate "$repo/releases?per_page=100" | jq -s --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')
           case $(jq length <<< "$releases") in
@@ -120,7 +147,7 @@ jobs:
             sha=$(gh api "$repo/commits/refs/tags/$tag" --jq .sha) || fail "the release $tag has no tag $tag"
             target=$(jq -r '.[0].target_commitish' <<< "$releases")
             [ "$target" = "$sha" ] || fail "the tag $tag points at $sha, but the public release $tag was built from $target, so crates built from the tag would not match its binaries. Nothing was published. Point the tag back at $target (git push --force origin $target:refs/tags/$tag), then push to main again."
-            [ "$(manifest_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose manifest does not say $version"
+            [ "$(package_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose package.json does not say $version"
             case $(gh api "$repo/compare/$sha...$GITHUB_SHA" --jq .status) in
               ahead | identical) ;;
               *) fail "the tag $tag points at $sha, which is not in the history of $GITHUB_SHA" ;;
@@ -132,14 +159,15 @@ jobs:
             exit 0
           fi
           sha=$(gh api "$repo/commits/refs/tags/$tag" --jq .sha) || fail "the draft release $tag has no tag $tag"
-          if [ "$CREATED" = true ]; then
-            [ "$sha" = "$CREATED_SHA" ] || fail "the tag $tag points at $sha, not at $CREATED_SHA, which release-please released"
-          else
-            [ "$(manifest_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose manifest does not say $version"
-            case $(gh api "$repo/compare/$sha...$GITHUB_SHA" --jq .status) in
-              ahead | identical) ;;
-              *) fail "the tag $tag points at $sha, which is not in the history of $GITHUB_SHA" ;;
-            esac
+          if [ "$RELEASED" = true ]; then
+            [ "$sha" = "$released_sha" ] || fail "the tag $tag points at $sha, not at $released_sha, which kazix released"
+          fi
+          [ "$(package_version "$sha")" = "$version" ] || fail "the tag $tag points at $sha, whose package.json does not say $version"
+          case $(gh api "$repo/compare/$sha...$GITHUB_SHA" --jq .status) in
+            ahead | identical) ;;
+            *) fail "the tag $tag points at $sha, which is not in the history of $GITHUB_SHA" ;;
+          esac
+          if [ "$RELEASED" != true ]; then
             echo "The draft release $tag is not finished: building it again."
           fi
           [ "$(jq -r '.[0].target_commitish' <<< "$releases")" = "$sha" ] || fail "the draft release $tag targets another commit than its tag, $sha"
@@ -151,22 +179,20 @@ jobs:
             echo "crates-sha=$sha"
           } >> "$GITHUB_OUTPUT"
 
-
-  # On a pull request: release-please, as the pinned action bundles it, opens the release pull request and turns the
-  # merged one into the release; and the scripts of the jobs below behave as they should against a fake `gh`.
   release-tests:
-    name: release-please and the release scripts
+    name: kazix and the release scripts
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
         with:
           auto-install: true
-      - run: node .github/release-tests/release-please.cjs
+      - run: nu .github/release-tests/kazix.nu
       - run: nu .github/release-tests/steps.nu
 
   linux-binaries:
@@ -392,6 +418,10 @@ jobs:
     needs: [pending, linux-binaries]
     if: github.event_name == 'push' && needs.pending.outputs.release != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -418,14 +448,22 @@ jobs:
             sha256sum --check --strict "$checksum"
           done
 
-      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+      - name: Exchange OIDC JWT for kazix-app token
         id: app
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: write
+        env:
+          OIDC_URL: https://kazix-app.hebilicious.workers.dev
+          OIDC_AUDIENCE: kazix-app
+        run: |
+          set -euo pipefail
+          [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || { echo "::error::id-token: write permission is required" >&2; exit 1; }
+          case "$ACTIONS_ID_TOKEN_REQUEST_URL" in *\?*) sep="&" ;; *) sep="?" ;; esac
+          oidc_jwt=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 60 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${OIDC_AUDIENCE}" | jq -r '.value // empty')
+          [ -n "$oidc_jwt" ] || { echo "::error::failed to acquire GitHub Actions OIDC token" >&2; exit 1; }
+          echo "::add-mask::$oidc_jwt"
+          minted=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 60 -X POST -H "Authorization: Bearer $oidc_jwt" -H "Content-Type: application/json" -d "{\"repository\":\"$GITHUB_REPOSITORY\"}" "$OIDC_URL/token" | jq -r '.token // empty')
+          [ -n "$minted" ] || { echo "::error::kazix-app /token exchange returned no token" >&2; exit 1; }
+          echo "::add-mask::$minted"
+          echo "token=$minted" >> "$GITHUB_OUTPUT"
 
       # Works on the release by its ID. Changes assets only while the release is a draft, replaces only those whose
       # digest differs, checks the four digests, and publishes last. A release that is already public is complete

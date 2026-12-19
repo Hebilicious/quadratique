@@ -117,20 +117,20 @@ A pull request is squash-merged, and its title, which becomes the commit on `mai
 `style:`, `ci:`, `test:` and `build:` do not. A breaking change (`!` after the type, or a
 `BREAKING CHANGE:` footer) makes a release under any of these types: before 1.0.0, a minor one.
 
-[release-please](https://github.com/googleapis/release-please) makes the releases from those
+[Kazix](https://github.com/Hebilicious/kazix) (`kazix.pkl`) makes the releases from those
 commits. The workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
 runs on every push to `main`:
 
-1. release-please opens or updates the release pull request. It sets the new version in
-   `Cargo.toml`, `Cargo.lock`, the three `package.json` files and the npm package's
-   `npm/quadratique/package.json` (its version and the version of each platform package) together, and adds the changes to `CHANGELOG.md`. It writes the pull request again at every
-   push (`always-update`), also when the push adds nothing to the changelog, so the pull request
-   always contains `main`.
-2. When that pull request is merged, release-please creates the tag `v<version>` on the merge
-   commit and a draft GitHub release.
+1. Kazix (`kazix ci release-pr`) opens or updates the release pull request (`kazix-release/main`).
+   It sets the new version in `apps/quadratique/Cargo.toml`, `apps/quadratique/Cargo.lock`, the
+   three `package.json` files and the npm package's `apps/quadratique/npm/quadratique/package.json`
+   (its version and the version of each platform package) together, and adds the changes to
+   `CHANGELOG.md`.
+2. When that pull request is merged, Kazix (`kazix github release`) creates the tag `v<version>`
+   on the merge commit and a draft GitHub release.
 3. A job that checks out nothing names the release to finish: the release whose tag is `v` and
-   the version that `.release-please-manifest.json` says at the pushed commit, found by its exact
-   tag, even when release-please failed after it made the draft. It builds a draft only when the
+   the version that `package.json` says at the pushed commit, found by its exact
+   tag, even when Kazix failed after it made the draft. It builds a draft only when the
    tag points at the commit that was released. A published release with its four files needs
    no build; a published release without them fails this job and is not changed. For a draft or
    a complete release, the job also names the commit to publish the crates from: the commit that
@@ -186,12 +186,12 @@ runs on every push to `main`:
    built the binaries: for a release that was already complete when the run started, it does not
    run. When it fails, run the failed jobs of the same run again: the artifacts are still there.
 
-The workflow writes with tokens of a GitHub App, not with `GITHUB_TOKEN`: GitHub starts no
-workflow for a tag that `GITHUB_TOKEN` pushes, and holds the checks of a pull request that it
-opens. Each token is for this repository only: release-please's can write contents and pull
-requests; the two other jobs' tokens can write contents only (a token needs write access to see a
-draft release). The workflow reads the App's client ID from the repository variable
-`RELEASE_APP_CLIENT_ID` and its private key from the secret `RELEASE_APP_PRIVATE_KEY`.
+The workflow writes with short-lived tokens from the hosted `kazix-app` GitHub App, not with
+`GITHUB_TOKEN` or per-repo secrets: GitHub starts no workflow for a tag that `GITHUB_TOKEN`
+pushes, and holds the checks of a pull request that it opens. The `kazix`, `pending`, and
+`publish` jobs exchange a GitHub Actions OIDC JWT (`id-token: write`, audience `kazix-app`) at
+`https://kazix-app.hebilicious.workers.dev/token`, gated by `app.allowedRefs` (`refs/heads/main`)
+and `app.allowedWorkflows` (`.github/workflows/release.yml`) in `kazix.pkl`.
 
 crates.io accepts the publish job's token because each crate has a Trusted Publishing
 configuration on crates.io: repository owner `Hebilicious`, repository name `quadratique`,
@@ -224,11 +224,10 @@ says to install `quadratique`. npm asks for your second factor in the browser fo
 each trust. A new trusted publisher must publish once within two days, or npm drops it: add it
 shortly before a release.
 
-A pull request that changes the release workflow, its configuration, `.github/release-tests/`,
+A pull request that changes the release workflow, `kazix.pkl`, `.github/release-tests/`,
 `install/` or `npm/` builds the archives and the npm packages too, as workflow artifacts, and releases nothing. It also runs
-`node .github/release-tests/release-please.cjs`, which runs release-please as the pinned action
-bundles it on this configuration and checks that it opens `chore(release): release <version>` and
-that the merged pull request yields the draft release `v<version>`, and
+`nu .github/release-tests/kazix.nu`, which checks `kazix.pkl` version parity and verifies that
+`kazix release accept` bumps all 13 version targets and `CHANGELOG.md` in a temporary clone, and
 `nu .github/release-tests/steps.nu`, which runs the jobs' scripts against a fake `gh`, a fake
 crates.io index and a fake `cargo`. Both run locally too, with no token.
 
@@ -238,7 +237,7 @@ The release stays a draft until its publish job has attached and checked the fou
 failure never leaves a public release without its archives. The crates are published after the
 release, so a crates.io failure never holds back the release's files.
 
-- **A job failed** (a flaky runner, a network error, release-please after it made the draft): in
+- **A job failed** (a flaky runner, a network error, Kazix after it made the draft): in
   the workflow run, use "Re-run failed jobs". The builds run again on the same commit, replace
   their artifacts, and the publish job replaces only the files that are wrong.
 - **A crates job failed:** use "Re-run failed jobs". The publish job reads crates.io's index
@@ -255,13 +254,13 @@ release, so a crates.io failure never holds back the release's files.
   published: run all the jobs of the workflow again, not only the failed one. The GitHub release
   is already public with its files at this point; the crates jobs never change it.
 - **The run is too old to re-run:** push any commit to `main` (a `docs:` or `chore:` one releases
-  nothing). This works only while `.release-please-manifest.json` on `main` still names the
-  stopped release: the workflow finishes the draft of the manifest's version, and publishes the
-  crates that crates.io lacks at that version. Once a later release pull request is merged, the
-  manifest names the later version, and a push works on that one only.
-- **An older release stopped after the manifest moved on:** for its GitHub release, use the "By
+  nothing). This works only while `package.json` on `main` still names the
+  stopped release: the workflow finishes the draft of that version, and publishes the
+  crates that crates.io lacks at that version. Once a later release pull request is merged,
+  `package.json` names the later version, and a push works on that one only.
+- **An older release stopped after `package.json` moved on:** for its GitHub release, use the "By
   hand" steps below. For its crates, there is no way today: crates.io gives a token only to this
-  workflow on `main`, and the workflow publishes only the manifest's version. Its crates stay
+  workflow on `main`, and the workflow publishes only the current version. Its crates stay
   unpublished unless the owner decides otherwise; the next release's crates are published as
   usual.
 - **By hand**, if the workflow cannot run, in this order:
@@ -313,7 +312,7 @@ person's machine: `stage-web` and `preflight` have `runInCI: false`, so in a wor
 What a maintainer does for a release, and what happens on its own:
 
 1. Merge pull requests into `main` with Conventional Commit titles (see "Releases"). When one of
-   them releases, release-please opens or updates the release pull request on its own.
+   them releases, Kazix opens or updates the release pull request (`kazix-release/main`) on its own.
 2. Review and merge the release pull request. The tag, the draft release, the archives and the
    publication of the release follow on their own; check that the run of the workflow
    `Release` is green and that the release lists four files.

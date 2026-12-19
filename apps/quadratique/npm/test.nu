@@ -35,7 +35,6 @@ def run-test [here: path, work: path] {
   }
   let version = output (^node -p 'require(process.argv[1]).version' ($here | path join quadratique package.json))
 
-  # release-please sets the version of the crates and of the npm packages together.
   let crates = (
     open --raw ($here | path join .. Cargo.toml)
     | lines

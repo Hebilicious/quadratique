@@ -216,35 +216,41 @@ try {
   check (changes) 0 "and changes nothing"
 
   print "# naming the release to finish"
-  fresh; check (with-env {STEP_CREATED: "true", STEP_CREATED_TAG: "v0.1.0", STEP_CREATED_SHA: $MERGE, GITHUB_SHA: $MERGE} { name_release }) 0 "a draft that release-please just created is named"
+  let pub_merge = ([{tag: "v0.1.0", sha: $MERGE, result: "created"}] | to json --raw)
+  let pub_wrong_tag = ([{tag: "v0.2.0", sha: $MERGE, result: "created"}] | to json --raw)
+  fresh; check (with-env {STEP_RELEASED: "true", STEP_RELEASED_PUBLICATIONS: $pub_merge, GITHUB_SHA: $MERGE} { name_release }) 0 "a draft that kazix just created is named"
   check (open --raw output | str replace --all "\n" " ") $"tag=v0.1.0 sha=($MERGE) version=0.1.0 release=7 crates-sha=($MERGE) " "with its tag, commit, version and release ID, and the commit of its crates"
-  fresh; check (with-env {STEP_CREATED: "", GITHUB_SHA: $MERGE} { name_release }) 0 "after release-please failed once it had made the draft, the draft is named"
+  fresh; check (with-env {STEP_RELEASED: "true", STEP_RELEASED_PUBLICATIONS: $pub_merge, GITHUB_SHA: $LATER} { name_release }) 0 "a later push where kazix recovered a missing tag on an earlier release commit is named"
+  check (open --raw output | str replace --all "\n" " ") $"tag=v0.1.0 sha=($MERGE) version=0.1.0 release=7 crates-sha=($MERGE) " "with the earlier release commit's sha"
+  fresh; check (with-env {STEP_RELEASED: "", GITHUB_SHA: $MERGE} { name_release }) 0 "after kazix failed once it had made the draft, the draft is named"
   check (open --raw output | str replace --all "\n" " ") $"tag=v0.1.0 sha=($MERGE) version=0.1.0 release=7 crates-sha=($MERGE) " "and resumed at its tag's commit"
-  fresh; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "a later push names the unfinished draft"
+  fresh; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "a later push names the unfinished draft"
   check (output | lines | where $it =~ "release=7" | length) 1 "the later push resumes release 7"
   fresh; edit { update releases { prepend [
     {id: 6, tag_name: "v0.2.0", draft: true, target_commitish: $MERGE, assets: []}
     {id: 5, tag_name: "v0.1.0-rc.1", draft: true, target_commitish: $MERGE, assets: []}
   ] } }
-  with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release } | ignore; check (output | lines | where $it =~ "release=" | str join "\n") "release=7" "among drafts v0.2.0, v0.1.0-rc.1 and v0.1.0, listed first to last, the manifest's v0.1.0 is named"
-  fresh; edit { update tags."v0.1.0" $OTHER | update releases.0.target_commitish $OTHER }; check (with-env {STEP_CREATED: "true", STEP_CREATED_TAG: "v0.1.0", STEP_CREATED_SHA: $MERGE, GITHUB_SHA: $MERGE} { name_release }) 1 "a tag that points at another commit than release-please released fails"
+  with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release } | ignore; check (output | lines | where $it =~ "release=" | str join "\n") "release=7" "among drafts v0.2.0, v0.1.0-rc.1 and v0.1.0, listed first to last, package.json's v0.1.0 is named"
+  fresh; edit { update tags."v0.1.0" $OTHER | update releases.0.target_commitish $OTHER }; check (with-env {STEP_RELEASED: "true", STEP_RELEASED_PUBLICATIONS: $pub_merge, GITHUB_SHA: $MERGE} { name_release }) 1 "a tag that points at another commit than kazix released fails"
   check (output_bytes) 0 "and names nothing"
-  fresh; edit { update tags."v0.1.0" $OTHER | update releases.0.target_commitish $OTHER }; check (with-env {STEP_CREATED: "", GITHUB_SHA: $LATER} { name_release }) 1 "on a later push, a tag on a commit whose manifest says another version fails"
-  fresh; edit { update compare {} }; check (with-env {STEP_CREATED: "", GITHUB_SHA: $LATER} { name_release }) 1 "on a later push, a tag on a commit outside the pushed history fails"
-  fresh; edit { update releases.0.target_commitish $OTHER }; check (with-env {STEP_CREATED: "", GITHUB_SHA: $LATER} { name_release }) 1 "a draft that targets another commit than its tag fails"
-  fresh; edit { update releases [] }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "with no release for the manifest's version, naming succeeds"
+  fresh; check (with-env {STEP_RELEASED: "true", STEP_RELEASED_PUBLICATIONS: $pub_wrong_tag, GITHUB_SHA: $MERGE} { name_release }) 1 "a kazix release tag that disagrees with package.json fails"
+  check (output_bytes) 0 "and names nothing"
+  fresh; edit { update tags."v0.1.0" $OTHER | update releases.0.target_commitish $OTHER }; check (with-env {STEP_RELEASED: "", GITHUB_SHA: $LATER} { name_release }) 1 "on a later push, a tag on a commit whose package.json says another version fails"
+  fresh; edit { update compare {} }; check (with-env {STEP_RELEASED: "", GITHUB_SHA: $LATER} { name_release }) 1 "on a later push, a tag on a commit outside the pushed history fails"
+  fresh; edit { update releases.0.target_commitish $OTHER }; check (with-env {STEP_RELEASED: "", GITHUB_SHA: $LATER} { name_release }) 1 "a draft that targets another commit than its tag fails"
+  fresh; edit { update releases [] }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "with no release for package.json's version, naming succeeds"
   check (output_bytes) 0 "and nothing is built"
-  fresh; attach_all; edit { update releases.0.draft false }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "a published release with its four files needs no build"
+  fresh; attach_all; edit { update releases.0.draft false }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 0 "a published release with its four files needs no build"
   check (open --raw output | str replace --all "\n" " ") $"version=0.1.0 crates-sha=($MERGE) " "and only its version and the commit of its crates are named"
-  fresh; attach_all; edit { update releases.0.draft false | update compare {} }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag is outside the pushed history fails"
+  fresh; attach_all; edit { update releases.0.draft false | update compare {} }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag is outside the pushed history fails"
   check (output_bytes) 0 "and names nothing"
-  fresh; attach_all; edit { update releases.0.draft false | update tags."v0.1.0" $OTHER }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag is on a commit of another version fails"
-  fresh; attach_all; edit { update releases.0.draft false | update tags."v0.1.0" $LATER | update compare { insert $"($LATER)...($LATER)" "identical" } }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag moved to a later commit of the same version fails (F2)"
+  fresh; attach_all; edit { update releases.0.draft false | update tags."v0.1.0" $OTHER }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag is on a commit of another version fails"
+  fresh; attach_all; edit { update releases.0.draft false | update tags."v0.1.0" $LATER | update compare { insert $"($LATER)...($LATER)" "identical" } }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose tag moved to a later commit of the same version fails (F2)"
   check (output_bytes) 0 "and names no commit for its crates"
   check (errors | str contains $"was built from ($MERGE)") true "and says which commit the release was built from"
-  fresh; attach_all; edit { update releases.0.draft false }; "wrong\n" | save --force gh/assets/101; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose archive does not match its SHA-256 file fails"
+  fresh; attach_all; edit { update releases.0.draft false }; "wrong\n" | save --force gh/assets/101; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "a published release whose archive does not match its SHA-256 file fails"
   check (changes) 0 "and nothing is changed on it"
-  fresh; edit { update releases { append ($in.0 | update id 8) } }; check (with-env {STEP_CREATED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "two releases with the same tag fail"
+  fresh; edit { update releases { append ($in.0 | update id 8) } }; check (with-env {STEP_RELEASED: "false", GITHUB_SHA: $LATER} { name_release }) 1 "two releases with the same tag fail"
 
   print "# the release's publication does not wait for crates.io"
   let jobs = jobs
@@ -324,15 +330,19 @@ try {
     let permissions = $job.permissions? | default {}
     ($permissions | describe | str starts-with record) and "id-token" in ($permissions | columns)
   }
-  check ($jobs | transpose name job | where {|it| "environment" in ($it.job | columns) or (do $may_ask_for_a_token $it.job) } | get name | sort) [crates-publish npm-publish] "only the two publish jobs run in an environment or may ask for an OpenID Connect token"
+  check ($jobs | transpose name job | where {|it| "environment" in ($it.job | columns) } | get name | sort) [crates-publish npm-publish] "only the two registry publish jobs run in an environment"
+  check ($jobs | transpose name job | where {|it| do $may_ask_for_a_token $it.job } | get name | sort) [crates-publish kazix npm-publish pending publish] "only release automation and publish jobs may ask for an OpenID Connect token, never build jobs"
+  check ($jobs | transpose name job | where {|it| ($it.job | to json --raw | str contains "secrets.") or (steps_text $it.job | str contains "create-github-app-token") } | get name) [] "no job reads a repository secret or mints a legacy GitHub App token"
   check $crates_publish.permissions {contents: read, id-token: write} "the publish job may only read the repository and ask for an OpenID Connect token"
   check [$npm_publish.permissions $npm_publish.environment] [{contents: read, id-token: write} npm] "the npm publish job may only read the repository and ask for an OpenID Connect token, in the environment npm"
-  check ([secrets. create-github-app-token moon pnpm] | any {|word| steps_text $npm_publish | str contains $word }) false "the npm publish job reads no secret, mints no App token and runs no project task"
+  check ([moon pnpm] | any {|word| steps_text $npm_publish | str contains $word }) false "the npm publish job runs no project task"
   check [$npm_publish.steps.0.with.persist-credentials $npm_publish.steps.0.with.sparse-checkout] [false .prototools] "the npm publish job checks out only .prototools and keeps no credentials"
   check ((steps_text $npm_publish | str contains "--ignore-scripts") and ($npm_publish.if | str contains "needs.publish.result")) true "the npm publish job runs no package script, and only once the GitHub release is public"
-  check ([crates crates-build crates-publish] | where {|name| "timeout-minutes" not-in ($jobs | get $name | columns) }) [] "each crates job has a time limit, so a run that hangs does not hold the next push to main"
+  check ([kazix pending publish crates crates-build crates-publish] | where {|name| "timeout-minutes" not-in ($jobs | get $name | columns) }) [] "each release and crates job has a time limit, so a run that hangs does not hold the next push to main"
   let workflow_lines = open --raw $env.WORKFLOW | lines
-  check [($workflow_lines | where $it =~ 'curl ' | length) ($workflow_lines | where $it =~ 'curl .*--connect-timeout 10 --max-time 60 ' | length)] [3 3] "every read of crates.io's index gives up after a minute"
+  let curl_total = ($workflow_lines | where $it =~ 'curl ' | length)
+  let curl_bounded = ($workflow_lines | where $it =~ 'curl .*--connect-timeout 10 --max-time 60 ' | length)
+  check [$curl_total $curl_bounded] [7 7] "every curl call in the release workflow gives up after a minute"
   check (^uv run --quiet --with pyyaml==6.0.3 python -I ($here | path join moon_targets.py) ($here | path join ../..) | str trim --right --char "\n") "" "every moon task that a workflow runs is one that moon runs in CI"
   check $crates_publish.environment? "crates-io" "it runs in the environment crates-io, which crates.io's configurations name"
   let installs = [pnpm moon setup-toolchain "cargo build" "cargo test" "cargo package --workspace" make] | where {|word| steps_text $crates_publish | str contains $word }
@@ -343,7 +353,6 @@ try {
   check [$crates_build.permissions? $crates_build.environment? ($crates_build.needs | sort)] [null null [crates pending]] "the build job holds only the workflow's read access and runs in no environment"
   for name in [crates crates-build crates-publish] {
     let job = $jobs | get $name
-    check (($job | to json --raw | str contains "secrets.") or (steps_text $job | str contains "create-github-app-token")) false $"($name) reads no secret and mints no App token"
     let checkouts = $job.steps | where {|step| $step.uses? | default "" | str starts-with "actions/checkout" } | each { $in.with.persist-credentials? }
     check ($checkouts in [[] [false]]) true $"($name)'s checkout keeps no credentials"
   }
@@ -354,7 +363,6 @@ try {
   let macos_binary = $jobs.macos-binary
   check $macos_binary.runs-on "macos-latest" "the macOS binary builds in its own job on macos-latest"
   check ($macos_binary.steps | where {|step| $step.uses? | default "" | str starts-with "actions/upload-artifact" } | first | get with.overwrite?) true "a re-run of the macOS build replaces its artifact (overwrite: true)"
-  check (($macos_binary | to json --raw | str contains "secrets.") or (steps_text $macos_binary | str contains "create-github-app-token")) false "the macOS build reads no secret and mints no App token"
   check ($macos_binary.steps | where {|step| $step.uses? | default "" | str starts-with "actions/checkout" } | each { $in.with.persist-credentials? }) [false] "the macOS build checkout keeps no credentials"
   check ($jobs.publish.needs | sort) [linux-binaries pending] "the GitHub release waits only on Linux binaries, not macOS"
   check ($jobs.npm-pack.needs | sort) [linux-binaries macos-binary pending] "npm packing waits on both Linux and macOS binaries"

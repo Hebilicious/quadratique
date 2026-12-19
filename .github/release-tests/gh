@@ -48,11 +48,11 @@ path = path[len(prefix):]
 answer = None
 raw = None
 
-if method == "GET" and path == "contents/.release-please-manifest.json":
+if method == "GET" and path == "contents/package.json":
     ref = query.split("ref=")[1]
     if ref not in state["manifests"]:
         missing(path)
-    answer = {"content": base64.b64encode(json.dumps({".": state["manifests"][ref]}).encode()).decode()}
+    answer = {"content": base64.b64encode(json.dumps({"version": state["manifests"][ref]}).encode()).decode()}
 elif method == "GET" and path == "releases":
     answer = [release_view(r) for r in state["releases"]]
 elif method == "GET" and path.startswith("releases/assets/"):
