@@ -168,7 +168,6 @@ impl Release {
     }
 }
 
-/// A version as release-please writes it: `1.2.3`, with an optional pre-release after `-`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
     numbers: [u64; 3],

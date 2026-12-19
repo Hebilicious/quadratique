@@ -1,0 +1,107 @@
+amends "package://pkg.pkl-lang.org/github.com/Hebilicious/kazix/kazix@0.6.0#/Kazix.pkl"
+
+packages {
+  ["tooling"] = module.toolingPackage(new Listing {
+    ".agents/**"
+    ".claude/**"
+    ".github/**"
+    ".moon/**"
+    "docs/**"
+    "tools/**"
+    "apps/quadratique/server/tests/**"
+    "apps/quadratique/cli/tests/**"
+    "*.md"
+    "LICENSE"
+    ".dockerignore"
+    ".gitattributes"
+    ".gitignore"
+    ".prototools"
+    "kazix.pkl"
+    "pnpm-workspace.yaml"
+    "tsconfig.base.json"
+  })
+  ["quadratique"] {
+    paths { "**" }
+    changelog = "CHANGELOG.md"
+    version {
+      bump = "release"
+      files {
+        new TomlVersionFile {
+          path = "apps/quadratique/Cargo.toml"
+          table = "workspace.package"
+          key = "version"
+        }
+        new TomlVersionFile {
+          path = "apps/quadratique/Cargo.toml"
+          table = "workspace.dependencies.quadratique-core"
+          key = "version"
+        }
+        new TomlVersionFile {
+          path = "apps/quadratique/Cargo.toml"
+          table = "workspace.dependencies.quadratique-server"
+          key = "version"
+        }
+        for (crate in List("quadratique", "quadratique-core", "quadratique-server")) {
+          new CargoLockVersionFile {
+            path = "apps/quadratique/Cargo.lock"
+            `package` = crate
+          }
+        }
+        for (manifest in List(
+          "package.json",
+          "apps/quadratique/web/package.json",
+          "apps/quadratique/catalog/package.json",
+          "apps/quadratique/npm/quadratique/package.json"
+        )) {
+          new JsonVersionFile {
+            path = manifest
+            key = "version"
+          }
+        }
+        for (platform in List("darwin-arm64", "linux-arm64", "linux-x64")) {
+          new JsonVersionFile {
+            path = "apps/quadratique/npm/quadratique/package.json"
+            key = "optionalDependencies.@quadratique/\(platform)"
+          }
+        }
+      }
+    }
+  }
+}
+
+release {
+  `package` = "quadratique"
+  mode = "deterministic"
+  source = "commits"
+  tag = "v{version}"
+  publish = "draft"
+  releaseAs = "1.0.0"
+  preMajor {
+    majorAsMinor = true
+  }
+  commitTypes {
+    ["perf"] {
+      bump = "none"
+      hide = true
+    }
+    ["revert"] {
+      bump = "none"
+      hide = true
+    }
+  }
+  templates {
+    prTitle = "chore(release): {{package_summary}}"
+  }
+}
+
+app {
+  enabled = true
+  webhookReleasePr = false
+  oidcToken = true
+  allowedRefs {
+    "refs/heads/main"
+  }
+  allowedWorkflows {
+    ".github/workflows/release.yml"
+  }
+}
