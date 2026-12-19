@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.1](https://github.com/Hebilicious/quadratique/compare/v1.0.0...v1.0.1) (2026-12-19)
+
+### Fixes
+
+- keep connectionPhase in reconnecting during retry attempts ([#151](https://github.com/Hebilicious/quadratique/pull/151), [`7d10892`](https://github.com/Hebilicious/quadratique/commit/7d10892dac33424aede5af7c8a8d70387d7b5bee))
+
+  * fix(web): keep connectionPhase in reconnecting during retry attempts
+
+  Refs: QUA-181
+
+  * test(web): share ControllableStream fixture across board tests
+
+  Refs: QUA-181
+
+  ---------
+
 ## [1.0.0](https://github.com/Hebilicious/quadratique/compare/v0.12.4...v1.0.0) (2026-12-19)
 
 ### Features
