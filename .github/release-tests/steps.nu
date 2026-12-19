@@ -278,6 +278,8 @@ try {
   fresh; edit { update workspace.quadratique-server "0.2.0" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a server crate at another version than the tag"
   fresh; edit { update workspace.quadratique "0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a command line crate at another version than the tag"
   fresh; edit { update workspace.requires_core "^0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a server crate that requires another core version"
+  fresh; edit { update workspace { insert requires_core_dev "^0.1.0" } }; check (step crates-build $VERSIONS) 0 "the check accepts a server crate that depends on core in both normal and dev dependencies"
+  fresh; edit { update workspace { insert requires_core_dev "^0.0.9" } }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a server crate whose dev dependency on core is another version"
   fresh; edit { update workspace.requires "^0.0.9" }; check (step crates-build $VERSIONS --quiet) 1 "the check refuses a command line that requires another server version"
   fresh; check (with-env {STEP_VERSION: "0.2.0"} { step crates-build $VERSIONS --quiet }) 1 "the check refuses crates whose version is not the tag's"
   fresh; do { cd apps/quadratique; ^cargo package --workspace --allow-dirty --locked }; step_with_output crates-build $RECORD | ignore
