@@ -2,8 +2,8 @@ import { assertTestCoverage, createSut, testPaths } from "@xstate/test/paths";
 import { afterEach, describe, test, vi } from "vitest";
 import { createActor, waitFor } from "xstate";
 
-import type { Change, Head, Quadratique } from "../core/quadratique.ts";
-import { atSecond, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
+import type { Change, Head } from "../core/quadratique.ts";
+import { atSecond, ControllableStream, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
 import { boardMachine } from "./board.machine.ts";
 import { boardModel } from "./board.model.ts";
 import type { ConnectionPhase } from "./connection.machine.ts";
@@ -34,75 +34,6 @@ const changeOf = (
     ...(gap === "cut" ? { cut: true } : {}),
   },
 });
-
-interface PendingStream {
-  readonly cursor: string | undefined;
-  readonly open: () => void;
-  readonly fail: () => void;
-  readonly push: (change: Change) => void;
-  readonly close: () => void;
-}
-
-class ControllableStream {
-  readonly openings: PendingStream[] = [];
-  active: PendingStream | undefined;
-
-  readonly changes: Quadratique["changes"] = async (cursor, signal) => {
-    const queue: Change[] = [];
-    let closed = false;
-    let wake: (() => void) | undefined;
-    let resolveOpen!: () => void;
-    let rejectOpen!: (error: Error) => void;
-    const gate = new Promise<void>((resolve, reject) => {
-      resolveOpen = resolve;
-      rejectOpen = reject;
-    });
-
-    const handle: PendingStream = {
-      cursor,
-      open: () => {
-        this.active = handle;
-        resolveOpen();
-      },
-      fail: () => {
-        rejectOpen(new Error("connection refused"));
-      },
-      push: (change) => {
-        queue.push(change);
-        wake?.();
-      },
-      close: () => {
-        closed = true;
-        wake?.();
-      },
-    };
-    this.openings.push(handle);
-    signal.addEventListener(
-      "abort",
-      () => {
-        closed = true;
-        wake?.();
-      },
-      { once: true },
-    );
-
-    await gate;
-    return (async function* () {
-      while (!signal.aborted) {
-        const next = queue.shift();
-        if (next !== undefined) {
-          yield next;
-        } else if (closed) {
-          return;
-        } else {
-          await new Promise<void>((resolve) => {
-            wake = resolve;
-          });
-        }
-      }
-    })();
-  };
-}
 
 const connectionStateOf = (snapshot: {
   matches: (state: "reconnecting" | { following: "live" }) => boolean;

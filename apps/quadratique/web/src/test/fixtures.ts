@@ -1,6 +1,7 @@
 import type { StateValue } from "xstate";
 
 import type { IssueSummary, Project } from "../board/model.ts";
+import type { Change, Quadratique } from "../core/quadratique.ts";
 
 export const HANG_GUARD = { timeout: 30_000 };
 
@@ -78,4 +79,73 @@ export class Calls<T> {
       this.waiting.set(count, resolve);
     });
   }
+}
+
+export interface PendingStream {
+  readonly cursor: string | undefined;
+  readonly open: () => void;
+  readonly fail: () => void;
+  readonly push: (change: Change) => void;
+  readonly close: () => void;
+}
+
+export class ControllableStream {
+  readonly openings: PendingStream[] = [];
+  active: PendingStream | undefined;
+
+  readonly changes: Quadratique["changes"] = async (cursor, signal) => {
+    const queue: Change[] = [];
+    let closed = false;
+    let wake: (() => void) | undefined;
+    let resolveOpen!: () => void;
+    let rejectOpen!: (error: Error) => void;
+    const gate = new Promise<void>((resolve, reject) => {
+      resolveOpen = resolve;
+      rejectOpen = reject;
+    });
+
+    const handle: PendingStream = {
+      cursor,
+      open: () => {
+        this.active = handle;
+        resolveOpen();
+      },
+      fail: () => {
+        rejectOpen(new Error("connection refused"));
+      },
+      push: (change) => {
+        queue.push(change);
+        wake?.();
+      },
+      close: () => {
+        closed = true;
+        wake?.();
+      },
+    };
+    this.openings.push(handle);
+    signal.addEventListener(
+      "abort",
+      () => {
+        closed = true;
+        wake?.();
+      },
+      { once: true },
+    );
+
+    await gate;
+    return (async function* () {
+      while (!signal.aborted) {
+        const next = queue.shift();
+        if (next !== undefined) {
+          yield next;
+        } else if (closed) {
+          return;
+        } else {
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      }
+    })();
+  };
 }
