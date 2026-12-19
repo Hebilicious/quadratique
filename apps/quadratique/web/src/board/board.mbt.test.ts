@@ -6,7 +6,7 @@ import type { Change, Head, Quadratique } from "../core/quadratique.ts";
 import { atSecond, demo, HANG_GUARD, summary } from "../test/fixtures.ts";
 import { boardMachine } from "./board.machine.ts";
 import { boardModel } from "./board.model.ts";
-import { connectionPhase, type ConnectionPhase } from "./connection.machine.ts";
+import type { ConnectionPhase } from "./connection.machine.ts";
 import type { IssueSummary } from "./model.ts";
 import { projectScope } from "./view.ts";
 
@@ -104,6 +104,15 @@ class ControllableStream {
   };
 }
 
+const connectionStateOf = (snapshot: {
+  matches: (state: "reconnecting" | { following: "live" }) => boolean;
+}): ConnectionPhase => {
+  if (snapshot.matches("reconnecting")) {
+    return "reconnecting";
+  }
+  return snapshot.matches({ following: "live" }) ? "live" : "connecting";
+};
+
 const issuesViewOf = (snapshot: {
   matches: (state: { issues: "unselected" | "ready" | "past" }) => boolean;
 }): "unselected" | "live" | "past" => {
@@ -159,13 +168,16 @@ function createBoardSut() {
       const settleConnection = async (expected: ConnectionPhase) => {
         await waitFor(
           connection(),
-          (snapshot) => connectionPhase(snapshot) === expected,
+          (snapshot) => connectionStateOf(snapshot) === expected,
           HANG_GUARD,
         );
       };
 
       const settleChange = async (nextRev: number, gap?: "truncated" | "cut") => {
-        if (connectionPhase(connection().getSnapshot()) !== "live" || stream.active === undefined) {
+        if (
+          connectionStateOf(connection().getSnapshot()) !== "live" ||
+          stream.active === undefined
+        ) {
           throw new Error("Expected a live stream before delivering a change");
         }
         serverRev = nextRev;
@@ -212,7 +224,7 @@ function createBoardSut() {
             }
           },
           STREAM_DROP: async () => {
-            const phase = connectionPhase(connection().getSnapshot());
+            const phase = connectionStateOf(connection().getSnapshot());
             if (phase === "connecting") {
               await waitFor(connection(), () => stream.openings.length > 0, HANG_GUARD);
               stream.openings.at(-1)?.fail();
@@ -261,7 +273,7 @@ function createBoardSut() {
           const snap = actor.getSnapshot();
           const issue = snap.context.issues["DEM-1"];
           return {
-            connection: connectionPhase(connection().getSnapshot()),
+            connection: connectionStateOf(connection().getSnapshot()),
             view: issuesViewOf(snap),
             visibleRev: issue?.revision ?? null,
             visibleReady: issue?.ready ?? null,
