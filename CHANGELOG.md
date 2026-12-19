@@ -1,5 +1,88 @@
 # Changelog
 
+## [1.0.0](https://github.com/Hebilicious/quadratique/compare/v0.12.4...v1.0.0) (2026-12-19)
+
+### Features
+
+- rework eval harness for local SQLite, Cloudflare Worker, and Muse driver ([#141](https://github.com/Hebilicious/quadratique/pull/141), [`dc200a0`](https://github.com/Hebilicious/quadratique/commit/dc200a0a873f130049d17d82bd2de25eea21bcbc))
+
+  Refs: QUA-168
+
+- add hosted bootstrap auth, remote store transfer, web auth, and muse detection ([#140](https://github.com/Hebilicious/quadratique/pull/140), [`2dd916f`](https://github.com/Hebilicious/quadratique/commit/2dd916f3c5d4943777d3b140d0dee91d0f3db912))
+
+  Refs: QUA-167
+
+- add Cloudflare Worker and Durable Object runtime shell ([#139](https://github.com/Hebilicious/quadratique/pull/139), [`d791651`](https://github.com/Hebilicious/quadratique/commit/d79165144778520fdba5607ece63425748cd850a))
+
+  * feat: add Cloudflare Worker and Durable Object runtime shell
+
+  * fix: harden Worker SQL/attachments/alarm and deduplicate hosted helpers
+
+  * chore: reuse into_http_response and remove dead test bindings
+
+  ---------
+
+- add VPS and Docker hosted HTTPS server shell ([#138](https://github.com/Hebilicious/quadratique/pull/138), [`b2ae6ae`](https://github.com/Hebilicious/quadratique/commit/b2ae6ae049173c87e7d76d6d51c6242f64e9cef1))
+
+  * feat: add VPS and Docker hosted HTTPS server shell
+
+  Refs: QUA-164
+
+  * fix: harden QUA-164 Docker compose, healthcheck pinning, JWKS rotation, and drain
+
+  Refs: QUA-164
+
+  ---------
+
+- add hosted forge adapter, webhooks, and ancestry checks ([#137](https://github.com/Hebilicious/quadratique/pull/137), [`07d45a6`](https://github.com/Hebilicious/quadratique/commit/07d45a66d0fa29df161c2c05f20d568aa73803de))
+
+  * feat: add hosted forge adapter, webhooks, and ancestry checks
+
+  * fix: harden QUA-163 webhook retries, watch locking, pagination, and hybrid remote repos
+
+  * refactor: deduplicate QUA-163 remote bindings, forge caches, and webhook parsing
+
+  ---------
+
+- CLI and MCP remote workspace targeting, device-code login, and cached-remote auto-routing ([#136](https://github.com/Hebilicious/quadratique/pull/136), [`447d1ea`](https://github.com/Hebilicious/quadratique/commit/447d1ea3a0ba4e17e105bf99898dedfd0df38614))
+
+  * feat: CLI and MCP remote workspace targeting, device-code login, and cached-remote auto-routing
+
+  * fix: harden QUA-162 config permissions, device login security, and remote routing
+
+  ---------
+
+- add multiplayer domain, canonical remotes, and hosted auth ([#135](https://github.com/Hebilicious/quadratique/pull/135), [`6abcf0d`](https://github.com/Hebilicious/quadratique/commit/6abcf0d73fd6b9ced759317ae747efad4bed9984))
+
+  * feat: add multiplayer domain, canonical remotes, and hosted auth
+
+  * fix: address QUA-161 adversarial review findings
+
+  ---------
+
+- extract Tokio-free wasm32-compatible quadratique-core crate ([#134](https://github.com/Hebilicious/quadratique/pull/134), [`01b6f81`](https://github.com/Hebilicious/quadratique/commit/01b6f81ba197db37f421faaebb2317640544bdba))
+- replace doltlite with plain SQLite event-log store ([#133](https://github.com/Hebilicious/quadratique/pull/133), [`301d277`](https://github.com/Hebilicious/quadratique/commit/301d27722d31d21b9af88e5c0efb03b260ce7928))
+
+- stable internal ids, renamable project keys, and reserved old keys ([#129](https://github.com/Hebilicious/quadratique/pull/129), [`6648531`](https://github.com/Hebilicious/quadratique/commit/6648531bab5afbf963a6171642188f2f2280ce49))
+
+  Refs: QUA-130
+
+### Fixes
+
+- resolve tracked remote branch from branch.<default>.merge in checks watcher ([#147](https://github.com/Hebilicious/quadratique/pull/147), [`b9b2a38`](https://github.com/Hebilicious/quadratique/commit/b9b2a383c7aef9f2ee2be271bc6e98425e38aa61))
+
+  * fix: resolve tracked remote branch from branch.<default>.merge in checks watcher
+
+  Resolve the remote branch name from branch.<default_branch>.merge (stripping refs/heads/, falling back to project.default_branch when unset or not under refs/heads/) and use it for both the remote tracking ref lookup and GitHub check-suite filtering in watcher::check.
+
+  Refs: QUA-178
+
+  * test: deduplicate checks watcher test call log and fallback cases
+
+  Refs: QUA-178
+
+  ---------
+
 ## [0.12.4](https://github.com/Hebilicious/quadratique/compare/v0.12.3...v0.12.4) (2026-12-08)
 
 
