@@ -318,10 +318,14 @@ fn no_sequence_of_events_leaves_a_claim_outside_the_started_category_and_a_ready
                         Some(*claim)
                     }
                     ClaimAfter::Ended => None,
-                    ClaimAfter::Freed(former) => {
+                    ClaimAfter::Freed {
+                        former,
+                        keeps_status,
+                    } => {
                         prop_assert!(
                             matches!(event, Event::Release)
                                 && issue.claim.as_ref() == Some(&*former)
+                                && keeps_status
                                 && change.status == issue.status,
                             "{:?} freed {:?} and moved to {}",
                             event,

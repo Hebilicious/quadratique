@@ -80,8 +80,13 @@ pub enum ClaimAfter {
     Started(Box<Claim>),
     Ended,
     /// The claim ends at the call of an agent that did not hold it: the issue records a note
-    /// that names that agent and the former holder.
-    Freed(Box<Claim>),
+    /// that names that agent and the former holder. `keeps_status` is true for an in-review
+    /// release (which keeps the status and any held landing) and false when the release moves
+    /// the issue back to the workflow's `release` status.
+    Freed {
+        former: Box<Claim>,
+        keeps_status: bool,
+    },
 }
 
 pub fn decide(
@@ -102,7 +107,7 @@ pub fn decide_on_word(
     project: &Project,
     word: Option<Confidence>,
 ) -> Result<Outcome, Failure> {
-    let word = word.filter(|_| uses_human_word(issue, caller));
+    let word = word.filter(|_| uses_human_word(event, issue, caller, project));
     let outcome = decide_with(event, issue, caller, project, word.is_some())?;
     let changes = match (&outcome, event) {
         (Outcome::Changed(_), _) => true,
@@ -122,10 +127,26 @@ pub fn decide_on_word(
     }
 }
 
-/// True when the human's words decide a call: an agent's call on an issue assigned to the
-/// human, where `HumanOnly` would apply without them.
-pub fn uses_human_word(issue: &Issue, caller: &Caller) -> bool {
+fn is_human_only(issue: &Issue, caller: &Caller) -> bool {
     !caller.is_human() && issue.assigned_to_human()
+}
+
+fn in_review_stage(issue: &Issue, project: &Project) -> bool {
+    Stage::of(&project.workflow, &issue.status, Some(issue.category)) == Stage::InReview
+}
+
+fn release_needs_human_word(issue: &Issue, caller: &Caller, project: &Project) -> bool {
+    !caller.is_human()
+        && issue
+            .claim
+            .as_ref()
+            .is_some_and(|claim| !caller.holds(claim))
+        && !in_review_stage(issue, project)
+}
+
+pub fn uses_human_word(event: &Event, issue: &Issue, caller: &Caller, project: &Project) -> bool {
+    is_human_only(issue, caller)
+        || (matches!(event, Event::Release) && release_needs_human_word(issue, caller, project))
 }
 
 fn decide_with(
@@ -185,8 +206,8 @@ struct Rules<'a> {
     issue: &'a Issue,
     caller: &'a Caller,
     project: &'a Project,
-    /// The call gives the human's words, so `HumanOnly` does not stop it: `decide_on_word`
-    /// decides what a confidence below high leaves.
+    /// The call gives the human's words, so `HumanOnly` (and `Held` on `Event::Release` before
+    /// review) does not stop it: `decide_on_word` decides what a confidence below high leaves.
     on_human_word: bool,
 }
 
@@ -204,13 +225,12 @@ impl Rules<'_> {
     }
 
     fn in_review_stage(&self) -> bool {
-        let workflow = &self.project.workflow;
-        Stage::of(workflow, &self.issue.status, Some(self.issue.category)) == Stage::InReview
+        in_review_stage(self.issue, self.project)
     }
 
     /// The place of `HumanOnly` in the order of refusals.
     fn human_only(&self) -> Result<(), Failure> {
-        if !self.on_human_word && uses_human_word(self.issue, self.caller) {
+        if !self.on_human_word && is_human_only(self.issue, self.caller) {
             return Err(Failure::HumanOnly);
         }
         Ok(())
@@ -342,7 +362,20 @@ impl Rules<'_> {
         if self.in_review_stage() {
             return Ok(self.moves_to(
                 &self.issue.status,
-                ClaimAfter::Freed(Box::new(claim.clone())),
+                ClaimAfter::Freed {
+                    former: Box::new(claim.clone()),
+                    keeps_status: true,
+                },
+                false,
+            ));
+        }
+        if self.on_human_word {
+            return Ok(self.moves_to(
+                &self.project.workflow.moves.release,
+                ClaimAfter::Freed {
+                    former: Box::new(claim.clone()),
+                    keeps_status: false,
+                },
                 false,
             ));
         }

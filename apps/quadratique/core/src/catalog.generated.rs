@@ -2442,7 +2442,7 @@ pub fn issue_finish<C>() -> acid_cat_core::Capability<C, IssueFinishInput, Issue
             "additionalProperties": false,
             "properties": {
                 "confidence": {
-                    "description": "`high` only when the words settle the issue's acceptance without interpretation; otherwise ask the human.",
+                    "description": "`high` only when the words clearly authorize the move without interpretation; otherwise ask the human.",
                     "enum": [
                         "high",
                         "medium",
@@ -3174,13 +3174,13 @@ pub fn issue_ready<C>() -> acid_cat_core::Capability<C, IssueReadyInput, IssueRe
 }
 
 pub fn issue_release<C>() -> acid_cat_core::Capability<C, IssueReleaseInput, IssueSummaryAnswer, FailureBaseNotMergedOrHeldOrHumanOnlyOrNotFound, IssueReleaseInput> {
-    acid_cat_core::Capability::new("issue.release", "End a claim. Releasing an unclaimed issue changes nothing. An agent cannot release an issue assigned to the human (`HumanOnly`). `humanWords` and `confidence` work as in `issue.update`. The holder or the human gives the claim back: the issue moves to the workflow's `release` status with no claim, keeps its assignee, and loses a landing that its bases held back. Another agent frees the claim only in review (the workflow's `review` status or a later one before `merge`), and gets `Held` before review: the issue keeps its status, evidence, assignee and held landing, has no claim, and gains a note by that agent naming it, the former holder, the claim's branch and worktree, and the reason. Like every move, it fails with `BaseNotMerged` when it would put the issue at the `merge` status or later while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
+    acid_cat_core::Capability::new("issue.release", "End a claim. Releasing an unclaimed issue changes nothing. An agent cannot release an issue assigned to the human (`HumanOnly`), nor another agent's claim before review (`Held`). On either refusal, `humanWords` and `confidence` work as in `issue.update` (at `high` the claim ends and the issue moves to the workflow's `release` status; at `medium` or `low`, nothing moves and `leftForHuman` is returned with a note). The holder or the human gives the claim back: the issue moves to the workflow's `release` status with no claim, keeps its assignee, and loses a landing that its bases held back. Another agent frees a claim in review (the workflow's `review` status or a later one before `merge`): the issue keeps its status, evidence, assignee and held landing, has no claim, and gains a note by that agent naming it, the former holder, the claim's branch and worktree, and the reason; freeing a claim before review on the human's words moves the issue to `release` (ending any held landing) and writes that note plus the human-words note. Like every move, it fails with `BaseNotMerged` when it would put the issue at the `merge` status or later while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
         .audience(["cli", "mcp", "socket", "web"])
         .input_schema::<IssueReleaseInput>(serde_json::json!({
             "additionalProperties": false,
             "properties": {
                 "confidence": {
-                    "description": "`high` only when the words settle the issue's acceptance without interpretation; otherwise ask the human.",
+                    "description": "`high` only when the words clearly authorize the move without interpretation; otherwise ask the human.",
                     "enum": [
                         "high",
                         "medium",
@@ -3262,7 +3262,7 @@ pub fn issue_update<C>() -> acid_cat_core::Capability<C, IssueUpdateInput, Issue
                     "type": "array"
                 },
                 "confidence": {
-                    "description": "`high` only when the words settle the issue's acceptance without interpretation; otherwise ask the human.",
+                    "description": "`high` only when the words clearly authorize the move without interpretation; otherwise ask the human.",
                     "enum": [
                         "high",
                         "medium",

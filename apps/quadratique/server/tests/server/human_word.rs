@@ -1,5 +1,6 @@
 //! Rule 4 of `docs/decisions/0002-claims-of-agents-that-ended.md`, through the server: an agent
-//! moves an issue assigned to the human only with the human's words and high confidence.
+//! moves an issue assigned to the human, or releases another agent's claim before review, only
+//! with the human's words and high confidence.
 
 use acid_cat_core::Outcome;
 use serde_json::{Value, json};
@@ -351,7 +352,8 @@ async fn rule_4_the_history_of_a_release_on_the_humans_words_quotes_them_and_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing() {
+async fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing_outside_held_release()
+ {
     let board = start().await;
     board.project("DEM").await;
     let holder = board.agent("audit");
@@ -373,13 +375,6 @@ async fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing()
                 "humanWords": WORDS,
                 "confidence": "medium",
             }),
-        )
-        .await;
-    let released = board
-        .failure(
-            &lead,
-            "issue.release",
-            json!({ "issue": claimed, "humanWords": WORDS, "confidence": "low" }),
         )
         .await;
     let not_claimed = board
@@ -409,7 +404,6 @@ async fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing()
         .await;
 
     assert_eq!(held["_tag"], "Held", "{held}");
-    assert_eq!(released["_tag"], "Held", "{released}");
     assert_eq!(not_claimed["_tag"], "NotClaimed", "{not_claimed}");
     assert_eq!(moved["issue"]["status"], "in-review", "{moved}");
     assert!(moved.get("leftForHuman").is_none(), "{moved}");
@@ -423,6 +417,185 @@ async fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing()
         );
     }
     assert!(last_change(&board, &claimed).await.get("reason").is_none());
+
+    let released_in_review = board
+        .ok(
+            &lead,
+            "issue.release",
+            json!({
+                "issue": claimed,
+                "reason": "the audit ended",
+                "humanWords": WORDS,
+                "confidence": "low",
+            }),
+        )
+        .await;
+    assert_eq!(
+        released_in_review["issue"]["status"], "in-review",
+        "{released_in_review}"
+    );
+    assert!(
+        released_in_review.get("leftForHuman").is_none(),
+        "{released_in_review}"
+    );
+    assert!(
+        released_in_review["issue"].get("claim").is_none(),
+        "{released_in_review}"
+    );
+    assert_eq!(
+        last_change(&board, &claimed).await["reason"],
+        "the audit ended"
+    );
+    let shown = board.get(&claimed).await;
+    assert_eq!(shown["notes"].as_array().map(Vec::len), Some(1), "{shown}");
+    assert!(
+        shown["notes"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("stays in in-review")),
+        "{shown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rule_4_an_agent_releases_another_agents_in_progress_claim_on_the_humans_words() {
+    let board = start().await;
+    board.project("DEM").await;
+    let holder = board.agent("audit");
+    let lead = board.agent("lead");
+    let issue = board.issue("Audit the parser").await;
+    board
+        .ok(&holder, "issue.claim", json!({ "issue": issue }))
+        .await;
+
+    for partial in [
+        json!({ "issue": issue }),
+        json!({ "issue": issue, "humanWords": "go ahead" }),
+        json!({ "issue": issue, "confidence": "high" }),
+    ] {
+        let refused = board.failure(&lead, "issue.release", partial).await;
+        assert_eq!(refused["_tag"], "Held", "{refused}");
+    }
+    assert_eq!(board.get(&issue).await["status"], "in-progress");
+    assert!(
+        board
+            .get(&issue)
+            .await
+            .get("notes")
+            .is_none_or(|notes| notes.as_array().is_some_and(Vec::is_empty))
+    );
+
+    let left = board
+        .ok(
+            &lead,
+            "issue.release",
+            json!({
+                "issue": issue,
+                "reason": "checking stale claim",
+                "humanWords": "maybe later",
+                "confidence": "medium",
+            }),
+        )
+        .await;
+    assert_eq!(left["leftForHuman"], true, "{left}");
+    assert_eq!(left["issue"]["status"], "in-progress", "{left}");
+    assert_eq!(left["issue"]["claim"]["holder"]["name"], holder.name());
+    let change = last_change(&board, &issue).await;
+    assert_eq!(
+        change["reason"], "The human's words, medium confidence: \"maybe later\"",
+        "{change}"
+    );
+
+    let released = board
+        .ok(
+            &lead,
+            "issue.release",
+            json!({
+                "issue": issue,
+                "reason": "owner approved releasing dead worker claim",
+                "humanWords": "go ahead",
+                "confidence": "high",
+            }),
+        )
+        .await;
+    assert_eq!(released["issue"]["status"], "todo", "{released}");
+    assert!(released.get("leftForHuman").is_none(), "{released}");
+    assert!(released["issue"].get("claim").is_none(), "{released}");
+    let change = last_change(&board, &issue).await;
+    assert_eq!(change["operation"], "issue.release", "{change}");
+    assert_eq!(
+        change["reason"], "The human's words, high confidence: \"go ahead\"",
+        "{change}"
+    );
+    let shown = board.get(&issue).await;
+    let notes = shown["notes"].as_array().expect("notes");
+    assert_eq!(notes.len(), 3, "{shown}");
+    let freed_note = notes[1]["text"].as_str().expect("freed note");
+    assert!(freed_note.contains(&lead.name()), "{freed_note}");
+    assert!(freed_note.contains(&holder.name()), "{freed_note}");
+    assert!(freed_note.contains("branch audit"), "{freed_note}");
+    assert!(freed_note.contains(&holder.worktree()), "{freed_note}");
+    assert!(freed_note.contains("moved to todo"), "{freed_note}");
+    assert!(
+        freed_note.contains("Reason: owner approved releasing dead worker claim"),
+        "{freed_note}"
+    );
+    let word_note = notes[2]["text"].as_str().expect("human word note");
+    assert!(
+        word_note.contains("with high confidence: \"go ahead\""),
+        "{word_note}"
+    );
+    assert!(word_note.contains("in todo"), "{word_note}");
+    assert!(
+        !word_note.contains("owner approved releasing dead worker claim"),
+        "{word_note}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rule_4_releasing_a_held_in_progress_claim_assigned_to_the_human_passes_both_guards() {
+    let board = start().await;
+    let holder = board.agent("audit");
+    let lead = board.agent("lead");
+    let issue = held_then_assigned_to_the_human(&board, &holder).await;
+
+    let refused = board
+        .failure(&lead, "issue.release", json!({ "issue": issue }))
+        .await;
+    assert_eq!(refused["_tag"], "HumanOnly", "{refused}");
+
+    let left = board
+        .ok(
+            &lead,
+            "issue.release",
+            json!({
+                "issue": issue,
+                "humanWords": WORDS,
+                "confidence": "low",
+            }),
+        )
+        .await;
+    assert_eq!(left["leftForHuman"], true, "{left}");
+    assert_eq!(left["issue"]["status"], "in-progress", "{left}");
+    assert_eq!(left["issue"]["claim"]["holder"]["name"], holder.name());
+
+    let released = board
+        .ok(
+            &lead,
+            "issue.release",
+            json!({
+                "issue": issue,
+                "reason": "human took it back",
+                "humanWords": WORDS,
+                "confidence": "high",
+            }),
+        )
+        .await;
+    assert_eq!(released["issue"]["status"], "todo", "{released}");
+    assert!(released["issue"].get("claim").is_none(), "{released}");
+    assert_eq!(
+        last_change(&board, &issue).await["reason"],
+        format!("The human's words, high confidence: \"{WORDS}\"")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -482,7 +482,10 @@ mod issue_release {
                 decide(&Event::Release, &issue, &agent(), &board.project),
                 moved(
                     board.in_review,
-                    ClaimAfter::Freed(Box::new(claim_of(&other_agent()))),
+                    ClaimAfter::Freed {
+                        former: Box::new(claim_of(&other_agent())),
+                        keeps_status: true,
+                    },
                     false
                 ),
                 "{}",

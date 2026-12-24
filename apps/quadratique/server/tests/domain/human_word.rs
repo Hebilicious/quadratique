@@ -1,5 +1,6 @@
 //! Rule 4 of `docs/decisions/0002-claims-of-agents-that-ended.md`: an agent moves an issue
-//! assigned to the human only with the human's words and high confidence that they decide it.
+//! assigned to the human, or releases another agent's claim before review, only with the human's
+//! words and high confidence.
 
 use quadratique_server::domain::{
     Assignee, ClaimAfter, Confidence, Event, Failure, Outcome, decide, decide_on_word,
@@ -34,6 +35,29 @@ fn held_decision(board: &Board) -> quadratique_server::domain::Issue {
         claimed(board.issue(board.in_progress), claim_of(&agent())),
         Assignee::human(),
     )
+}
+
+fn assert_freed_to_release(board: &Board, issue: &quadratique_server::domain::Issue) {
+    let released = decide_on_word(
+        &Event::Release,
+        issue,
+        &agent(),
+        &board.project,
+        Some(Confidence::High),
+    );
+    let Ok(Outcome::Changed(change)) = released else {
+        panic!("{}: {released:?}", board.label);
+    };
+    assert_eq!(change.status, board.todo, "{}", board.label);
+    assert_eq!(
+        change.claim,
+        ClaimAfter::Freed {
+            former: Box::new(claim_of(&other_agent())),
+            keeps_status: false,
+        },
+        "{}",
+        board.label
+    );
 }
 
 #[test]
@@ -187,7 +211,7 @@ fn rule_4_with_high_confidence_the_rules_after_human_only_still_apply() {
             claimed(board.issue(board.in_progress), claim_of(&other_agent())),
             Assignee::human(),
         );
-        for event in [update_to(board.in_review), Event::Finish, Event::Release] {
+        for event in [update_to(board.in_review), Event::Finish] {
             assert!(
                 matches!(
                     decide_on_word(
@@ -203,6 +227,7 @@ fn rule_4_with_high_confidence_the_rules_after_human_only_still_apply() {
                 board.label
             );
         }
+        assert_freed_to_release(&board, &held_by_another);
         assert_eq!(
             decide_on_word(
                 &Event::Finish,
@@ -253,7 +278,7 @@ fn rule_4_at_medium_or_low_a_refusal_after_human_only_keeps_its_place() {
             Assignee::human(),
         );
         for confidence in [Confidence::Medium, Confidence::Low] {
-            for event in [update_to(board.in_review), Event::Finish, Event::Release] {
+            for event in [update_to(board.in_review), Event::Finish] {
                 assert!(
                     matches!(
                         decide_on_word(
@@ -269,6 +294,18 @@ fn rule_4_at_medium_or_low_a_refusal_after_human_only_keeps_its_place() {
                     board.label
                 );
             }
+            assert_eq!(
+                decide_on_word(
+                    &Event::Release,
+                    &held_by_another,
+                    &agent(),
+                    &board.project,
+                    Some(confidence)
+                ),
+                Ok(Outcome::LeftForHuman),
+                "{}: release at {confidence:?}",
+                board.label
+            );
             assert_eq!(
                 decide_on_word(
                     &Event::Finish,
@@ -288,15 +325,19 @@ fn rule_4_at_medium_or_low_a_refusal_after_human_only_keeps_its_place() {
 }
 
 #[test]
-fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing() {
+fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing_except_held_release() {
     for board in boards() {
         let held_by_another = claimed(board.issue(board.in_progress), claim_of(&other_agent()));
+        let in_review_by_another = claimed(board.issue(board.in_review), claim_of(&other_agent()));
         let own = claimed(board.issue(board.in_progress), claim_of(&agent()));
         let unclaimed = board.issue(board.todo);
         for confidence in [Confidence::High, Confidence::Medium, Confidence::Low] {
             for (event, issue) in [
                 (update_to(board.todo), &held_by_another),
-                (Event::Release, &held_by_another),
+                (Event::Finish, &held_by_another),
+                (Event::Release, &in_review_by_another),
+                (Event::Release, &own),
+                (Event::Release, &unclaimed),
                 (Event::Finish, &unclaimed),
                 (update_to(board.in_review), &own),
                 (Event::Finish, &own),
@@ -309,5 +350,41 @@ fn rule_4_on_an_issue_not_assigned_to_the_human_the_words_change_nothing() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn rule_4_with_human_words_an_agent_releases_another_agents_in_progress_claim() {
+    for board in boards() {
+        let held_by_another = claimed(board.issue(board.in_progress), claim_of(&other_agent()));
+        assert!(
+            matches!(
+                decide_on_word(
+                    &Event::Release,
+                    &held_by_another,
+                    &agent(),
+                    &board.project,
+                    None
+                ),
+                Err(Failure::Held { .. })
+            ),
+            "{}: without confidence",
+            board.label
+        );
+        for confidence in [Confidence::Medium, Confidence::Low] {
+            assert_eq!(
+                decide_on_word(
+                    &Event::Release,
+                    &held_by_another,
+                    &agent(),
+                    &board.project,
+                    Some(confidence)
+                ),
+                Ok(Outcome::LeftForHuman),
+                "{}: at {confidence:?}",
+                board.label
+            );
+        }
+        assert_freed_to_release(&board, &held_by_another);
     }
 }

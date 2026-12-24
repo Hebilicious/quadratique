@@ -616,7 +616,7 @@ async fn update_issue(
                 status: input.status.clone(),
                 changes_assignee,
             };
-            let word = word.filter(|_| uses_human_word(&issue, &caller));
+            let word = word.filter(|_| uses_human_word(&event, &issue, &caller, &project));
             let confidence = HumanWord::confidence(word.as_ref());
             let outcome = decide_on_word(&event, &issue, &caller, &project, confidence)?;
             let parent = input.given_or_cleared("parent", &input.parent);
