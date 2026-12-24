@@ -22,7 +22,15 @@ pub(super) fn apply(
     evidence: Option<&str>,
 ) -> Result<(), Refused> {
     tx.set_status(id, &change.status)?;
-    if matches!(change.claim, ClaimAfter::Started(_) | ClaimAfter::Ended) {
+    if matches!(
+        change.claim,
+        ClaimAfter::Started(_)
+            | ClaimAfter::Ended
+            | ClaimAfter::Freed {
+                keeps_status: false,
+                ..
+            }
+    ) {
         tx.end_held_merge(id)?;
     }
     match &change.claim {
@@ -43,7 +51,7 @@ pub(super) fn apply(
                 )));
             }
         }
-        ClaimAfter::Ended | ClaimAfter::Freed(_) => {
+        ClaimAfter::Ended | ClaimAfter::Freed { .. } => {
             tx.clear_claim(id)?;
         }
     }
@@ -178,7 +186,9 @@ async fn move_issue<R: Send + 'static>(
                 let board = Board::load(tx)?;
                 let issue = board.issue(&record)?;
                 let event = request.event(tx, &board, &id);
-                let word = request.word().filter(|_| uses_human_word(&issue, &caller));
+                let word = request
+                    .word()
+                    .filter(|_| uses_human_word(&event, &issue, &caller, &project));
                 let reason = request.reason();
                 let confidence = HumanWord::confidence(word);
                 let mut started = None;
@@ -192,11 +202,23 @@ async fn move_issue<R: Send + 'static>(
                     }
                     Outcome::Changed(change) => {
                         apply(tx, &id, &change, request.evidence())?;
-                        if let ClaimAfter::Freed(former) = &change.claim {
-                            note_freed(tx, &id, &caller, former, &change.status, reason)?;
+                        if let ClaimAfter::Freed {
+                            former,
+                            keeps_status,
+                        } = &change.claim
+                        {
+                            note_freed(
+                                tx,
+                                &id,
+                                &caller,
+                                former,
+                                &change.status,
+                                *keeps_status,
+                                reason,
+                            )?;
                         }
                         if let Some(word) = word {
-                            let freed = matches!(change.claim, ClaimAfter::Freed(_));
+                            let freed = matches!(change.claim, ClaimAfter::Freed { .. });
                             let reason = reason.filter(|_| !freed);
                             word.record_moved(tx, &id, &caller, &change.status, reason)?;
                         }
@@ -235,11 +257,13 @@ fn note_freed(
     caller: &Caller,
     former: &Claim,
     status: &str,
+    stayed: bool,
     reason: Option<&str>,
 ) -> Result<(), Refused> {
     let author = serde_json::to_string(&caller.actor).map_err(Refused::defect)?;
+    let outcome = if stayed { "stays in" } else { "moved to" };
     let mut text = format!(
-        "{} released the claim of {} (branch {}, worktree {}); the issue stays in {}.",
+        "{} released the claim of {} (branch {}, worktree {}); the issue {outcome} {}.",
         caller.actor.name, former.holder.name, former.branch, former.worktree, status
     );
     if let Some(reason) = reason {

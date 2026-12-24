@@ -1,5 +1,6 @@
 //! Rule 4 of `docs/decisions/0002-claims-of-agents-that-ended.md` on the command line: an agent
-//! moves an issue assigned to the human with the human's words and its confidence.
+//! moves an issue assigned to the human, or releases another agent's claim before review, with
+//! the human's words and its confidence.
 
 use crate::support::{Home, Repository};
 
@@ -122,11 +123,14 @@ fn rule_4_an_agent_on_the_command_line_moves_an_issue_assigned_to_the_human_only
 #[test]
 fn rule_4_the_skill_says_the_words_are_what_the_human_said_to_the_agent_in_this_session() {
     let skill = include_str!("../../../skill/quadratique/SKILL.md");
-    let line = skill
+    let lines: Vec<&str> = skill
         .lines()
-        .find(|line| line.contains("--humanWords"))
-        .expect("the skill's line about the human's words");
-    assert!(line.contains("said to you in this session"), "{line}");
+        .filter(|line| line.contains("--humanWords"))
+        .collect();
+    assert!(!lines.is_empty(), "the skill must mention --humanWords");
+    for line in lines {
+        assert!(line.contains("said to you in this session"), "{line}");
+    }
 }
 
 #[test]
@@ -240,4 +244,101 @@ fn rule_4_the_commands_over_several_issues_take_no_humans_words() {
             assert!(said.contains(flags[0]), "{args:?}: {said}");
         }
     }
+}
+
+#[test]
+fn rule_4_an_agent_on_the_command_line_releases_another_agents_in_progress_claim_on_the_humans_words()
+ {
+    let home = Home::started();
+    let repository = Repository::new();
+    let worker_a = repository.worktree("dead-worker");
+    let worker_b = repository.worktree("cleanup");
+    home.quadratique(&repository.root)
+        .args(["project", "create", "--key", "DEM", "--name", "Demo"])
+        .run()
+        .ok();
+    let issue = home
+        .quadratique(&repository.root)
+        .args([
+            "create",
+            "--title",
+            "Stuck performance work",
+            "--acceptance",
+            "Benchmarks pass.",
+        ])
+        .run()
+        .ok()["issue"]["id"]
+        .as_str()
+        .expect("an issue id")
+        .to_owned();
+    home.quadratique(&worker_a)
+        .env("CLAUDECODE", "1")
+        .env("CLAUDE_CODE_SESSION_ID", "dead-session")
+        .args(["claim", "--issue", &issue])
+        .run()
+        .ok();
+
+    let other_agent = |args: &[&str]| {
+        home.quadratique(&worker_b)
+            .env("ANTIGRAVITY_AGENT", "1")
+            .env("ANTIGRAVITY_CONVERSATION_ID", "cleanup-session")
+            .args(args)
+            .run()
+    };
+
+    let refused = other_agent(&["release", "--issue", &issue, "--reason", "looks stale"]);
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert_eq!(refused.json()["_tag"], "Held", "{refused:?}");
+
+    let left = other_agent(&[
+        "release",
+        "--issue",
+        &issue,
+        "--reason",
+        "checking stale claim",
+        "--humanWords",
+        "maybe later",
+        "--confidence",
+        "low",
+    ])
+    .ok();
+    assert_eq!(left["leftForHuman"], true, "{left}");
+    assert_eq!(left["issue"]["status"], "in-progress", "{left}");
+
+    let released = other_agent(&[
+        "release",
+        "--issue",
+        &issue,
+        "--reason",
+        "Owner approved releasing dead worker claim",
+        "--humanWords",
+        "go ahead",
+        "--confidence",
+        "high",
+    ])
+    .ok();
+    assert_eq!(released["issue"]["status"], "todo", "{released}");
+    assert!(released.get("leftForHuman").is_none(), "{released}");
+    assert!(released["issue"].get("claim").is_none(), "{released}");
+
+    let shown = home
+        .quadratique(&repository.root)
+        .args(["show", "--issue", &issue])
+        .run()
+        .ok()["issue"]
+        .clone();
+    let notes = shown["notes"].as_array().expect("notes");
+    assert_eq!(notes.len(), 3, "{shown}");
+    let freed = notes[1]["text"].as_str().expect("freed note");
+    assert!(freed.contains("branch dead-worker"), "{freed}");
+    assert!(freed.contains("moved to todo"), "{freed}");
+    assert!(
+        freed.contains("Reason: Owner approved releasing dead worker claim"),
+        "{freed}"
+    );
+    let words = notes[2]["text"].as_str().expect("words note");
+    assert!(
+        words.contains("with high confidence: \"go ahead\""),
+        "{words}"
+    );
 }

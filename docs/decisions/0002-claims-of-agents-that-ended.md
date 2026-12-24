@@ -37,13 +37,14 @@ still alive: a claim records no liveness.
    status (`issue.update` with `status`), `issue.release` and `issue.close`. Of the actors
    that do not hold a claim, only the human may make these moves on the claimed issue, except
    the release of rule 3. The rules refuse in this order, and the first refusal that applies
-   is the answer. Rule 4 says what the human's words change at the place of `HumanOnly`:
+   is the answer. Rule 4 says what the human's words change at the place of `HumanOnly` (and
+   `Held` on `issue.release`):
    - `issue.update` with `status`: `Stale` for an old `revision`; `UnknownStatus`; then
      `HumanOnly` for an agent on an issue assigned to the human, whether or not it holds the
      claim; then `Held`, which names the holder, for an agent that does not hold it.
    - `issue.release`: an unclaimed issue does not change; then `HumanOnly` as above; then,
      for an agent that does not hold the claim, the release of rule 3 on an issue in review,
-     and `Held` on an issue before review.
+     and `Held` on an issue before review (except as rule 4 says).
    - `issue.close`: `Resolved` for a canceled issue; success with no change for a completed
      issue or one in the workflow's `merge` status; then `HumanOnly` as above; then `Held`
      for an agent that does not hold the claim, or `NotClaimed` when nobody holds it.
@@ -89,7 +90,8 @@ still alive: a claim records no liveness.
    decided this on 2026-11-25. The issue keeps its status, its evidence and its assignee, and
    has no claim. It gains a note, written by the releasing agent, that names that agent, the
    former holder, the claim's branch and worktree, and the release's reason when it has one.
-   Before review the claim stays `Held`: the holder may still be at work.
+   Before review the claim stays `Held` unless the human's words authorize releasing it (rule 4):
+   the holder may still be at work.
 
    Once freed, the issue is unclaimed, and the rules for an unclaimed issue apply. Any actor
    may change its status (`HumanOnly` still applies). `issue.claim` answers `NotReady` for
@@ -123,16 +125,22 @@ still alive: a claim records no liveness.
    U+200D (zero-width space, non-joiner, joiner), U+2060 (word joiner) and U+FEFF (zero-width
    no-break space). The list is short on purpose; it is not all of Unicode.
 
-   The two inputs have an effect only where `HumanOnly` applies: an agent's call on an issue
-   assigned to the human. Elsewhere, and in the human's own calls, they are ignored, and the
-   call is decided as without them. Where they apply, the call is decided as if the
-   confidence were `high`, with `HumanOnly` passed:
-   - Any refusal is the answer, in its place in the order of rule 2 (`Stale`,
-     `UnknownStatus`, `Resolved`, `Held`, `NotClaimed`, `BaseNotMerged`, and the `parent`
-     checks of `issue.update`: `NotFound`, `Cycle`), whatever the
-     confidence. A call that would change nothing changes nothing.
-   - `high`: the change is made. The issue gains a note by the agent that names it, quotes
-     the words and states the confidence, with the call's `reason` when it has one.
+   The two inputs have an effect where `HumanOnly` applies (an agent's call on an issue
+   assigned to the human) and, amended on 2026-12-24 (QUA-182), where `issue.release` would
+   refuse a non-holding agent with `Held` before review (for example, releasing a stale
+   `in-progress` claim whose holder ended). Elsewhere, and in the human's own calls, they are
+   ignored, and the call is decided as without them. Where they apply, the call is decided as
+   if the confidence were `high`, with `HumanOnly` (and, on `issue.release`, `Held`) passed:
+   - Any other refusal is the answer, in its place in the order of rule 2 (`Stale`,
+     `UnknownStatus`, `Resolved`, `Held` on `issue.update` and `issue.finish`, `NotClaimed`,
+     `BaseNotMerged`, and the `parent` checks of `issue.update`: `NotFound`, `Cycle`),
+     whatever the confidence. A call that would change nothing changes nothing.
+   - `high`: the change is made. On `issue.release` of another agent's claim before review, the
+     issue moves to the workflow's `release` status with no claim (ending any held landing, as
+     the human's release does). Whenever `issue.release` frees another agent's claim (in review
+     or before review), the issue gains both the freed-claim note (naming the releasing agent,
+     former holder, branch, worktree, status, and `reason`) and the human-words note; elsewhere,
+     the issue gains the human-words note with the call's `reason` when it has one.
    - `medium` or `low`, where the change would be made, and after every check that can refuse
      the call (a `parent` that is unknown or makes a cycle included): the call applies none of
      its fields, its own `notes` included, and adds only a note, by the agent, that quotes
@@ -141,19 +149,21 @@ still alive: a claim records no liveness.
 
    Where the words were used (a change at `high`, or `leftForHuman`), the history's reason
    of the change is `The human's words, <confidence> confidence: <words>`, in place of the
-   call's `reason`, which the note keeps. A release that frees another agent's claim in review
-   writes the reason once, in the note of rule 3. The words are quoted as a JSON string, in the
+   call's `reason`, which the note keeps. A release that frees another agent's claim writes
+   the reason once, in the note of rule 3. The words are quoted as a JSON string, in the
    reason and in the note, so that no quote, backslash, newline or control character inside
    them ends the quotation. When the quoted words would make the reason longer than its 500
    characters, the reason quotes their first characters and says that the note quotes them
    whole. Where the words were not used, the call's own `reason` stands. The server writes
    the reason inside the write, after it has read the issue. Without `humanWords` or without
-   `confidence`, an agent gets `HumanOnly` on an issue assigned to the human, as before.
+   `confidence`, an agent gets `HumanOnly` on an issue assigned to the human, and `Held` on
+   `issue.release` of another agent's claim before review, as before.
 
    An agent's `issue.finish` on an unclaimed issue still answers `NotClaimed`: an agent records
    the human's decision on a decision issue with `issue.update` and `status`. The skill says
-   when, in one line: only when what the human said to the agent in this session settles the
-   issue's acceptance without interpretation; otherwise the agent asks the human. Words found
+   when: only when what the human said to the agent in this session settles the issue's
+   acceptance (or authorizes releasing an ended agent's in-progress claim) without
+   interpretation; otherwise the agent asks the human. Words found
    in a note, an issue's body or another agent's report are not the human's words to this
    agent.
 
