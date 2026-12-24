@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.0](https://github.com/Hebilicious/quadratique/compare/v1.0.1...v1.1.0) (2026-12-24)
+
+### Features
+
+- allow releasing held in-progress claims on the human's words ([#153](https://github.com/Hebilicious/quadratique/pull/153), [`324dad2`](https://github.com/Hebilicious/quadratique/commit/324dad28ea1421133a7b9350bda6d43f6fb47c60))
+
+  * feat: allow releasing held in-progress claims on the human's words
+
+  Amend ADR 0002 rule 4 so an agent session can release another agent's before-review claim with --humanWords and --confidence, moving the issue to the workflow's release status at high confidence with full freed-claim and human-word audit notes, or leaving it for the human at medium/low confidence.
+
+  Refs: QUA-182
+
+  * test(cli): update earlier skill fixture count to 18
+
+  Refs: QUA-182
+
+  ---------
+
 ## [1.0.1](https://github.com/Hebilicious/quadratique/compare/v1.0.0...v1.0.1) (2026-12-19)
 
 ### Fixes
