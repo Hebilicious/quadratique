@@ -1,5 +1,6 @@
 # Toolchain pins for this repo. `proto use` installs them.
-moon = "2.6.4"
+proto = "0.65.3"
+moon = "3.0.0-alpha.4"
 node = "26.13.0"
 pnpm = "12.8.1"
 pkl = "0.32.1"
