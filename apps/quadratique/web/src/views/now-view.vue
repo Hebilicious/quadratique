@@ -1,40 +1,40 @@
 <script setup lang="ts" vapor>
-import { nextTick, watch } from "vue";
+import { computed, nextTick, watch } from "vue";
 
-import type { IssueSummary, Project } from "../board/model.ts";
-import type { AgentWork, NowView } from "../board/now.ts";
-import { paths } from "../route.ts";
-import { useWorkspace } from "../workspace.ts";
-import {
-  actorDetails,
-  ago,
-  priorityLabel,
-  when,
-  worktreeBesideName,
-  worktreeName,
-} from "./present.ts";
-import { fillStyle } from "./pointer.ts";
-import { statusFill } from "../board/view.ts";
+import { waitingCount, type AgentWork, type NowView } from "../board/now.ts";
+import NowIssue from "./now-issue.vue";
+import { actorDetails, worktreeBesideName } from "./present.ts";
+import UiIcon from "./ui-icon.vue";
 
 const props = defineProps<{
   readonly now: NowView;
-  readonly projects: readonly Project[];
   readonly state: "loading" | "ready" | "failed";
   readonly section: "agents" | "waiting";
 }>();
 const emit = defineEmits<{ retry: [] }>();
-const { router } = useWorkspace();
 
-const statusName = (issue: IssueSummary) =>
-  props.projects
-    .find((project) => project.key === issue.project)
-    ?.workflow.statuses.find((status) => status.key === issue.status)?.name ?? issue.status;
-
-const fillOf = (issue: IssueSummary) => {
-  const statuses = props.projects.find((project) => project.key === issue.project)?.workflow
-    .statuses;
-  return fillStyle(statuses === undefined ? undefined : statusFill(statuses, issue.status));
-};
+const named = computed(() =>
+  props.now.assigned.some(
+    (issue) => issue.assignee?.kind === "human" && issue.assignee.user !== undefined,
+  ),
+);
+const queues = computed(
+  () =>
+    [
+      {
+        name: named.value ? "Human assignments" : "Assigned to you",
+        items: props.now.assigned,
+        empty: "Nothing is assigned to you.",
+        mode: "assigned",
+      },
+      {
+        name: "Waiting for review or merge",
+        items: props.now.review,
+        empty: "Nothing waits for a review or a merge.",
+        mode: "review",
+      },
+    ] as const,
+);
 
 function holderLabel(agent: AgentWork): string {
   const worktree = worktreeBesideName(agent.holder.name, agent.worktree);
@@ -49,20 +49,6 @@ watch(
   },
   { immediate: true },
 );
-
-function follow(event: MouseEvent): void {
-  const link = event.currentTarget;
-  if (
-    !(link instanceof HTMLAnchorElement) ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey
-  ) {
-    return;
-  }
-  event.preventDefault();
-  router.go(link.pathname);
-}
 </script>
 
 <template>
@@ -73,48 +59,30 @@ function follow(event: MouseEvent): void {
   <div v-else class="now" :aria-busy="state === 'loading'">
     <section class="now-section" aria-labelledby="now-waiting">
       <h2 id="now-waiting" class="now-heading" tabindex="-1">
-        Waits on you <span class="group-count">{{ now.assigned.length + now.review.length }}</span>
+        {{ named ? "Needs human input" : "Waits on you" }} <span class="group-count">{{
+          waitingCount(now)
+        }}</span>
       </h2>
       <div class="now-columns">
-        <section class="now-block" aria-label="Assigned to you">
-          <h3 class="now-subheading">Assigned to you</h3>
-          <ul v-if="now.assigned.length > 0" class="now-list" aria-label="Assigned to you">
-            <li v-for="issue in now.assigned" :key="issue.id" class="now-item">
-              <span
-                class="priority"
-                :data-priority="issue.priority"
-                role="img"
-                :aria-label="priorityLabel(issue.priority)"
-              ><i></i><i></i><i></i></span>
-              <a class="issue-link" :href="paths.issue(issue.id)" @click="follow">{{ issue.id }}</a>
-              <span class="now-title">{{ issue.title }}</span>
-              <span class="muted">{{ statusName(issue) }}</span>
-            </li>
+        <section
+          v-for="queue in queues"
+          :key="queue.mode"
+          class="now-block"
+          :aria-label="queue.name"
+        >
+          <h3 class="now-subheading">
+            <UiIcon :name="queue.mode === 'review' ? 'branch' : 'person'" />
+            {{ queue.name }} <span class="group-count">{{ queue.items.length }}</span>
+          </h3>
+          <ul v-if="queue.items.length > 0" class="now-list" :aria-label="queue.name">
+            <NowIssue
+              v-for="issue in queue.items"
+              :key="issue.id"
+              :issue="issue"
+              :mode="queue.mode"
+            />
           </ul>
-          <p v-else class="field-empty">Nothing is assigned to you.</p>
-        </section>
-        <section class="now-block" aria-label="Waiting for review or merge">
-          <h3 class="now-subheading">Waiting for review or merge</h3>
-          <ul
-            v-if="now.review.length > 0"
-            class="now-list"
-            aria-label="Waiting for review or merge"
-          >
-            <li v-for="issue in now.review" :key="issue.id" class="now-item">
-              <span
-                class="priority"
-                :data-priority="issue.priority"
-                role="img"
-                :aria-label="priorityLabel(issue.priority)"
-              ><i></i><i></i><i></i></span>
-              <a class="issue-link" :href="paths.issue(issue.id)" @click="follow">{{ issue.id }}</a>
-              <span class="now-title">{{ issue.title }}</span>
-              <span v-if="issue.claim !== undefined" class="muted">
-                {{ issue.claim.holder.name }} on <code>{{ issue.claim.branch }}</code>
-              </span>
-            </li>
-          </ul>
-          <p v-else class="field-empty">Nothing waits for a review or a merge.</p>
+          <p v-else class="field-empty">{{ queue.empty }}</p>
         </section>
       </div>
     </section>
@@ -132,30 +100,15 @@ function follow(event: MouseEvent): void {
           :aria-label="holderLabel(agent)"
         >
           <h3 class="agent-name">
-            {{ holderLabel(agent) }}
+            <UiIcon name="agent" /> <span class="agent-holder" :title="holderLabel(agent)">{{
+              holderLabel(agent)
+            }}</span>
             <span v-for="part in actorDetails(agent.holder)" :key="part" class="claim-part">{{
               part
             }}</span>
           </h3>
           <ul class="now-list" :aria-label="`${holderLabel(agent)} holds`">
-            <li v-for="issue in agent.issues" :key="issue.id" class="now-item agent-item">
-              <a class="issue-link" :href="paths.issue(issue.id)" @click="follow">{{ issue.id }}</a>
-              <span class="now-title">{{ issue.title }}</span>
-              <span class="status-pill"><span
-                  class="status-icon"
-                  :data-category="issue.category"
-                  :style="fillOf(issue)"
-                  aria-hidden="true"
-                ></span>{{ statusName(issue) }}</span>
-              <template v-if="issue.claim !== undefined">
-                <span class="claim-branch">{{ issue.claim.branch }}</span>
-                <span class="claim-worktree" :title="issue.claim.worktree">{{
-                  worktreeName(issue.claim.worktree)
-                }}</span>
-                <span class="muted" :title="when(issue.claim.since)"
-                >since {{ ago(issue.claim.since) }}</span>
-              </template>
-            </li>
+            <NowIssue v-for="issue in agent.issues" :key="issue.id" :issue="issue" mode="agent" />
           </ul>
         </section>
       </div>

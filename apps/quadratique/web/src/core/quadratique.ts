@@ -31,7 +31,7 @@ export interface Change {
   readonly payload: IssueChanged;
 }
 
-export type ClearableField = "parent" | "milestone" | "assignee" | "description";
+export type ClearableField = "parent" | "milestone" | "due" | "assignee" | "description";
 
 export interface IssuePatch {
   readonly title?: string;
@@ -41,6 +41,7 @@ export interface IssuePatch {
   readonly assignee?: Assignee;
   readonly parent?: string;
   readonly milestone?: string;
+  readonly due?: string;
   readonly description?: string;
   readonly acceptance?: string;
   readonly notes?: string;

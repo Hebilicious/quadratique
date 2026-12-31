@@ -56,10 +56,14 @@ const MILESTONE_READS = 8;
 const NO_MILESTONES = { milestones: {}, milestonesStale: [], milestonesAsked: [] };
 
 const staleInScope = (context: BoardContext): readonly string[] =>
-  context.milestonesStale.filter((id) => id in context.issues);
+  context.milestonesStale.filter(
+    (id) => id in context.issues && context.issues[id]?.milestone === undefined,
+  );
 
 const unread = (context: BoardContext): readonly string[] =>
-  Object.keys(context.issues).filter((id) => !(id in context.milestones));
+  Object.keys(context.issues).filter(
+    (id) => context.issues[id]?.milestone === undefined && !(id in context.milestones),
+  );
 
 const milestoneRead = (context: BoardContext) => ({
   milestonesAsked: [...new Set([...unread(context), ...staleInScope(context)])],

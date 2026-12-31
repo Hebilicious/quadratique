@@ -14,7 +14,7 @@ import {
   statusesOf,
   type Scope,
 } from "./board/view.ts";
-import { rolesOf } from "./board/issues.ts";
+import { humansOf, rolesOf } from "./board/issues.ts";
 import { savedViewOf, type SavedView } from "./board/saved-views.machine.ts";
 import { Refused } from "./core/quadratique.ts";
 import { focusOf, keyLabel, shortcutOf } from "./keys/keys.ts";
@@ -33,6 +33,9 @@ import MomentBanner from "./views/moment-banner.vue";
 import NowView from "./views/now-view.vue";
 import SavedViewItem from "./views/saved-view-item.vue";
 import { failureText } from "./views/present.ts";
+import { provideToday } from "./views/due.ts";
+import { provideStatuses, useFollow } from "./views/pointer.ts";
+import UiIcon from "./views/ui-icon.vue";
 import ViewBar from "./views/view-bar.vue";
 import { useWorkspace } from "./workspace.ts";
 
@@ -50,6 +53,8 @@ const connection = useSnapshot(connectionActor);
 const phase = computed(() => connectionPhase(connection.value));
 const route = router.route;
 const projects = computed(() => snapshot.value.context.projects);
+provideStatuses(projects);
+provideToday();
 const issuesRoute = computed(() => {
   const current = route.value;
   return current.view === "list" || current.view === "board" ? current : undefined;
@@ -138,6 +143,7 @@ const scopeLabels = computed(() =>
     ...new Set(Object.values(snapshot.value.context.issues).flatMap((issue) => issue.labels)),
   ].toSorted(),
 );
+const scopeHumans = computed(() => humansOf(snapshot.value.context.issues));
 const scopeRoles = computed(() => rolesOf(snapshot.value.context.issues));
 
 function viewPath(view: SavedView): string {
@@ -180,7 +186,7 @@ const layout = computed(() => {
 });
 
 const cursor = computed(() => keysSnapshot.value.context.cursor);
-const selected = computed(() => keysSnapshot.value.context.selected);
+const selected = computed(() => new Set(keysSnapshot.value.context.selected));
 const peeking = computed(() => keysSnapshot.value.matches({ peek: "open" }));
 const overlay = computed(() => {
   const value = keysSnapshot.value;
@@ -287,21 +293,7 @@ onScopeDispose(() => {
   window.removeEventListener("keydown", onKey);
 });
 
-function follow(event: MouseEvent): void {
-  const link = event.currentTarget;
-  if (
-    !(link instanceof HTMLAnchorElement) ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
-  ) {
-    return;
-  }
-  event.preventDefault();
-  router.go(link.pathname + link.search + link.hash);
-}
+const follow = useFollow();
 
 function move({ issue, group }: { readonly issue: string; readonly group: string }): void {
   const summary = snapshot.value.context.issues[issue];
@@ -339,15 +331,16 @@ const phaseLabel = {
 <template>
   <div class="shell">
     <nav class="sidebar" aria-label="Places" :inert="overlay === 'none' ? undefined : true">
-      <p class="brand">Quadratique</p>
+      <p class="brand"><img src="/favicon.svg" alt="" width="24" height="24" />Quadratique</p>
       <a
         class="nav-link"
         :href="paths.now()"
         :aria-current="route.view === 'now' ? 'page' : undefined"
         @click="follow"
       >
+        <UiIcon name="now" />
         <span>Now</span>
-        <span v-if="waiting > 0" class="nav-count" :aria-label="`${waiting} wait on you`">{{
+        <span v-if="waiting > 0" class="nav-count" :aria-label="`${waiting} awaiting human input`">{{
           waiting
         }}</span>
       </a>
@@ -357,6 +350,7 @@ const phaseLabel = {
         :aria-current="route.view === 'history' && scope?.kind === 'all' ? 'page' : undefined"
         @click="follow"
       >
+        <UiIcon name="history" />
         <span>History</span>
       </a>
       <p class="nav-heading">Projects</p>
@@ -375,7 +369,7 @@ const phaseLabel = {
         :aria-current="issuesRoute?.scope.kind === 'all' ? 'page' : undefined"
         @click="follow"
       >
-        <span class="nav-key">∗</span>
+        <UiIcon name="projects" />
         <span class="nav-name">All projects</span>
       </a>
       <a
@@ -383,7 +377,8 @@ const phaseLabel = {
         :key="each.key"
         class="nav-link"
         :href="paths.list(projectScope(each.key))"
-        :aria-current="each.key === projectKey && issuesRoute !== undefined ? 'page' : undefined"
+        :title="each.name"
+        :aria-current="each.key === projectKey ? 'page' : undefined"
         @click="follow"
       >
         <span class="nav-key">{{ each.key }}</span>
@@ -407,16 +402,22 @@ const phaseLabel = {
           type="button"
           @click="keys.send({ type: 'openMenu', query: '' })"
         >
-          Commands <kbd>{{ keyLabel("Mod K") }}</kbd>
+          <UiIcon name="command" /> Commands <kbd>{{ keyLabel("Mod K") }}</kbd>
         </button>
         <button class="ghost-button" type="button" @click="keys.send({ type: 'openHelp' })">
-          Shortcuts <kbd>?</kbd>
+          <UiIcon name="keyboard" /> Shortcuts <kbd>?</kbd>
         </button>
       </div>
     </nav>
 
     <main class="main" :inert="overlay === 'none' ? undefined : true">
       <header class="topbar">
+        <a
+          v-if="route.view === 'issue' && project !== undefined"
+          class="breadcrumb"
+          :href="paths.list(projectScope(project.key))"
+          @click="follow"
+        >{{ project.name }}</a>
         <h1 class="title">{{ title }}</h1>
         <div
           v-if="scope !== undefined && scopeKnown && route.view !== 'issue'"
@@ -429,28 +430,28 @@ const phaseLabel = {
             :href="paths.list(scope, query)"
             :aria-current="route.view === 'list' ? 'page' : undefined"
             @click="follow"
-          >List</a>
+          ><UiIcon name="list" /> List</a>
           <a
             class="switch-option"
             :href="paths.board(scope, query)"
             :aria-current="route.view === 'board' ? 'page' : undefined"
             @click="follow"
-          >Board</a>
+          ><UiIcon name="board" /> Board</a>
           <a
             class="switch-option"
             :href="paths.history(scope)"
             :aria-current="route.view === 'history' ? 'page' : undefined"
             @click="follow"
-          >History</a>
+          ><UiIcon name="history" /> History</a>
         </div>
+        <p v-if="moment === 'past'" class="connection" data-phase="past" role="status">The past</p>
+        <p v-else class="connection" :data-phase="phase" role="status">{{ phaseLabel[phase] }}</p>
         <button
           v-if="projects.length > 0 && moment === 'now'"
           class="create-button"
           type="button"
           @click="keys.send({ type: 'openCreate' })"
-        >New issue <kbd>C</kbd></button>
-        <p v-if="moment === 'past'" class="connection" data-phase="past" role="status">The past</p>
-        <p v-else class="connection" :data-phase="phase" role="status">{{ phaseLabel[phase] }}</p>
+        ><UiIcon name="add" /> New issue <kbd>C</kbd></button>
       </header>
 
       <div class="workspace" :data-peeking="peeking && surface !== 'other'">
@@ -468,6 +469,7 @@ const phaseLabel = {
             :route="issuesRoute"
             :statuses="scopeStatuses"
             :labels="scopeLabels"
+            :humans="scopeHumans"
             :roles="scopeRoles"
             :views="views"
           />
@@ -502,11 +504,7 @@ const phaseLabel = {
           </div>
         </div>
         <div v-else class="content">
-          <HistoryView
-            v-if="route.view === 'history' && scopeKnown"
-            :scope="route.scope"
-            :projects="projects"
-          />
+          <HistoryView v-if="route.view === 'history' && scopeKnown" :scope="route.scope" />
           <template v-else-if="route.view === 'issue'">
             <IssueDetail
               v-for="each in opened"
@@ -519,7 +517,6 @@ const phaseLabel = {
           <NowView
             v-else-if="route.view === 'now'"
             :now="now"
-            :projects="projects"
             :state="nowState"
             :section="route.section"
             @retry="retry"

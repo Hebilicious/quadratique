@@ -259,6 +259,25 @@ function milestoneBoard() {
 }
 
 describe("the milestones of a board grouped by milestone", () => {
+  test("a board of 1,000 summaries with milestones needs no detail reads", async () => {
+    const { actor, stream, read } = board();
+    await stream.opened;
+    actor.send({ type: "select", scope: projectScope("DEM"), at: undefined });
+    (await read(1)).answer(
+      Array.from({ length: 1000 }, (_, i) =>
+        summary(`DEM-${String(i + 1)}`, { milestone: "Launch" }),
+      ),
+    );
+    await waitFor(actor, (snapshot) => snapshot.matches({ issues: "ready" }), HANG_GUARD);
+    actor.send({ type: "milestones", wanted: true });
+    expect(actor.getSnapshot().context.milestonesAsked).toEqual([]);
+    await waitFor(
+      actor,
+      (snapshot) => snapshot.matches({ milestones: { on: "read" } }),
+      HANG_GUARD,
+    );
+  });
+
   test("a change to an issue of another project leaves the board read, with nothing left to read", async () => {
     const { actor, stream, settledOn } = milestoneBoard();
     await stream.opened;

@@ -1,6 +1,8 @@
 <script setup lang="ts" vapor>
 import { computed, nextTick, ref } from "vue";
 
+import DueDate from "../views/due-date.vue";
+import IssueMarkdown from "../views/issue-markdown.vue";
 import LinkedText from "../views/linked-text.vue";
 import { failureText } from "../views/present.ts";
 import type { IssuePatch } from "../core/quadratique.ts";
@@ -13,6 +15,8 @@ const props = defineProps<{
   readonly value: string | undefined;
   readonly editor: IssueEditor;
   readonly save: (text: string) => IssuePatch;
+  readonly format?: "date" | "milestone";
+  readonly resolved?: boolean;
   readonly multiline: boolean;
   readonly required: boolean;
   readonly empty: string;
@@ -108,6 +112,7 @@ function onKey(event: KeyboardEvent): void {
       ></textarea>
       <input
         v-else
+        :type="format === 'date' ? 'date' : 'text'"
         :id="fieldId"
         class="field-input"
         :aria-label="label"
@@ -138,12 +143,17 @@ function onKey(event: KeyboardEvent): void {
           > to cancel</span>
       </div>
     </template>
-    <p
+    <div
       v-else-if="value !== undefined"
       class="field-value"
       :data-multiline="multiline"
       @dblclick="start"
-    ><LinkedText :text="value" /></p>
+    >
+      <IssueMarkdown v-if="multiline" :text="value" />
+      <DueDate v-else-if="format === 'date'" :value="value" :resolved="resolved" />
+      <span v-else-if="format === 'milestone'" class="milestone">{{ value }}</span>
+      <LinkedText v-else :text="value" />
+    </div>
     <p v-else class="field-value field-empty" @dblclick="start">{{ empty }}</p>
   </section>
 </template>

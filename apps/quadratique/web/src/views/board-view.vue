@@ -14,7 +14,7 @@ const props = defineProps<{
   readonly failure: string;
   readonly draggable: boolean;
   readonly cursor: string | undefined;
-  readonly selected: readonly string[];
+  readonly selected: ReadonlySet<string>;
 }>();
 const emit = defineEmits<{ retry: []; move: [move: { issue: string; group: string }] }>();
 
@@ -82,7 +82,7 @@ function onDrop(event: DragEvent, group: Group): void {
           :key="issue.id"
           :issue="issue"
           :current="issue.id === cursor && stops.get(issue.id) === group.key"
-          :selected="selected.includes(issue.id)"
+          :selected="selected.has(issue.id)"
           :dragging="issue.id === dragging"
           :draggable="draggable"
           @dragstart="onStart($event, issue.id)"

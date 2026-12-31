@@ -11,7 +11,7 @@ const props = defineProps<{
   readonly failure: string;
   readonly empty: string;
   readonly cursor: string | undefined;
-  readonly selected: readonly string[];
+  readonly selected: ReadonlySet<string>;
 }>();
 const emit = defineEmits<{ retry: [] }>();
 const stops = computed(() => cursorGroups(props.groups));
@@ -37,7 +37,7 @@ const stops = computed(() => cursorGroups(props.groups));
           :key="issue.id"
           :issue="issue"
           :current="issue.id === cursor && stops.get(issue.id) === group.key"
-          :selected="selected.includes(issue.id)"
+          :selected="selected.has(issue.id)"
         />
       </ul>
     </section>

@@ -1,34 +1,66 @@
 <script setup lang="ts" vapor>
-import type { IssueSummary } from "../board/model.ts";
-import { assigneeLabel, worktreeBesideName } from "./present.ts";
+import { computed } from "vue";
 
-defineProps<{ readonly issue: IssueSummary }>();
+import type { IssueSummary } from "../board/model.ts";
+import { isResolved } from "../board/now.ts";
+import DueDate from "./due-date.vue";
+import { assigneeLabel, worktreeBesideName } from "./present.ts";
+import UiIcon from "./ui-icon.vue";
+
+const props = defineProps<{ readonly issue: IssueSummary; readonly compact?: boolean }>();
+const claim = computed(() => (props.compact ? undefined : props.issue.claim));
+const worktree = computed(() =>
+  claim.value === undefined
+    ? undefined
+    : worktreeBesideName(claim.value.holder.name, claim.value.worktree),
+);
 </script>
 
 <template>
   <span
-    v-if="issue.labels.length > 0 || issue.claim !== undefined || issue.assignee !== undefined"
+    v-if="
+      (!compact && issue.labels.length > 0) ||
+      claim !== undefined ||
+      issue.assignee !== undefined ||
+      issue.milestone !== undefined ||
+      issue.due !== undefined
+    "
     class="meta"
   >
-    <span v-for="label in issue.labels" :key="label" class="label">{{ label }}</span>
+    <template v-if="!compact">
+      <span v-for="label in issue.labels" :key="label" class="label" :title="label">{{
+        label
+      }}</span>
+    </template>
     <span
-      v-if="issue.claim !== undefined"
-      class="claim"
-      :title="
-        `${issue.claim.holder.name} holds it on ${issue.claim.branch} in ${issue.claim.worktree}`
-      "
+      v-if="issue.milestone !== undefined"
+      class="milestone"
+      :title="`Milestone: ${issue.milestone}`"
+    ><span>{{ issue.milestone }}</span></span>
+    <DueDate
+      v-if="issue.due !== undefined"
+      :value="issue.due"
+      :resolved="isResolved(issue.category)"
+    />
+    <span
+      v-if="issue.assignee !== undefined"
+      class="assignee"
+      :data-kind="issue.assignee.kind"
+      :data-user="issue.assignee.kind === 'human' ? issue.assignee.user : undefined"
+      :title="assigneeLabel(issue.assignee)"
     >
-      <span class="claim-holder">{{ issue.claim.holder.name }}</span>
-      <span class="claim-branch">{{ issue.claim.branch }}</span>
-      <span
-        v-if="worktreeBesideName(issue.claim.holder.name, issue.claim.worktree) !== undefined"
-        class="claim-worktree"
-      >{{ worktreeBesideName(issue.claim.holder.name, issue.claim.worktree) }}</span>
+      <UiIcon :name="issue.assignee.kind === 'human' ? 'person' : 'agent'" />
+      <span>{{ assigneeLabel(issue.assignee) }}</span>
     </span>
     <span
-      v-if="assigneeLabel(issue.assignee) !== undefined"
-      class="assignee"
-      :data-kind="issue.assignee?.kind"
-    >{{ assigneeLabel(issue.assignee) }}</span>
+      v-if="claim !== undefined"
+      class="claim"
+      :title="`${claim.holder.name} holds it on ${claim.branch} in ${claim.worktree}`"
+    >
+      <UiIcon name="branch" />
+      <span class="claim-holder">{{ claim.holder.name }}</span>
+      <span class="claim-branch">{{ claim.branch }}</span>
+      <span v-if="worktree !== undefined" class="claim-worktree">{{ worktree }}</span>
+    </span>
   </span>
 </template>

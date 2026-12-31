@@ -15,16 +15,12 @@ export interface Choice {
 }
 
 const props = defineProps<{
-  /** The accessible name of the trigger and its list. */
   readonly label: string;
   readonly value: string;
   readonly options: readonly Choice[];
   readonly disabled?: boolean;
-  /** `bar` for the view bar's compact look, `choice` for a form field. */
   readonly look: "bar" | "choice";
-  /** The view bar marks a select that filters the list. */
   readonly active?: boolean;
-  /** A long list gets a field that narrows it by label. */
   readonly searchable?: boolean;
 }>();
 const emit = defineEmits<{ change: [value: string] }>();
@@ -60,7 +56,11 @@ function choose(value: unknown): void {
       :aria-label="label"
       :data-active="active === true"
       :data-value="value"
-    >{{ chosen?.label ?? value }}</JokiSelectTrigger>
+    >
+      <span class="select-value">{{
+        look === "bar" && value === "" ? label : (chosen?.label ?? value)
+      }}</span>
+    </JokiSelectTrigger>
     <JokiSelectContent class="select-panel">
       <JokiSelectSearch
         v-if="searchable === true"

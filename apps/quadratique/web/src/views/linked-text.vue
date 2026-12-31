@@ -1,10 +1,13 @@
 <script setup lang="ts" vapor>
 import { computed } from "vue";
 
-import { textParts } from "./present.ts";
+import { linkedParts } from "./markdown.ts";
+import { useFollow } from "./pointer.ts";
 
 const props = defineProps<{ readonly text: string }>();
-const parts = computed(() => textParts(props.text));
+const parts = computed(() => linkedParts(props.text));
+
+const follow = useFollow();
 </script>
 
 <template>
@@ -16,6 +19,9 @@ const parts = computed(() => textParts(props.text));
       target="_blank"
       rel="noopener noreferrer"
     >{{ part.text }}</a>
+    <a v-else-if="part.kind === 'issue'" class="issue-link" :href="part.href" @click="follow">{{
+      part.text
+    }}</a>
     <template v-else>{{ part.text }}</template>
   </template>
 </template>

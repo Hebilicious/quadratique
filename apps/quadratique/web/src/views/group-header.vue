@@ -1,6 +1,7 @@
 <script setup lang="ts" vapor>
 import type { Group } from "../board/view.ts";
 import { fillStyle } from "./pointer.ts";
+import PriorityIcon from "./priority-icon.vue";
 
 defineProps<{ readonly group: Group; readonly heading: "group-header" | "column-header" }>();
 </script>
@@ -14,13 +15,12 @@ defineProps<{ readonly group: Group; readonly heading: "group-header" | "column-
       :style="fillStyle(group.tone.fill)"
       aria-hidden="true"
     ></span>
-    <span
+    <PriorityIcon
       v-else-if="group.tone.kind === 'priority'"
-      class="priority"
-      :data-priority="group.tone.priority"
-      aria-hidden="true"
-    ><i></i><i></i><i></i></span>
-    <span class="group-name">{{ group.name }}</span>
+      :priority="group.tone.priority"
+      decorative
+    />
+    <span class="group-name" :title="group.name">{{ group.name }}</span>
     <span class="group-count">{{ group.issues.length }}</span>
   </h2>
 </template>
