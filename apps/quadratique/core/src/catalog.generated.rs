@@ -31,6 +31,9 @@ pub enum ActorKind {
 
 pub type ActorName = String;
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AdminOnly {}
+
 pub type AsOf = serde_json::Value;
 
 pub type Assignee = serde_json::Value;
@@ -357,6 +360,8 @@ pub enum NotFoundKind {
     View,
     #[serde(rename = "session")]
     Session,
+    #[serde(rename = "notification")]
+    Notification,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -383,6 +388,55 @@ pub struct Note {
     pub author: ActorName,
     pub text: String,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NotificationEvent {
+    #[serde(rename = "human_assigned")]
+    HumanAssigned,
+    #[serde(rename = "decision_needed")]
+    DecisionNeeded,
+    #[serde(rename = "review_requested")]
+    ReviewRequested,
+    #[serde(rename = "checks_failed")]
+    ChecksFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum NotificationFormat {
+    #[serde(rename = "json")]
+    Json,
+    #[serde(rename = "discord")]
+    Discord,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationSink {
+    #[serde(rename = "createdAt")]
+    pub created_at: Time,
+    #[serde(rename = "createdBy")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<ActorName>,
+    pub enabled: bool,
+    pub events: Vec<NotificationEvent>,
+    pub format: NotificationFormat,
+    #[serde(rename = "hasSecret")]
+    pub has_secret: bool,
+    pub id: NotificationSinkId,
+    pub name: NotificationSinkName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectKey>,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: Time,
+    #[serde(rename = "updatedBy")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<ActorName>,
+    #[serde(rename = "urlHost")]
+    pub url_host: String,
+}
+
+pub type NotificationSinkId = String;
+
+pub type NotificationSinkName = String;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Principal {
@@ -955,6 +1009,76 @@ pub struct IssuesFinishInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct IssuesFinishOutput {
     pub items: Vec<IssueSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationCreateInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<NotificationEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<NotificationFormat>,
+    pub name: NotificationSinkName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationDeleteInput {
+    pub id: NotificationSinkId,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationDeleteOutput {
+    pub deleted: bool,
+    pub id: NotificationSinkId,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationListOutput {
+    pub items: Vec<NotificationSink>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationTestInput {
+    pub id: NotificationSinkId,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationTestOutput {
+    pub delivered: bool,
+    pub id: NotificationSinkId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NotificationUpdateInput {
+    #[serde(rename = "clearProject")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear_project: Option<bool>,
+    #[serde(rename = "clearSecret")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear_secret: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<NotificationEvent>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<NotificationFormat>,
+    pub id: NotificationSinkId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<NotificationSinkName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1655,6 +1779,90 @@ pub enum FailureNotFinished {
         failure: serde_json::Value,
         issue: IssueId,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks {
+    AdminOnly(AdminOnly),
+    InvalidWebhookUrl {
+        reason: String,
+    },
+    NameTaken {
+        name: NotificationSinkName,
+    },
+    NotFound(NotFound),
+    TooManySinks {
+        most: serde_json::Value,
+    },
+}
+
+impl From<AdminOnly> for FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks {
+    fn from(failure: AdminOnly) -> Self {
+        FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks::AdminOnly(failure)
+    }
+}
+
+impl From<NotFound> for FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks {
+    fn from(failure: NotFound) -> Self {
+        FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks::NotFound(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureAdminOnlyOrNotFound {
+    AdminOnly(AdminOnly),
+    NotFound(NotFound),
+}
+
+impl From<AdminOnly> for FailureAdminOnlyOrNotFound {
+    fn from(failure: AdminOnly) -> Self {
+        FailureAdminOnlyOrNotFound::AdminOnly(failure)
+    }
+}
+
+impl From<NotFound> for FailureAdminOnlyOrNotFound {
+    fn from(failure: NotFound) -> Self {
+        FailureAdminOnlyOrNotFound::NotFound(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureAdminOnly {
+    AdminOnly(AdminOnly),
+}
+
+impl From<AdminOnly> for FailureAdminOnly {
+    fn from(failure: AdminOnly) -> Self {
+        FailureAdminOnly::AdminOnly(failure)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "_tag")]
+pub enum FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound {
+    AdminOnly(AdminOnly),
+    InvalidWebhookUrl {
+        reason: String,
+    },
+    NameTaken {
+        name: NotificationSinkName,
+    },
+    NotFound(NotFound),
+}
+
+impl From<AdminOnly> for FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound {
+    fn from(failure: AdminOnly) -> Self {
+        FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound::AdminOnly(failure)
+    }
+}
+
+impl From<NotFound> for FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound {
+    fn from(failure: NotFound) -> Self {
+        FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound::NotFound(failure)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -3562,6 +3770,319 @@ pub fn mcp_serve<C>() -> acid_cat_core::Capability<C, (), (), acid_cat_core::NoF
         .audience(["cli"])
 }
 
+pub fn notification_create<C>() -> acid_cat_core::Capability<C, NotificationCreateInput, NotificationSink, FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks, NotificationCreateInput> {
+    acid_cat_core::Capability::new("notification.create", "Create an outgoing notification sink for this hosted workspace. Hosted admin only. Destination URLs must be public HTTPS endpoints on port 443 (no HTTP, IP literals, loopback, private ranges, credentials, or fragments; Discord format requires a Discord webhook URL). At most 20 sinks per workspace (`TooManySinks`).")
+        .audience(["cli", "socket"])
+        .input_schema::<NotificationCreateInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "default": true,
+                    "description": "Whether delivery to this sink is enabled. Default: true.",
+                    "type": "boolean"
+                },
+                "events": {
+                    "description": "Events that trigger this sink. Default: all four high-signal events.",
+                    "items": {
+                        "$ref": "#/$defs/NotificationEvent"
+                    },
+                    "maxItems": 4,
+                    "minItems": 1,
+                    "type": "array"
+                },
+                "format": {
+                    "$ref": "#/$defs/NotificationFormat"
+                },
+                "name": {
+                    "$ref": "#/$defs/NotificationSinkName"
+                },
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "secret": {
+                    "description": "Optional HMAC-SHA256 signing secret sent as `X-Quadratique-Signature-256` (write-only).",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "url": {
+                    "description": "Public HTTPS destination URL (write-only; never returned after creation).",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "url"
+            ],
+            "title": "NotificationCreateInput",
+            "type": "object"
+        }))
+        .output_schema::<NotificationSink>(serde_json::json!({
+            "$ref": "#/$defs/NotificationSink"
+        }))
+        .failure_schemas::<FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFoundOrTooManySinks, &str>([
+            ("AdminOnly", serde_json::json!({
+                "$ref": "#/$defs/AdminOnly"
+            })),
+            ("InvalidWebhookUrl", serde_json::json!({
+                "properties": {
+                    "reason": {
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "type": "object"
+            })),
+            ("NameTaken", serde_json::json!({
+                "properties": {
+                    "name": {
+                        "$ref": "#/$defs/NotificationSinkName"
+                    }
+                },
+                "required": [
+                    "name"
+                ],
+                "type": "object"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+            ("TooManySinks", serde_json::json!({
+                "properties": {
+                    "most": {
+                        "const": 20,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "most"
+                ],
+                "type": "object"
+            })),
+        ])
+}
+
+pub fn notification_delete<C>() -> acid_cat_core::Capability<C, NotificationDeleteInput, NotificationDeleteOutput, FailureAdminOnlyOrNotFound, NotificationDeleteInput> {
+    acid_cat_core::Capability::new("notification.delete", "Delete a configured outgoing notification sink immediately, removing its URL and secret from the workspace store. Hosted admin only.")
+        .audience(["cli", "socket"])
+        .input_schema::<NotificationDeleteInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "title": "NotificationDeleteInput",
+            "type": "object"
+        }))
+        .output_schema::<NotificationDeleteOutput>(serde_json::json!({
+            "properties": {
+                "deleted": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                }
+            },
+            "required": [
+                "id",
+                "deleted"
+            ],
+            "title": "NotificationDeleted",
+            "type": "object"
+        }))
+        .failure_schemas::<FailureAdminOnlyOrNotFound, &str>([
+            ("AdminOnly", serde_json::json!({
+                "$ref": "#/$defs/AdminOnly"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+        ])
+}
+
+pub fn notification_list<C>() -> acid_cat_core::Capability<C, (), NotificationListOutput, FailureAdminOnly, acid_cat_core::NoInput> {
+    acid_cat_core::Capability::new("notification.list", "List configured outgoing notification sinks for this hosted workspace. Hosted admin only. Destination URL paths, queries, and signing secrets are write-only and redacted to `urlHost` and `hasSecret`. Changes nothing.")
+        .read_only()
+        .audience(["cli", "socket"])
+        .output_schema::<NotificationListOutput>(serde_json::json!({
+            "properties": {
+                "items": {
+                    "description": "Configured notification sinks, ordered by name.",
+                    "items": {
+                        "$ref": "#/$defs/NotificationSink"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                }
+            },
+            "required": [
+                "items"
+            ],
+            "title": "NotificationList",
+            "type": "object"
+        }))
+        .failure_schemas::<FailureAdminOnly, &str>([
+            ("AdminOnly", serde_json::json!({
+                "$ref": "#/$defs/AdminOnly"
+            })),
+        ])
+}
+
+pub fn notification_test<C>() -> acid_cat_core::Capability<C, NotificationTestInput, NotificationTestOutput, FailureAdminOnlyOrNotFound, NotificationTestInput> {
+    acid_cat_core::Capability::new("notification.test", "Send a fixed synthetic test notification to a configured sink through the normal formatter and SSRF-hardened delivery policy. Hosted admin only. Answers only `delivered` and the HTTP `status` (never response bodies or transport diagnostics).")
+        .audience(["cli", "socket"])
+        .input_schema::<NotificationTestInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "title": "NotificationTestInput",
+            "type": "object"
+        }))
+        .output_schema::<NotificationTestOutput>(serde_json::json!({
+            "properties": {
+                "delivered": {
+                    "type": "boolean"
+                },
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                },
+                "status": {
+                    "description": "HTTP response status returned by the destination, when a response was received.",
+                    "maximum": 599,
+                    "minimum": 100,
+                    "type": "integer"
+                }
+            },
+            "required": [
+                "id",
+                "delivered"
+            ],
+            "title": "NotificationTestResult",
+            "type": "object"
+        }))
+        .failure_schemas::<FailureAdminOnlyOrNotFound, &str>([
+            ("AdminOnly", serde_json::json!({
+                "$ref": "#/$defs/AdminOnly"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+        ])
+}
+
+pub fn notification_update<C>() -> acid_cat_core::Capability<C, NotificationUpdateInput, NotificationSink, FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound, NotificationUpdateInput> {
+    acid_cat_core::Capability::new("notification.update", "Update an existing outgoing notification sink. Hosted admin only. Omitted `url` or `secret` keeps the stored value; pass `clearSecret: true` to remove the signing secret, or `clearProject: true` to clear project scoping.")
+        .audience(["cli", "socket"])
+        .input_schema::<NotificationUpdateInput>(serde_json::json!({
+            "additionalProperties": false,
+            "properties": {
+                "clearProject": {
+                    "default": false,
+                    "description": "Remove project scoping so the sink receives events from all projects.",
+                    "type": "boolean"
+                },
+                "clearSecret": {
+                    "default": false,
+                    "description": "Remove the stored signing secret.",
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "description": "Enable or pause delivery to this sink.",
+                    "type": "boolean"
+                },
+                "events": {
+                    "description": "Replacement set of events that trigger this sink.",
+                    "items": {
+                        "$ref": "#/$defs/NotificationEvent"
+                    },
+                    "maxItems": 4,
+                    "minItems": 1,
+                    "type": "array"
+                },
+                "format": {
+                    "$ref": "#/$defs/NotificationFormat"
+                },
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                },
+                "name": {
+                    "$ref": "#/$defs/NotificationSinkName"
+                },
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "secret": {
+                    "description": "Replacement HMAC-SHA256 signing secret (write-only).",
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "type": "string"
+                },
+                "url": {
+                    "description": "Replacement public HTTPS destination URL (write-only).",
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id"
+            ],
+            "title": "NotificationUpdateInput",
+            "type": "object"
+        }))
+        .output_schema::<NotificationSink>(serde_json::json!({
+            "$ref": "#/$defs/NotificationSink"
+        }))
+        .failure_schemas::<FailureAdminOnlyOrInvalidWebhookUrlOrNameTakenOrNotFound, &str>([
+            ("AdminOnly", serde_json::json!({
+                "$ref": "#/$defs/AdminOnly"
+            })),
+            ("InvalidWebhookUrl", serde_json::json!({
+                "properties": {
+                    "reason": {
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "reason"
+                ],
+                "type": "object"
+            })),
+            ("NameTaken", serde_json::json!({
+                "properties": {
+                    "name": {
+                        "$ref": "#/$defs/NotificationSinkName"
+                    }
+                },
+                "required": [
+                    "name"
+                ],
+                "type": "object"
+            })),
+            ("NotFound", serde_json::json!({
+                "$ref": "#/$defs/NotFound"
+            })),
+        ])
+}
+
 pub fn program_upgrade<C>() -> acid_cat_core::Capability<C, ProgramUpgradeInput, ProgramUpgradeOutput, acid_cat_core::NoFailure, ProgramUpgradeInput> {
     acid_cat_core::Capability::new("program.upgrade", "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only.")
         .audience(["cli"])
@@ -4745,6 +5266,11 @@ pub fn declarations<C>() -> acid_cat_core::Declarations<C> {
         .capability(issue_update())
         .capability(issues_finish())
         .capability(mcp_serve())
+        .capability(notification_create())
+        .capability(notification_delete())
+        .capability(notification_list())
+        .capability(notification_test())
+        .capability(notification_update())
         .capability(program_upgrade())
         .capability(project_create())
         .capability(project_list())
@@ -4953,6 +5479,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
             "maxLength": 420,
             "minLength": 1,
             "type": "string"
+        }))
+        .r#type("AdminOnly", serde_json::json!({
+            "type": "object"
         }))
         .r#type("AsOf", serde_json::json!({
             "anyOf": [
@@ -5812,7 +6341,8 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                         "issue",
                         "project",
                         "view",
-                        "session"
+                        "session",
+                        "notification"
                     ],
                     "type": "string"
                 }
@@ -5858,6 +6388,99 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "at"
             ],
             "type": "object"
+        }))
+        .r#type("NotificationEvent", serde_json::json!({
+            "description": "High-signal commit event that can trigger an outgoing notification.",
+            "enum": [
+                "human_assigned",
+                "decision_needed",
+                "review_requested",
+                "checks_failed"
+            ],
+            "type": "string"
+        }))
+        .r#type("NotificationFormat", serde_json::json!({
+            "description": "Payload format for an outgoing notification sink: canonical JSON (`json`) or Discord embed (`discord`).",
+            "enum": [
+                "json",
+                "discord"
+            ],
+            "type": "string"
+        }))
+        .r#type("NotificationSink", serde_json::json!({
+            "description": "Redacted summary of a configured outgoing notification sink. Destination path, query, tokens, and signing secrets are write-only and never returned.",
+            "properties": {
+                "createdAt": {
+                    "$ref": "#/$defs/Time"
+                },
+                "createdBy": {
+                    "$ref": "#/$defs/ActorName"
+                },
+                "enabled": {
+                    "description": "False when delivery to this sink is paused.",
+                    "type": "boolean"
+                },
+                "events": {
+                    "description": "Events that trigger this sink.",
+                    "items": {
+                        "$ref": "#/$defs/NotificationEvent"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                },
+                "format": {
+                    "$ref": "#/$defs/NotificationFormat"
+                },
+                "hasSecret": {
+                    "description": "True when an HMAC-SHA256 signing secret is configured.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "$ref": "#/$defs/NotificationSinkId"
+                },
+                "name": {
+                    "$ref": "#/$defs/NotificationSinkName"
+                },
+                "project": {
+                    "$ref": "#/$defs/ProjectKey"
+                },
+                "updatedAt": {
+                    "$ref": "#/$defs/Time"
+                },
+                "updatedBy": {
+                    "$ref": "#/$defs/ActorName"
+                },
+                "urlHost": {
+                    "description": "HTTPS host of the configured destination URL (path and query redacted).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "format",
+                "urlHost",
+                "hasSecret",
+                "events",
+                "enabled",
+                "createdAt",
+                "updatedAt"
+            ],
+            "type": "object"
+        }))
+        .r#type("NotificationSinkId", serde_json::json!({
+            "description": "Stable server-assigned id of a notification sink, such as `snk_...`.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+        }))
+        .r#type("NotificationSinkName", serde_json::json!({
+            "description": "Unique lowercase slug name of a notification sink, such as `ops-discord` or `ci-webhook`.",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+            "type": "string"
         }))
         .r#type("Principal", serde_json::json!({
             "description": "Verified caller identity stamped by the server from authentication.",

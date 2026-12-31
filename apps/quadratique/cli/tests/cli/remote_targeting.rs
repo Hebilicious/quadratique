@@ -57,6 +57,7 @@ impl HostedHarness {
             device_poll_interval_secs: Some(0),
             bootstrap_token: None,
             forge: None,
+            notify_http: None,
         };
         let auth = HostedAuth::new(store.clone(), app, git_rt, config);
         let served = runtime

@@ -710,9 +710,47 @@ types {
   }
 
   ["NotFound"] = failure(new Dynamic {
-    kind { type = "string"; enum { "issue"; "project"; "view"; "session" } }
+    kind { type = "string"; enum { "issue"; "project"; "view"; "session"; "notification" } }
     id = string(64, null)
   }, new Listing { "kind"; "id" })
+  ["AdminOnly"] = failure(new Dynamic {}, new Listing {})
+  ["NotificationSinkId"] = string(64, "Stable server-assigned id of a notification sink, such as `snk_...`.")
+  ["NotificationSinkName"] = token(64, "Unique lowercase slug name of a notification sink, such as `ops-discord` or `ci-webhook`.")
+  ["NotificationFormat"] {
+    type = "string"
+    enum { "json"; "discord" }
+    description = "Payload format for an outgoing notification sink: canonical JSON (`json`) or Discord embed (`discord`)."
+  }
+  ["NotificationEvent"] {
+    type = "string"
+    enum { "human_assigned"; "decision_needed"; "review_requested"; "checks_failed" }
+    description = "High-signal commit event that can trigger an outgoing notification."
+  }
+  ["NotificationSink"] {
+    type = "object"
+    description = "Redacted summary of a configured outgoing notification sink. Destination path, query, tokens, and signing secrets are write-only and never returned."
+    properties {
+      id = module.ref("NotificationSinkId")
+      name = module.ref("NotificationSinkName")
+      format = module.ref("NotificationFormat")
+      urlHost = string(255, "HTTPS host of the configured destination URL (path and query redacted).")
+      hasSecret {
+        type = "boolean"
+        description = "True when an HMAC-SHA256 signing secret is configured."
+      }
+      events = array(module.ref("NotificationEvent"), 4, "Events that trigger this sink.")
+      project = module.ref("ProjectKey")
+      enabled {
+        type = "boolean"
+        description = "False when delivery to this sink is paused."
+      }
+      createdAt = module.ref("Time")
+      updatedAt = module.ref("Time")
+      createdBy = module.ref("ActorName")
+      updatedBy = module.ref("ActorName")
+    }
+    required { "id"; "name"; "format"; "urlHost"; "hasSecret"; "events"; "enabled"; "createdAt"; "updatedAt" }
+  }
   ["NoProject"] = failure(new Dynamic {}, new Listing {})
   ["NoWorkingCopy"] = failure(new Dynamic {}, new Listing {})
   ["Held"] = failure(new Dynamic {
@@ -1557,6 +1595,154 @@ capabilities {
       required { "session"; "revoked" }
     }
     failures { ...failures(new Listing { "NotFound" }) }
+  }
+
+  ["notification.list"] {
+    description = "List configured outgoing notification sinks for this hosted workspace. Hosted admin only. Destination URL paths, queries, and signing secrets are write-only and redacted to `urlHost` and `hasSecret`. Changes nothing."
+    audience { "cli"; "socket" }
+    output {
+      type = "object"
+      title = "NotificationList"
+      properties {
+        items = array(module.ref("NotificationSink"), 20, "Configured notification sinks, ordered by name.")
+      }
+      required { "items" }
+    }
+    failures { ...failures(new Listing { "AdminOnly" }) }
+    readOnly = true
+  }
+
+  ["notification.create"] {
+    description = "Create an outgoing notification sink for this hosted workspace. Hosted admin only. Destination URLs must be public HTTPS endpoints on port 443 (no HTTP, IP literals, loopback, private ranges, credentials, or fragments; Discord format requires a Discord webhook URL). At most 20 sinks per workspace (`TooManySinks`)."
+    audience { "cli"; "socket" }
+    input {
+      type = "object"
+      title = "NotificationCreateInput"
+      additionalProperties = false
+      properties {
+        name = module.ref("NotificationSinkName")
+        url = string(2048, "Public HTTPS destination URL (write-only; never returned after creation).")
+        format = module.ref("NotificationFormat")
+        secret = string(512, "Optional HMAC-SHA256 signing secret sent as `X-Quadratique-Signature-256` (write-only).")
+        events {
+          type = "array"
+          items = module.ref("NotificationEvent")
+          minItems = 1
+          maxItems = 4
+          description = "Events that trigger this sink. Default: all four high-signal events."
+        }
+        project = module.ref("ProjectKey")
+        enabled {
+          type = "boolean"
+          ["default"] = true
+          description = "Whether delivery to this sink is enabled. Default: true."
+        }
+      }
+      required { "name"; "url" }
+    }
+    output = module.ref("NotificationSink")
+    failures {
+      ...failures(new Listing { "AdminOnly"; "NotFound" })
+      ["NameTaken"] = failure(new Dynamic { name = module.ref("NotificationSinkName") }, new Listing { "name" })
+      ["TooManySinks"] = failure(new Dynamic { most { type = "integer"; ["const"] = 20 } }, new Listing { "most" })
+      ["InvalidWebhookUrl"] = failure(new Dynamic { reason = string(500, null) }, new Listing { "reason" })
+    }
+  }
+
+  ["notification.update"] {
+    description = "Update an existing outgoing notification sink. Hosted admin only. Omitted `url` or `secret` keeps the stored value; pass `clearSecret: true` to remove the signing secret, or `clearProject: true` to clear project scoping."
+    audience { "cli"; "socket" }
+    input {
+      type = "object"
+      title = "NotificationUpdateInput"
+      additionalProperties = false
+      properties {
+        id = module.ref("NotificationSinkId")
+        name = module.ref("NotificationSinkName")
+        url = string(2048, "Replacement public HTTPS destination URL (write-only).")
+        format = module.ref("NotificationFormat")
+        secret = string(512, "Replacement HMAC-SHA256 signing secret (write-only).")
+        clearSecret {
+          type = "boolean"
+          ["default"] = false
+          description = "Remove the stored signing secret."
+        }
+        events {
+          type = "array"
+          items = module.ref("NotificationEvent")
+          minItems = 1
+          maxItems = 4
+          description = "Replacement set of events that trigger this sink."
+        }
+        project = module.ref("ProjectKey")
+        clearProject {
+          type = "boolean"
+          ["default"] = false
+          description = "Remove project scoping so the sink receives events from all projects."
+        }
+        enabled {
+          type = "boolean"
+          description = "Enable or pause delivery to this sink."
+        }
+      }
+      required { "id" }
+    }
+    output = module.ref("NotificationSink")
+    failures {
+      ...failures(new Listing { "AdminOnly"; "NotFound" })
+      ["NameTaken"] = failure(new Dynamic { name = module.ref("NotificationSinkName") }, new Listing { "name" })
+      ["InvalidWebhookUrl"] = failure(new Dynamic { reason = string(500, null) }, new Listing { "reason" })
+    }
+  }
+
+  ["notification.delete"] {
+    description = "Delete a configured outgoing notification sink immediately, removing its URL and secret from the workspace store. Hosted admin only."
+    audience { "cli"; "socket" }
+    input {
+      type = "object"
+      title = "NotificationDeleteInput"
+      additionalProperties = false
+      properties { id = module.ref("NotificationSinkId") }
+      required { "id" }
+    }
+    output {
+      type = "object"
+      title = "NotificationDeleted"
+      properties {
+        id = module.ref("NotificationSinkId")
+        deleted { type = "boolean" }
+      }
+      required { "id"; "deleted" }
+    }
+    failures { ...failures(new Listing { "AdminOnly"; "NotFound" }) }
+  }
+
+  ["notification.test"] {
+    description = "Send a fixed synthetic test notification to a configured sink through the normal formatter and SSRF-hardened delivery policy. Hosted admin only. Answers only `delivered` and the HTTP `status` (never response bodies or transport diagnostics)."
+    audience { "cli"; "socket" }
+    input {
+      type = "object"
+      title = "NotificationTestInput"
+      additionalProperties = false
+      properties { id = module.ref("NotificationSinkId") }
+      required { "id" }
+    }
+    output {
+      type = "object"
+      title = "NotificationTestResult"
+      properties {
+        id = module.ref("NotificationSinkId")
+        delivered { type = "boolean" }
+        status {
+          type = "integer"
+          minimum = 100
+          maximum = 599
+          description = "HTTP response status returned by the destination, when a response was received."
+        }
+      }
+      required { "id"; "delivered" }
+    }
+    failures { ...failures(new Listing { "AdminOnly"; "NotFound" }) }
   }
 
   // The command line's own commands. It runs them in its process: no target that the server serves has them.

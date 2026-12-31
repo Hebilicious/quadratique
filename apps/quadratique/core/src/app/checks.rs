@@ -8,7 +8,7 @@ use crate::git::checks::{Check, Verdict};
 use crate::store::{AsOf, IssueFields, Store, View};
 
 const PASSED: &str = "git.checks";
-const FAILED: &str = "git.checks.failed";
+pub const CHECKS_FAILED_OPERATION: &str = "git.checks.failed";
 const MOST_EVIDENCE: usize = 20_000;
 const MOST_REASON: usize = 500;
 const NOTES_READ: usize = 1_000;
@@ -143,17 +143,21 @@ pub async fn failed(
     let context = server(store, None);
     let author = serde_json::to_string(&context.caller.actor).map_err(Refused::defect)?;
     context
-        .write(FAILED, Some(at_most(&note, MOST_REASON)), move |tx| {
-            if !still_bound(tx, &project)? || !waits_for_checks(tx, &project.key, &issue)? {
-                return Ok(());
-            }
-            let notes = tx.notes(&issue, NOTES_READ)?;
-            if notes.iter().any(|earlier| earlier.text == note) {
-                return Ok(());
-            }
-            tx.add_note(&issue, &note, &author)?;
-            Ok(())
-        })
+        .write(
+            CHECKS_FAILED_OPERATION,
+            Some(at_most(&note, MOST_REASON)),
+            move |tx| {
+                if !still_bound(tx, &project)? || !waits_for_checks(tx, &project.key, &issue)? {
+                    return Ok(());
+                }
+                let notes = tx.notes(&issue, NOTES_READ)?;
+                if notes.iter().any(|earlier| earlier.text == note) {
+                    return Ok(());
+                }
+                tx.add_note(&issue, &note, &author)?;
+                Ok(())
+            },
+        )
         .await?;
     Ok(())
 }

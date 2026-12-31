@@ -39,9 +39,10 @@ for decisions.
 ### Non-goals
 - Enterprise access control, per-field permissions, or adversarial multi-tenant RBAC between
   humans.
-- Built-in communication features (notifications, mentions, presence, private-vs-shared view
-  permissions): external scripts and bots subscribe to the typed AcidCat `issue.changed` stream and
-  `history.query` instead.
+- Built-in communication features (chat, mentions, presence, private-vs-shared view permissions):
+  hosted workspaces support opt-in, admin-managed outgoing webhook notifications (`notification.*`)
+  for high-signal events while staying quiet by default; richer scripts and bots subscribe to the
+  typed AcidCat `issue.changed` stream and `history.query`.
 - Offline multi-master sync between local and remote stores.
 - Orchestrating agents (starting, steering or scheduling them).
 - Cycles, initiatives, capacity planning, SLAs.

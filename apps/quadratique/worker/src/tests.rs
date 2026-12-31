@@ -513,6 +513,7 @@ fn make_engine(
         device_poll_interval_secs: None,
         bootstrap_token: None,
         forge: forge_cfg,
+        notify_http: None,
     };
     let engine = WorkspaceEngine::open(backend, app, Arc::clone(&host) as Arc<dyn DoHost>, config)
         .expect("open workspace engine");
@@ -1315,6 +1316,7 @@ fn bootstrap_token_session_and_store_transfer_on_do() {
             bootstrap_token: Some(bootstrap_secret.into()),
             device_poll_interval_secs: None,
             forge: None,
+            notify_http: None,
         };
         let engine =
             WorkspaceEngine::open(backend, app, Arc::clone(&host) as Arc<dyn DoHost>, config)
@@ -1728,5 +1730,312 @@ fn device_page_referrer_policy_and_approve_origin_check() {
         assert_eq!(approved.status, StatusCode::OK);
         assert_eq!(referrer_policies(&approved), vec!["no-referrer"]);
         assert!(String::from_utf8_lossy(&approved.body).contains("Device approved"));
+    });
+}
+
+#[test]
+fn workspace_engine_manages_db_backed_notification_sinks_and_dispatches_without_board_scan() {
+    use futures::future::BoxFuture;
+    use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse};
+    use quadratique_core::hosted::NotificationEvent;
+    use quadratique_core::hosted::notify::SIGNATURE_HEADER;
+
+    struct CapturingHttp {
+        requests: Mutex<Vec<ForgeHttpRequest>>,
+    }
+
+    impl ForgeHttpClient for CapturingHttp {
+        fn send<'a>(
+            &'a self,
+            request: ForgeHttpRequest,
+        ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>> {
+            Box::pin(async move {
+                self.requests.lock().unwrap().push(request);
+                Ok(ForgeHttpResponse {
+                    status: 204,
+                    headers: Vec::new(),
+                    body: "secret-upstream-body-never-returned".into(),
+                })
+            })
+        }
+    }
+
+    futures::executor::block_on(async {
+        let host = Arc::new(MockDoHost::default());
+        let app = application().expect("app");
+        let bootstrap_secret = "qdt_notify_test_bootstrap_123456";
+        let http = Arc::new(CapturingHttp {
+            requests: Mutex::new(Vec::new()),
+        });
+        let queued = Arc::new(Mutex::new(Vec::new()));
+        let queued_for_spawner = Arc::clone(&queued);
+        let engine = WorkspaceEngine::open(
+            CountingRusqliteBackend::open_in_memory(),
+            app,
+            Arc::clone(&host) as Arc<dyn DoHost>,
+            WorkspaceEngineConfig {
+                public_origin: Some(Origin::parse("https://board.example.com").unwrap()),
+                cf_access: None,
+                oauth: None,
+                bootstrap_token: Some(bootstrap_secret.to_owned()),
+                device_poll_interval_secs: None,
+                forge: None,
+                notify_http: Some(Arc::clone(&http) as Arc<dyn ForgeHttpClient>),
+            },
+        )
+        .expect("open engine")
+        .with_notify_spawner(Arc::new(move |notifier, batch| {
+            queued_for_spawner.lock().unwrap().push((notifier, batch));
+        }));
+        engine.bootstrap().await.expect("bootstrap");
+
+        let now = Timestamp::now();
+        engine
+            .core()
+            .store()
+            .unversioned_write(move |db| {
+                AuthStore::create_token(
+                    db,
+                    "tok_member",
+                    None,
+                    "member-bot",
+                    "qdt_member_notify_secret",
+                    now,
+                    None,
+                )?;
+                Ok::<_, quadratique_core::auth::store::AuthError>(())
+            })
+            .await
+            .expect("seed member token");
+
+        let (status, _) = call_cap(
+            &engine,
+            "project.create",
+            bootstrap_secret,
+            "admin",
+            json!({ "key": "NTF", "name": "Notify" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call_cap(
+            &engine,
+            "project.create",
+            bootstrap_secret,
+            "admin",
+            json!({ "key": "OTH", "name": "Other" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, denied) = call_cap(
+            &engine,
+            "notification.list",
+            "qdt_member_notify_secret",
+            "member",
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{denied}");
+        assert_eq!(denied["ok"], json!(false), "{denied}");
+        assert_eq!(denied["error"]["_tag"], json!("AdminOnly"), "{denied}");
+
+        let (status, bad_url) = call_cap(
+            &engine,
+            "notification.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "name": "bad-http",
+                "url": "http://127.0.0.1:8080/hook",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{bad_url}");
+        assert_eq!(
+            bad_url["error"]["_tag"],
+            json!("InvalidWebhookUrl"),
+            "{bad_url}"
+        );
+
+        let (status, created) = call_cap(
+            &engine,
+            "notification.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "name": "ops-discord",
+                "format": "discord",
+                "url": "https://discord.com/api/webhooks/123456789/super-secret-discord-tok",
+                "secret": "my-hmac-key",
+                "events": ["human_assigned", "decision_needed"],
+                "project": "NTF",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["ok"], json!(true), "{created}");
+        let sink_id = created["value"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["value"]["urlHost"], json!("discord.com"));
+        assert_eq!(created["value"]["hasSecret"], json!(true));
+        assert_eq!(created["value"]["project"], json!("NTF"));
+        assert!(!created.to_string().contains("super-secret-discord-tok"));
+        assert!(!created.to_string().contains("my-hmac-key"));
+
+        let (status, listed) = call_cap(
+            &engine,
+            "notification.list",
+            bootstrap_secret,
+            "admin",
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listed["value"]["items"].as_array().unwrap().len(), 1);
+        assert!(!listed.to_string().contains("super-secret-discord-tok"));
+
+        let (status, tested) = call_cap(
+            &engine,
+            "notification.test",
+            bootstrap_secret,
+            "admin",
+            json!({ "id": sink_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{tested}");
+        assert_eq!(tested["value"]["delivered"], json!(true));
+        assert_eq!(tested["value"]["status"], json!(204));
+        assert!(!tested.to_string().contains("secret-upstream-body"));
+        assert_eq!(http.requests.lock().unwrap().len(), 1);
+        assert!(
+            http.requests.lock().unwrap()[0]
+                .headers
+                .iter()
+                .any(|(k, _)| k == SIGNATURE_HEADER)
+        );
+        http.requests.lock().unwrap().clear();
+
+        let (status, _) = call_cap(
+            &engine,
+            "project.rename",
+            bootstrap_secret,
+            "admin",
+            json!({ "project": "NTF", "key": "NFX" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (status, _) = call_cap(
+            &engine,
+            "issue.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "project": "OTH",
+                "title": "Other project human issue",
+                "acceptance": "ignored by NFX-scoped sink",
+                "assignee": { "kind": "human", "user": "heb" },
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let other_batches = std::mem::take(&mut *queued.lock().unwrap());
+        for (notifier, batch) in other_batches {
+            let errors = notifier.deliver_all(batch).await;
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        assert!(
+            http.requests.lock().unwrap().is_empty(),
+            "scoped sink must ignore other projects"
+        );
+
+        let (status, _) = call_cap(
+            &engine,
+            "issue.create",
+            bootstrap_secret,
+            "admin",
+            json!({
+                "project": "NFX",
+                "title": "Founder decision",
+                "acceptance": "notifies after rename",
+                "assignee": { "kind": "human", "user": "heb" },
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let batches = std::mem::take(&mut *queued.lock().unwrap());
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].1[0].event, NotificationEvent::HumanAssigned);
+        assert_eq!(batches[0].1[0].issue.id, "NFX-1");
+        assert!(
+            !engine.has_warm_board_state(),
+            "notification dispatch must not trigger full-board snapshot hydration"
+        );
+        for (notifier, batch) in batches {
+            let errors = notifier.deliver_all(batch).await;
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        assert_eq!(http.requests.lock().unwrap().len(), 1);
+        http.requests.lock().unwrap().clear();
+
+        let (status, updated) = call_cap(
+            &engine,
+            "notification.update",
+            bootstrap_secret,
+            "admin",
+            json!({ "id": sink_id, "clearSecret": true }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(updated["value"]["hasSecret"], json!(false));
+        assert_eq!(updated["value"]["urlHost"], json!("discord.com"));
+        assert_eq!(updated["value"]["project"], json!("NFX"));
+
+        let boot_auth = format!("Bearer {bootstrap_secret}");
+        let export_parts = req_parts(
+            Method::GET,
+            "/api/store/export",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        let exported = match engine.handle_http(export_parts, Vec::new(), None).await {
+            HttpOut::Response(raw) => {
+                assert_eq!(raw.status, StatusCode::OK);
+                assert!(!String::from_utf8_lossy(&raw.body).contains("super-secret-discord-tok"));
+                raw.body
+            }
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        };
+
+        let import_parts = req_parts(
+            Method::POST,
+            "/api/store/import?force=true",
+            &[("host", "board.example.com"), ("authorization", &boot_auth)],
+        );
+        match engine.handle_http(import_parts, exported, None).await {
+            HttpOut::Response(raw) => assert_eq!(raw.status, StatusCode::OK),
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+
+        let (status, after_import) = call_cap(
+            &engine,
+            "notification.list",
+            bootstrap_secret,
+            "admin",
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(after_import["value"]["items"][0]["enabled"], json!(false));
+        assert!(after_import["value"]["items"][0].get("project").is_none());
+
+        let (status, deleted) = call_cap(
+            &engine,
+            "notification.delete",
+            bootstrap_secret,
+            "admin",
+            json!({ "id": sink_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{deleted}");
+        assert_eq!(deleted["value"]["deleted"], json!(true));
     });
 }

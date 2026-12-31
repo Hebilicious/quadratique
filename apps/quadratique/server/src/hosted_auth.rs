@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -16,6 +17,9 @@ use quadratique_core::auth::csrf::{Origin, parse_https_or_loopback_uri};
 use quadratique_core::auth::store::{AuthError, RevocationEffect};
 use quadratique_core::domain::FIXED_ACTOR_NAMES;
 use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse, ForgeService};
+use quadratique_core::hosted::notify::{
+    WEBHOOK_DELIVERY_TIMEOUT, prepare_webhook_request, redact_webhook_host,
+};
 pub use quadratique_core::hosted::{
     API_BASE, API_TARGET, AUTH_BASE, AuthOutcome, AuthenticatedIdentity, CfAccessConfig,
     DEFAULT_SESSION_TTL_SECS, HostedCore, HostedCoreConfig, HostedResponse, HttpJwksProvider,
@@ -37,6 +41,7 @@ use crate::store::Store;
 
 const HTTP_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 const HTTP_CLIENT_MAX_BYTES: usize = 1024 * 1024;
+const WEBHOOK_CLIENT_MAX_BYTES: usize = 4 * 1024;
 
 #[derive(Default)]
 struct RegistryState {
@@ -212,6 +217,12 @@ impl NativeHttpClient {
         Ok(Self { tls: Arc::new(tls) })
     }
 
+    pub fn webhook_client(&self) -> WebhookHttpClient {
+        WebhookHttpClient {
+            tls: Arc::clone(&self.tls),
+        }
+    }
+
     pub async fn post_json(
         &self,
         url: &str,
@@ -240,7 +251,8 @@ impl NativeHttpClient {
         let content = body.map(|form| ("application/x-www-form-urlencoded", form));
         let (status, _, text) = self.send_raw(method, url, content, bearer, &[]).await?;
         if !status.is_success() {
-            return Err(format!("{url} answered {status}"));
+            let host = redact_webhook_host(url);
+            return Err(format!("{host} answered {status}"));
         }
         Ok(text)
     }
@@ -263,8 +275,9 @@ impl NativeHttpClient {
                 HttpLimits::default(),
             )
             .await?;
+        let host = redact_webhook_host(url);
         let text =
-            String::from_utf8(bytes).map_err(|_| format!("{url} returned non-UTF-8 response"))?;
+            String::from_utf8(bytes).map_err(|_| format!("{host} returned non-UTF-8 response"))?;
         Ok((status, resp_headers, text))
     }
 
@@ -282,11 +295,12 @@ impl NativeHttpClient {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         let url_owned = url.to_owned();
+        let log_host = redact_webhook_host(url);
         let bearer_owned = bearer.map(str::to_owned);
         tokio::time::timeout(limits.timeout, async move {
             let uri: Uri = url_owned
                 .parse()
-                .map_err(|error| format!("invalid URL {url_owned}: {error}"))?;
+                .map_err(|error| format!("invalid URL: {error}"))?;
             let (secure, host, port) = parse_https_or_loopback_uri(&uri)?;
             let stream = TcpStream::connect((host.as_str(), port))
                 .await
@@ -349,14 +363,162 @@ impl NativeHttpClient {
             let bytes = Limited::new(response.into_body(), limits.max_bytes)
                 .collect()
                 .await
-                .map_err(|error| format!("reading response from {uri} failed: {error}"))?
+                .map_err(|error| format!("reading response from {host} failed: {error}"))?
                 .to_bytes()
                 .to_vec();
             Ok((status, resp_headers, bytes))
         })
         .await
-        .map_err(|_| format!("{url} timed out"))?
+        .map_err(|_| format!("{log_host} timed out"))?
     }
+}
+
+pub struct WebhookHttpClient {
+    tls: Arc<rustls::ClientConfig>,
+}
+
+impl WebhookHttpClient {
+    async fn send_webhook(&self, request: ForgeHttpRequest) -> Result<ForgeHttpResponse, String> {
+        let prepared = prepare_webhook_request(request)?;
+        let uri: Uri = prepared
+            .url
+            .parse()
+            .map_err(|_| "invalid webhook URI".to_owned())?;
+        let path = uri
+            .path_and_query()
+            .map_or("/", |pq| pq.as_str())
+            .to_owned();
+        let host = prepared.host;
+        let method = prepared.method;
+        let headers_in = prepared.headers;
+        let raw_body = prepared.body;
+        let tls_cfg = Arc::clone(&self.tls);
+
+        tokio::time::timeout(WEBHOOK_DELIVERY_TIMEOUT, async move {
+            let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), 443))
+                .await
+                .map_err(|_| format!("DNS lookup failed ({host})"))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("no DNS records ({host})"));
+            }
+            if addrs.iter().any(|addr| !is_globally_routable_ip(addr.ip())) {
+                return Err(format!("blocked non-public address ({host})"));
+            }
+            let pinned = addrs[0];
+            let stream = TcpStream::connect(pinned)
+                .await
+                .map_err(|_| format!("connection failed ({host})"))?;
+            let server_name = rustls::pki_types::ServerName::try_from(host.clone())
+                .map_err(|_| format!("invalid TLS host ({host})"))?;
+            let tls_stream = tokio_rustls::TlsConnector::from(tls_cfg)
+                .connect(server_name, stream)
+                .await
+                .map_err(|_| format!("TLS handshake failed ({host})"))?;
+
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::HOST, host.as_str())
+                .header(header::CONNECTION, "close");
+            for (k, v) in &headers_in {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            let http_req = builder
+                .body(Full::new(Bytes::from(raw_body.into_bytes())))
+                .map_err(|_| format!("failed to build webhook request ({host})"))?;
+
+            let response = send_http1(TokioIo::new(tls_stream), http_req, &uri).await?;
+            let status = response.status().as_u16();
+            let _ = Limited::new(response.into_body(), WEBHOOK_CLIENT_MAX_BYTES)
+                .collect()
+                .await;
+            Ok(ForgeHttpResponse {
+                status,
+                headers: Vec::new(),
+                body: String::new(),
+            })
+        })
+        .await
+        .map_err(|_| "webhook delivery timed out".to_owned())?
+    }
+}
+
+impl ForgeHttpClient for WebhookHttpClient {
+    fn send<'a>(
+        &'a self,
+        request: ForgeHttpRequest,
+    ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>> {
+        Box::pin(async move { self.send_webhook(request).await })
+    }
+}
+
+pub fn is_globally_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_globally_routable_v4(v4),
+        IpAddr::V6(v6) => is_globally_routable_v6(v6),
+    }
+}
+
+fn is_globally_routable_v4(v4: Ipv4Addr) -> bool {
+    let [a, b, c, _] = v4.octets();
+    if a == 0 || a == 10 || a == 127 || a >= 224 {
+        return false;
+    }
+    if a == 100 && (64..=127).contains(&b) {
+        return false;
+    }
+    if a == 169 && b == 254 {
+        return false;
+    }
+    if a == 172 && (16..=31).contains(&b) {
+        return false;
+    }
+    if a == 192 && b == 0 && (c == 0 || c == 2) {
+        return false;
+    }
+    if a == 192 && b == 168 {
+        return false;
+    }
+    if a == 198 && (b == 18 || b == 19) {
+        return false;
+    }
+    if a == 198 && b == 51 && c == 100 {
+        return false;
+    }
+    if a == 203 && b == 0 && c == 113 {
+        return false;
+    }
+    true
+}
+
+fn is_globally_routable_v6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_globally_routable_v4(mapped);
+    }
+    let segs = v6.segments();
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        return false;
+    }
+    if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
+        return false;
+    }
+    if (segs[0] & 0xfe00) == 0xfc00 {
+        return false;
+    }
+    if (segs[0] & 0xffc0) == 0xfe80 {
+        return false;
+    }
+    if segs[0] == 0x0064 && segs[1] == 0xff9b {
+        return false;
+    }
+    if segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 {
+        return false;
+    }
+    if segs[0] == 0x2001 && (segs[1] == 0x0db8 || segs[1] == 0x0000 || segs[1] == 0x0002) {
+        return false;
+    }
+    (segs[0] & 0xe000) == 0x2000
 }
 
 pub(crate) async fn send_http1<IO>(
@@ -367,10 +529,11 @@ pub(crate) async fn send_http1<IO>(
 where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
-    let failed = |error: hyper::Error| format!("requesting {uri} failed: {error}");
+    let host = uri.host().unwrap_or("<unknown>").to_owned();
+    let failed = move |error: hyper::Error| format!("requesting {host} failed: {error}");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
         .await
-        .map_err(failed)?;
+        .map_err(&failed)?;
     tokio::spawn(connection);
     sender.send_request(request).await.map_err(failed)
 }
@@ -457,6 +620,7 @@ pub struct HostedAuthConfig {
     pub data_folder: Option<PathBuf>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<Arc<ForgeService>>,
+    pub notify_http: Option<Arc<dyn ForgeHttpClient>>,
     pub bootstrap_token: Option<String>,
 }
 
@@ -505,11 +669,16 @@ impl HostedAuth {
                 token_files: Some(token_files),
                 device_poll_interval_secs: config.device_poll_interval_secs,
                 forge: config.forge,
+                notify_http: config.notify_http,
                 bootstrap_token: config.bootstrap_token,
             },
             Arc::clone(&revocations) as Arc<dyn RevocationSink>,
         ));
         Self { core, revocations }
+    }
+
+    pub fn core(&self) -> &Arc<HostedCore> {
+        &self.core
     }
 
     pub async fn bootstrap(&self) -> Result<(), AuthError> {
@@ -759,4 +928,52 @@ pub(crate) fn json_response(
     value: &serde_json::Value,
 ) -> Response<ResponseBody> {
     into_http_response(HostedResponse::json(status, value))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use super::is_globally_routable_ip;
+
+    #[test]
+    fn ip_filter_rejects_private_loopback_link_local_cgnat_mapped_and_nat64() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "198.18.0.1",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12:3456::1",
+            "fe80::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:10.0.0.1",
+            "64:ff9b::1.2.3.4",
+            "64:ff9b:1::1",
+            "2001:db8::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!is_globally_routable_ip(ip), "expected {blocked} blocked");
+        }
+
+        for allowed in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "162.159.135.232",
+            "2606:4700:4700::1111",
+        ] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(is_globally_routable_ip(ip), "expected {allowed} allowed");
+        }
+    }
 }

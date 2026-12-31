@@ -2,7 +2,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either, select};
 use futures::lock::Mutex as AsyncMutex;
 use http::{HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, StatusCode, Uri, header};
 use quadratique_core::app::application;
@@ -10,6 +10,9 @@ use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpRespon
 use quadratique_core::hosted::config::{
     parse_bool, parse_bootstrap_token, parse_cf_access, parse_forge, parse_int, parse_oauth,
     parse_public_origin, validate_auth_modes,
+};
+use quadratique_core::hosted::notify::{
+    WEBHOOK_DELIVERY_TIMEOUT, prepare_webhook_request, redact_webhook_host,
 };
 use quadratique_core::hosted::web::{
     STATIC_SECURITY_HEADERS, WEB_BASE, WEBMCP_BASE, is_deep_link, static_cache_control,
@@ -38,6 +41,7 @@ impl WorkerFetchClient {
         body: Option<String>,
     ) -> std::result::Result<(u16, Vec<(String, String)>, String), String> {
         let url_owned = url.to_owned();
+        let host = redact_webhook_host(url);
         let headers_owned: Vec<(String, String)> = headers_vec
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
@@ -77,20 +81,76 @@ impl WorkerFetchClient {
                 init.with_body(Some(wasm_bindgen::JsValue::from_str(&raw_body)));
             }
             let req = Request::new_with_init(&url_owned, &init)
-                .map_err(|e| format!("invalid URL {url_owned}: {e}"))?;
+                .map_err(|_| format!("invalid URL ({host})"))?;
             let mut resp = Fetch::Request(req)
                 .send()
                 .await
-                .map_err(|e| format!("fetch to {url_owned} failed: {e}"))?;
+                .map_err(|_| format!("fetch to {host} failed"))?;
             let status = resp.status_code();
             let resp_headers: Vec<(String, String)> = resp.headers().entries().collect();
             let text = resp
                 .text()
                 .await
-                .map_err(|e| format!("reading response from {url_owned} failed: {e}"))?;
+                .map_err(|_| format!("reading response from {host} failed"))?;
             Ok((status, resp_headers, text))
         })
         .await
+    }
+}
+
+struct WorkerWebhookFetchClient;
+
+impl ForgeHttpClient for WorkerWebhookFetchClient {
+    fn send<'a>(
+        &'a self,
+        request: ForgeHttpRequest,
+    ) -> BoxFuture<'a, std::result::Result<ForgeHttpResponse, String>> {
+        Box::pin(async move {
+            let prepared = prepare_webhook_request(request)?;
+            let method = match prepared.method.as_str() {
+                "POST" => Method::Post,
+                "PUT" => Method::Put,
+                "PATCH" => Method::Patch,
+                other => return Err(format!("unsupported webhook HTTP method {other}")),
+            };
+            let validated_url = prepared.url;
+            let host = prepared.host;
+            let headers_owned = prepared.headers;
+            let body = prepared.body;
+            SendFuture::new(async move {
+                let mut init = RequestInit::new();
+                init.with_method(method);
+                init.with_redirect(RequestRedirect::Manual);
+                let headers = Headers::new();
+                for (k, v) in &headers_owned {
+                    headers
+                        .append(k, v)
+                        .map_err(|_| format!("invalid header ({host})"))?;
+                }
+                init.with_headers(headers);
+                init.with_body(Some(wasm_bindgen::JsValue::from_str(&body)));
+                let req = Request::new_with_init(&validated_url, &init)
+                    .map_err(|_| format!("invalid webhook request ({host})"))?;
+                let fetch_req = Fetch::Request(req);
+                let fetch_fut = fetch_req.send();
+                let timeout_fut = Delay::from(WEBHOOK_DELIVERY_TIMEOUT);
+                futures::pin_mut!(fetch_fut, timeout_fut);
+                let resp = match select(fetch_fut, timeout_fut).await {
+                    Either::Left((result, _)) => {
+                        result.map_err(|_| format!("webhook delivery failed ({host})"))?
+                    }
+                    Either::Right(((), _)) => {
+                        return Err(format!("webhook delivery timed out ({host})"));
+                    }
+                };
+                Ok(ForgeHttpResponse {
+                    status: resp.status_code(),
+                    headers: Vec::new(),
+                    body: String::new(),
+                })
+            })
+            .await
+        })
     }
 }
 
@@ -111,7 +171,8 @@ impl OAuthHttpClient for WorkerFetchClient {
                 )
                 .await?;
             if !(200..300).contains(&status) {
-                return Err(format!("{url} answered {status}"));
+                let host = redact_webhook_host(url);
+                return Err(format!("{host} answered {status}"));
             }
             Ok(text)
         })
@@ -131,7 +192,8 @@ impl OAuthHttpClient for WorkerFetchClient {
             }
             let (status, _, text) = self.send_fetch(Method::Get, url, &extra, None).await?;
             if !(200..300).contains(&status) {
-                return Err(format!("{url} answered {status}"));
+                let host = redact_webhook_host(url);
+                return Err(format!("{host} answered {status}"));
             }
             Ok(text)
         })
@@ -309,6 +371,7 @@ fn parse_worker_config(
             bootstrap_token,
             device_poll_interval_secs,
             forge,
+            notify_http: Some(Arc::new(WorkerWebhookFetchClient)),
         },
         reconcile_interval,
     ))
@@ -347,8 +410,17 @@ impl WorkspaceDo {
         let backend = DoSqlBackend::new(self.host.state.storage());
         let app = application().map_err(|errs| errs.join("; "))?;
         let host: Arc<dyn DoHost> = Arc::clone(&self.host) as Arc<dyn DoHost>;
-        let engine =
-            Arc::new(WorkspaceEngine::open(backend, app, host, config).map_err(|e| e.to_string())?);
+        let host_for_notify = Arc::clone(&self.host);
+        let engine = WorkspaceEngine::open(backend, app, host, config)
+            .map_err(|e| e.to_string())?
+            .with_notify_spawner(Arc::new(move |notifier, batch| {
+                host_for_notify.state.wait_until(async move {
+                    for err in notifier.deliver_all(batch).await {
+                        console_warn!("quadratique worker notify delivery failed: {err}");
+                    }
+                });
+            }));
+        let engine = Arc::new(engine);
         engine.bootstrap().await?;
         Ok((engine, interval))
     }

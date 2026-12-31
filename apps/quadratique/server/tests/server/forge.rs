@@ -158,6 +158,7 @@ impl ForgeHarness {
             device_poll_interval_secs: None,
             bootstrap_token: None,
             forge: Some(Arc::clone(&forge)),
+            notify_http: None,
         };
         let app = application().expect("app");
         let auth = HostedAuth::new(store.clone(), app, git, config);

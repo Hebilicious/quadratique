@@ -1316,6 +1316,18 @@ fn slim_issue_from_cells(cells: &Cells<'_>) -> Result<SlimIssue, StoreError> {
     })
 }
 
+pub(crate) fn read_slim_issue_by_project_number(
+    backend: &dyn SqlBackend,
+    project_id: i64,
+    number: i64,
+) -> Result<Option<SlimIssue>, StoreError> {
+    let sql = format!("SELECT {SLIM_ISSUE_COLS} FROM issues WHERE project_id = ? AND number = ?");
+    let Some(row) = backend.query_one(&sql, &[project_id.into(), number.into()])? else {
+        return Ok(None);
+    };
+    slim_issue_from_cells(&Cells(&row)).map(Some)
+}
+
 pub(crate) fn read_issue_row(
     backend: &dyn SqlBackend,
     issue_id: i64,

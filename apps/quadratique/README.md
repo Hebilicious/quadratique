@@ -811,7 +811,41 @@ UID/GID `10001` with data in `/data` (`QUADRATIQUE_HOME=/data`). Use
 
 [`apps/quadratique/worker/wrangler.toml`](worker/wrangler.toml) runs the compiled wasm worker (`worker-build --release`)
 with static assets (`../web/dist`) and SQLite-backed Durable Objects (`WorkspaceDo`), sharing the same
-`quadratique-core` application, AcidCat catalog, WebSockets, OAuth/CF Access auth, and forge webhooks.
+`quadratique-core` application, AcidCat catalog, WebSockets, OAuth/CF Access auth, forge webhooks,
+and outgoing notifications.
+
+### Outgoing notifications
+
+Both `quadratique-server` and the Cloudflare Worker (`WorkspaceDo`) support optional, non-blocking
+outgoing notifications on high-signal commit events (`human_assigned`, `decision_needed`,
+`review_requested`, `checks_failed`) through a pluggable `NotificationSink` / `WebhookFormatter`
+interface (`json` or `discord`). Routine claims, notes, and green transitions emit nothing, and
+delivery failures never fail issue writes.
+
+Notification sinks are stored unversioned in the hosted workspace store (excluded from portable
+`store export` bundles) and managed at runtime by workspace admins (`Role::Admin`, including
+`QUADRATIQUE_BOOTSTRAP_TOKEN`) with no server restart:
+
+```sh
+quadratique notification create --name ops-discord --format discord \
+  --url "https://discord.com/api/webhooks/..." --project APP
+quadratique notification create --name ci-hook --format json \
+  --url "https://hooks.example.com/quadratique" --secret "signing-key" \
+  --events human_assigned --events review_requested
+quadratique notification list
+quadratique notification test --id snk_...
+quadratique notification update --id snk_... --enabled=false
+quadratique notification delete --id snk_...
+```
+
+- **Security:** destination URLs must be public `https://` hosts on port 443 (no HTTP, IP literals,
+  loopback, private ranges, embedded credentials, or redirects; `discord` format requires a Discord
+  webhook host and `/api/webhooks/...` path). URLs and HMAC-SHA256 signing secrets
+  (`X-Quadratique-Signature-256: sha256=<hex>`) are write-only — `notification.list` returns only
+  `urlHost` and `hasSecret`.
+- **Store import:** replacing a hosted workspace with `store import --force` automatically disables
+  existing notification sinks and clears their project scoping so imported history never blasts old
+  destinations unexpectedly.
 
 ## Upgrade
 
