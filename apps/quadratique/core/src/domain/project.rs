@@ -34,7 +34,7 @@ pub fn check_project_update(
         && (proposed.repository != current.repository
             || proposed.remote != current.remote
             || proposed.default_branch != current.default_branch);
-    let in_proposed_merge_status = |issue: &Issue| issue.status == proposed.workflow.moves.merge;
+    let in_proposed_merge_status = |issue: &Issue| proposed.workflow.is_merge(&issue.status);
     let held: Vec<IssueId> = issues
         .iter()
         .filter(|issue| {

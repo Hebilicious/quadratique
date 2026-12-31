@@ -98,7 +98,7 @@ fn a_merge_move_onto_a_status_where_claims_are_held_is_refused() {
     let mut held = claimed(board.issue("in-progress"), claim_of(&agent()));
     held.id = "DEM-3".into();
     let mut proposed = board.project.clone();
-    proposed.workflow.moves.merge = "in-progress".into();
+    proposed.workflow.moves.merge = Some("in-progress".into());
     proposed.workflow.moves.claim = "in-review".into();
     proposed.workflow.moves.review = "merged".into();
 

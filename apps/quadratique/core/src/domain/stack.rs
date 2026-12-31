@@ -19,9 +19,6 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// In review means the workflow's `review` status or a later one, and not canceled.
-    /// Merged means the workflow's `merge` status or a later one, and not canceled.
-    /// A status the workflow lacks counts as before review.
     pub fn of(workflow: &Workflow, status: &str, category: Option<Category>) -> Stage {
         if category == Some(Category::Canceled) {
             return Stage::Canceled;
@@ -30,7 +27,7 @@ impl Stage {
             return Stage::BeforeReview;
         };
         let reached = |of: &str| workflow.position(of).is_some_and(|of| of <= position);
-        if reached(&workflow.moves.merge) {
+        if workflow.merged_from().is_some_and(|from| reached(from)) {
             Stage::Merged
         } else if reached(&workflow.moves.review) {
             Stage::InReview

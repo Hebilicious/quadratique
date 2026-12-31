@@ -425,8 +425,6 @@ pub(super) fn whole_issue(view: &View<'_>, id: &str, caller: &Caller) -> Result<
             .map(Note::of)
             .collect::<Result<_, _>>()?,
         evidence: record.evidence,
-        milestone: record.milestone,
-        due: record.due,
         source: view.source(&record.id)?.map(Source::of),
         links: view
             .imported_links(&record.id)?

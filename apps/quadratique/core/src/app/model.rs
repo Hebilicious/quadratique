@@ -154,6 +154,10 @@ pub(crate) struct IssueSummary {
     pub(crate) priority: i64,
     pub(crate) labels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) milestone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) due: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) assignee: Option<Assignee>,
@@ -186,6 +190,8 @@ impl IssueSummary {
             category: issue.category,
             priority: record.priority,
             labels: record.labels.clone(),
+            milestone: record.milestone.clone(),
+            due: record.due.clone(),
             parent: record.parent.clone(),
             assignee: issue.assignee.clone(),
             claim: issue.claim.clone(),
@@ -211,10 +217,6 @@ pub(crate) struct Issue {
     pub(crate) notes: Vec<Note>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) milestone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) due: Option<String>,
     pub(crate) relations: Vec<Relation>,
     pub(crate) children: Vec<String>,
     pub(crate) created_at: String,
@@ -397,5 +399,53 @@ fn issue_number(id: &str) -> (String, u64) {
     match id.rsplit_once('-') {
         Some((project, number)) => (project.to_owned(), number.parse().unwrap_or(u64::MAX)),
         None => (id.to_owned(), u64::MAX),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_summary_carries_the_milestone_and_the_due_date_only_when_the_issue_has_them() {
+        let mut record = IssueRecord {
+            row_id: 1,
+            project_id: 1,
+            id: "DEM-1".into(),
+            project: "DEM".into(),
+            number: 1,
+            title: "Ship".into(),
+            status: "todo".into(),
+            category: Some("unstarted".into()),
+            priority: 0,
+            labels: Vec::new(),
+            assignee: None,
+            parent: None,
+            milestone: Some("v2".into()),
+            order: 1.0,
+            due: Some("2030-01-15".into()),
+            description: None,
+            acceptance: None,
+            evidence: None,
+            claim: None,
+            revision: 1,
+            created_by: "{}".into(),
+            created_at: "2030-01-01T00:00:00Z".into(),
+            updated_at: "2030-01-01T00:00:00Z".into(),
+        };
+        let summary = |record: &IssueRecord| {
+            let issue = domain_issue(record).expect("an issue");
+            serde_json::to_value(IssueSummary::of(record, &issue, Readiness::Ready)).unwrap()
+        };
+        let dated = summary(&record);
+        assert_eq!(dated["milestone"], json!("v2"));
+        assert_eq!(dated["due"], json!("2030-01-15"));
+
+        record.milestone = None;
+        record.due = None;
+        let bare = summary(&record);
+        assert!(bare.get("milestone").is_none() && bare.get("due").is_none());
     }
 }

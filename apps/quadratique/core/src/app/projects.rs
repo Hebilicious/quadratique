@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use acid_cat_core::CapabilityDefinition;
+use acid_cat_core::{CallFailure, CapabilityDefinition, Kind as CallKind, RunError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -43,6 +43,8 @@ pub(super) struct CreateInput {
     name: String,
     default_branch: Option<String>,
     remote: Option<String>,
+    #[serde(default)]
+    no_remote: bool,
     extra: Option<Value>,
     #[serde(rename = "dangerously-take-key", default)]
     dangerously_take_key: bool,
@@ -52,7 +54,16 @@ pub(super) fn create(default_workflow: Workflow) -> CapabilityDefinition<Context
     catalog::project_create::<Context>()
         .run(move |input, call| {
             let workflow = default_workflow.clone();
-            async move { finish(create_project(call.context(), retyped(input)?, &workflow).await) }
+            async move {
+                let input: CreateInput = retyped(input)?;
+                if input.no_remote && input.remote.is_some() {
+                    return Err(RunError::CallFailure(CallFailure::new(
+                        CallKind::InvalidInput,
+                        "`noRemote` and `remote` exclude each other: give one of them.",
+                    )));
+                }
+                finish(create_project(call.context(), input, &workflow).await)
+            }
         })
         .untyped()
 }
@@ -65,7 +76,30 @@ async fn create_project(
     if input.dangerously_take_key && !context.caller.is_human() {
         return Err(Failure::HumanOnly.into());
     }
-    let repository = if context.caller.actor.principal.is_some() {
+    let take_key = input.dangerously_take_key;
+    let project = new_project(context, input, workflow).await?;
+    project_written(context, "project.create", None, move |tx| {
+        if take_key {
+            refuse_key_owner_claims(tx, &project.key, None)?;
+        }
+        let taken_from = tx.create_project_taking_key(&project, take_key)?;
+        Ok((project.key, taken_from))
+    })
+    .await
+}
+
+async fn new_project(
+    context: &Context,
+    input: CreateInput,
+    workflow: &Workflow,
+) -> Result<store::Project, Refused> {
+    let explicit_remote = input.remote.map(normalize_explicit_remote).transpose()?;
+    let repository = if input.no_remote
+        || context.caller.actor.principal.is_some()
+        || explicit_remote
+            .as_deref()
+            .is_some_and(|remote| context.caller.working_copy.remote.as_deref() != Some(remote))
+    {
         None
     } else {
         context.caller.working_copy.repository.clone()
@@ -78,16 +112,21 @@ async fn create_project(
                 .and_then(|repository| context.git().default_branch(repository))
         })
         .unwrap_or_else(|| "main".into());
-    let remote = resolve_remote(
-        context,
-        input.remote,
-        true,
-        repository.as_deref(),
-        Some(&default_branch),
-        None,
-    )
-    .await?;
-    let project = store::Project {
+    let remote = match explicit_remote {
+        Some(remote) => Some(remote),
+        None => {
+            resolve_remote(
+                context,
+                None,
+                !input.no_remote,
+                repository.as_deref(),
+                Some(&default_branch),
+                None,
+            )
+            .await?
+        }
+    };
+    Ok(store::Project {
         key: input.key,
         name: input.name,
         repository,
@@ -99,15 +138,7 @@ async fn create_project(
             .to_string(),
         workflow: model::stored_workflow(workflow)?,
         ..store::Project::default()
-    };
-    project_written(context, "project.create", None, move |tx| {
-        if input.dangerously_take_key {
-            refuse_key_owner_claims(tx, &project.key, None)?;
-        }
-        let taken_from = tx.create_project_taking_key(&project, input.dangerously_take_key)?;
-        Ok((project.key, taken_from))
     })
-    .await
 }
 
 #[derive(Deserialize)]
@@ -289,6 +320,11 @@ fn keep_stacks_in_order(
     release_held(tx, held)
 }
 
+fn normalize_explicit_remote(raw: String) -> Result<String, Refused> {
+    crate::git::remote::normalize_remote(&raw)
+        .ok_or_else(|| Failure::InvalidRemote { remote: raw }.into())
+}
+
 async fn resolve_remote(
     context: &Context,
     explicit: Option<String>,
@@ -298,9 +334,7 @@ async fn resolve_remote(
     project_key: Option<&str>,
 ) -> Result<Option<String>, Refused> {
     if let Some(raw) = explicit {
-        return crate::git::remote::normalize_remote(&raw)
-            .map(Some)
-            .ok_or_else(|| Failure::InvalidRemote { remote: raw }.into());
+        return normalize_explicit_remote(raw).map(Some);
     }
     if !detect {
         return Ok(None);
@@ -351,4 +385,134 @@ where
         })
         .await
         .map(|written| written.value)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::tests::StubDriver;
+    use crate::domain::{Actor, Caller, WorkingCopy};
+
+    #[test]
+    fn no_remote_binds_neither_the_repository_nor_the_remote_of_the_working_copy() {
+        let context = Context::new(
+            crate::store::Store::from_driver(std::sync::Arc::new(StubDriver)),
+            Caller {
+                actor: Actor::human(Some("sam")),
+                working_copy: WorkingCopy {
+                    repository: Some("/code/demo/.git".into()),
+                    remote: Some("https://github.com/Org/Demo".into()),
+                    ..WorkingCopy::default()
+                },
+            },
+        );
+        let workflow = crate::app::catalog::default_workflow().expect("the default workflow");
+        let bound = |input: Value| {
+            let input = serde_json::from_value(input).expect("an input");
+            let project = futures::executor::block_on(new_project(&context, input, &workflow))
+                .expect("a project");
+            (project.repository, project.remote)
+        };
+        assert_eq!(
+            bound(json!({ "key": "DEM", "name": "Demo" })),
+            (
+                Some("/code/demo/.git".into()),
+                Some("https://github.com/Org/Demo".into())
+            )
+        );
+        assert_eq!(
+            bound(json!({ "key": "BIZ", "name": "Business", "noRemote": true })),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn explicit_remote_does_not_auto_bind_an_unrelated_working_copy_repository() {
+        let workflow = crate::app::catalog::default_workflow().expect("the default workflow");
+        let run = |working_copy: WorkingCopy, input: Value| {
+            let context = Context::new(
+                crate::store::Store::from_driver(std::sync::Arc::new(StubDriver)),
+                Caller {
+                    actor: Actor::human(Some("sam")),
+                    working_copy,
+                },
+            );
+            let input = serde_json::from_value(input).expect("an input");
+            futures::executor::block_on(new_project(&context, input, &workflow))
+        };
+
+        let observatory = WorkingCopy {
+            repository: Some("/code/observatory/.git".into()),
+            remote: Some("https://github.com/observerly/observatory".into()),
+            ..WorkingCopy::default()
+        };
+
+        let different = run(
+            observatory.clone(),
+            json!({
+                "key": "AST",
+                "name": "Astrometry",
+                "remote": "https://github.com/observerly/astrometry"
+            }),
+        )
+        .expect("different remote succeeds without binding cwd repo");
+        assert_eq!(different.repository, None);
+        assert_eq!(
+            different.remote.as_deref(),
+            Some("https://github.com/observerly/astrometry")
+        );
+
+        let matching = run(
+            observatory.clone(),
+            json!({
+                "key": "OBS",
+                "name": "Observatory",
+                "remote": "git@github.com:observerly/observatory.git"
+            }),
+        )
+        .expect("matching remote keeps working copy repository");
+        assert_eq!(
+            matching.repository.as_deref(),
+            Some("/code/observatory/.git")
+        );
+        assert_eq!(
+            matching.remote.as_deref(),
+            Some("https://github.com/observerly/observatory")
+        );
+
+        let local_only = WorkingCopy {
+            repository: Some("/code/local/.git".into()),
+            remote: None,
+            ..WorkingCopy::default()
+        };
+        let from_local_only = run(
+            local_only,
+            json!({
+                "key": "AST",
+                "name": "Astrometry",
+                "remote": "https://github.com/observerly/astrometry"
+            }),
+        )
+        .expect("explicit remote from local-only repo does not bind it");
+        assert_eq!(from_local_only.repository, None);
+        assert_eq!(
+            from_local_only.remote.as_deref(),
+            Some("https://github.com/observerly/astrometry")
+        );
+
+        let invalid = run(
+            observatory,
+            json!({
+                "key": "BAD",
+                "name": "Bad",
+                "remote": "file:///tmp/not-a-forge.git"
+            }),
+        );
+        assert!(matches!(
+            invalid,
+            Err(Refused::Failure(ref value)) if value["_tag"] == "InvalidRemote"
+        ));
+    }
 }

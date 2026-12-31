@@ -221,7 +221,7 @@ impl Rules<'_> {
     }
 
     fn in_merge_status(&self) -> bool {
-        self.issue.status == self.project.workflow.moves.merge
+        self.project.workflow.is_merge(&self.issue.status)
     }
 
     fn in_review_stage(&self) -> bool {
@@ -321,7 +321,7 @@ impl Rules<'_> {
             return Err(self.held(claim));
         }
         let status = status.to_string();
-        let claim = if status == workflow.moves.merge || category != Category::Started {
+        let claim = if workflow.is_merge(&status) || category != Category::Started {
             ClaimAfter::Ended
         } else {
             ClaimAfter::Kept
@@ -332,15 +332,18 @@ impl Rules<'_> {
     fn advance(&self, status: &str) -> Result<Outcome, Failure> {
         let workflow = &self.project.workflow;
         let waits_before_status = match (
-            workflow.position(&workflow.moves.merge),
+            workflow
+                .moves
+                .merge
+                .as_deref()
+                .and_then(|merge| workflow.position(merge)),
             workflow.position(&self.issue.status),
             workflow.position(status),
         ) {
             (Some(merge), Some(current), Some(target)) => merge <= current && current < target,
             _ => false,
         };
-        let resolved_before_merge =
-            self.issue.category.is_resolved() && self.issue.status != workflow.moves.merge;
+        let resolved_before_merge = self.issue.category.is_resolved() && !self.in_merge_status();
         if resolved_before_merge || !waits_before_status {
             return Ok(Outcome::Unchanged);
         }
@@ -383,7 +386,8 @@ impl Rules<'_> {
     }
 
     fn finish(&self) -> Result<Outcome, Failure> {
-        let moves = &self.project.workflow.moves;
+        let workflow = &self.project.workflow;
+        let review = || self.moves_to(&workflow.moves.review, ClaimAfter::Kept, true);
         if self.issue.category == Category::Canceled {
             return Err(Failure::Resolved {
                 issue: self.issue.id.clone(),
@@ -406,13 +410,19 @@ impl Rules<'_> {
             Some(claim)
                 if self.caller.holds(claim) && claim.branch != self.project.default_branch =>
             {
-                Ok(self.moves_to(&moves.review, ClaimAfter::Kept, true))
+                Ok(review())
             }
-            _ => Ok(self.moves_to(&moves.merge, ClaimAfter::Ended, true)),
+            _ => Ok(match workflow.merged_from() {
+                Some(status) => self.moves_to(status, ClaimAfter::Ended, true),
+                None => review(),
+            }),
         }
     }
 
     fn merge(&self, landing: &Landing) -> Result<Outcome, Failure> {
+        let Some(merge) = &self.project.workflow.moves.merge else {
+            return Ok(Outcome::Unchanged);
+        };
         if self.issue.category.is_resolved() || self.in_merge_status() {
             return Ok(Outcome::Unchanged);
         }
@@ -430,6 +440,6 @@ impl Rules<'_> {
         if !lands {
             return Ok(Outcome::Unchanged);
         }
-        Ok(self.moves_to(&self.project.workflow.moves.merge, ClaimAfter::Ended, false))
+        Ok(self.moves_to(merge, ClaimAfter::Ended, false))
     }
 }

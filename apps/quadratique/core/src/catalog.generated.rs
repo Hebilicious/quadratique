@@ -256,8 +256,12 @@ pub struct IssueSummary {
     pub category: Category,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<Date>,
     pub id: IssueId,
     pub labels: Vec<Label>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<String>,
     #[serde(rename = "notReady")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_ready: Option<Vec<NotReadyReason>>,
@@ -562,7 +566,8 @@ pub struct WorkflowMoves {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checks: Option<Status>,
     pub claim: Status,
-    pub merge: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge: Option<Status>,
     pub release: Status,
     pub review: Status,
 }
@@ -977,6 +982,9 @@ pub struct ProjectCreateInput {
     pub extra: Option<Extra>,
     pub key: ProjectKey,
     pub name: String,
+    #[serde(rename = "noRemote")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_remote: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
 }
@@ -2150,7 +2158,7 @@ pub fn issue_advance<C>() -> acid_cat_core::Capability<C, IssueAdvanceInput, Iss
                         "$ref": "#/$defs/Status"
                     },
                     "statuses": {
-                        "description": "The statuses after the workflow's `merge` status that are not of the canceled category.",
+                        "description": "The statuses after the workflow's `merge` status that are not of the canceled category. Empty when the workflow has no `merge` move.",
                         "items": {
                             "$ref": "#/$defs/Status"
                         },
@@ -2436,7 +2444,7 @@ pub fn issue_create<C>() -> acid_cat_core::Capability<C, IssueCreateInput, Issue
 }
 
 pub fn issue_finish<C>() -> acid_cat_core::Capability<C, IssueFinishInput, IssueAnswer, FailureBaseNotMergedOrHeldOrHumanOnlyOrNotClaimedOrNotFoundOrResolved, IssueFinishInput> {
-    acid_cat_core::Capability::new("issue.finish", "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`. `humanWords` and `confidence` work as in `issue.update`. An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
+    acid_cat_core::Capability::new("issue.finish", "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`. `humanWords` and `confidence` work as in `issue.update`. An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence; in a workflow with no `merge` move, to its first completed status, or, with none of those either, to the `review` status, and the claim stays. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.")
         .audience(["cli", "mcp", "socket", "web"])
         .input_schema::<IssueFinishInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3583,7 +3591,7 @@ pub fn program_upgrade<C>() -> acid_cat_core::Capability<C, ProgramUpgradeInput,
 }
 
 pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, ProjectWriteResult, FailureClaimsHeldOrHumanOnlyOrInvalidRemoteOrKeyReservedOrRepositoryBound, ProjectCreateInput> {
-    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
+    acid_cat_core::Capability::new("project.create", "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote to it; when `remote` names another remote, bind only that remote (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). With `noRemote`, bind neither, for a project with no git repository. `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.")
         .audience(["cli", "socket", "web"])
         .input_schema::<ProjectCreateInput>(serde_json::json!({
             "additionalProperties": false,
@@ -3610,8 +3618,13 @@ pub fn project_create<C>() -> acid_cat_core::Capability<C, ProjectCreateInput, P
                     "minLength": 1,
                     "type": "string"
                 },
+                "noRemote": {
+                    "default": false,
+                    "description": "Bind no git repository and no remote, even when the caller is in one. With `remote` too, the call fails with `invalid-input`.",
+                    "type": "boolean"
+                },
                 "remote": {
-                    "description": "Override the canonical repository remote URL (for fork workflows).",
+                    "description": "Canonical repository remote URL. When it differs from the working copy's remote, the working copy's repository is not auto-bound.",
                     "maxLength": 512,
                     "minLength": 1,
                     "type": "string"
@@ -3853,7 +3866,7 @@ pub fn project_update<C>() -> acid_cat_core::Capability<C, ProjectUpdateInput, P
                         "$ref": "#/$defs/Move"
                     },
                     "problem": {
-                        "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status.",
+                        "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status, or the workflow has no `merge` move.",
                         "enum": [
                             "missing",
                             "category",
@@ -5584,6 +5597,9 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                 "claim": {
                     "$ref": "#/$defs/Claim"
                 },
+                "due": {
+                    "$ref": "#/$defs/Date"
+                },
                 "id": {
                     "$ref": "#/$defs/IssueId"
                 },
@@ -5593,6 +5609,11 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     },
                     "maxItems": 20,
                     "type": "array"
+                },
+                "milestone": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
                 },
                 "notReady": {
                     "description": "Why the issue is not ready; absent when it is.",
@@ -6289,14 +6310,14 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     }
                 ]
             },
-            "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.",
+            "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status, which it needs (`InvalidMove` otherwise). `project.create` gives the default.",
             "properties": {
                 "moves": {
                     "additionalProperties": false,
                     "properties": {
                         "checks": {
                             "$ref": "#/$defs/Status",
-                            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
+                            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status, so it needs a `merge` move. Without it, an issue stays in the `merge` status until someone moves it."
                         },
                         "claim": {
                             "$ref": "#/$defs/Status",
@@ -6304,7 +6325,7 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                         },
                         "merge": {
                             "$ref": "#/$defs/Status",
-                            "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge."
+                            "description": "A status of the category started or completed. Optional. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge. Leave it out for a project with no git repository: `issue.finish` then moves to the first completed status where it would move to this one, the ref watcher moves nothing, `issue.advance` fails with `NotAfterMerge`, and an issue counts as merged from the first completed status on."
                         },
                         "release": {
                             "$ref": "#/$defs/Status",
@@ -6318,7 +6339,6 @@ pub fn application<C: Send + Sync + 'static>() -> acid_cat_core::App<C> {
                     "required": [
                         "claim",
                         "review",
-                        "merge",
                         "release"
                     ],
                     "type": "object"
