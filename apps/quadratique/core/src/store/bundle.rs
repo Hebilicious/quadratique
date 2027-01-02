@@ -10,7 +10,7 @@ use super::types::{Claim, IssueRecord, Project, Workflow, WorkflowStatus as Stor
 
 pub const BUNDLE_FORMAT: &str = "quadratique-bundle";
 pub const BUNDLE_VERSION: u32 = 1;
-pub const TARGET_SCHEMA_VERSION: i64 = 1;
+pub const TARGET_SCHEMA_VERSION: i64 = super::migrate::SCHEMA_VERSION;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -74,6 +74,57 @@ fn read_record<R: BufRead>(
         .map_err(|error| StoreError::Bundle(error.to_string()))
 }
 
+fn read_meta<R: BufRead>(lines: &mut std::io::Lines<R>) -> Result<BundleMeta, StoreError> {
+    let BundleRecord::Meta(meta) = read_record(lines, "bundle is empty")? else {
+        return Err(StoreError::Bundle(
+            "first bundle line must be meta".to_owned(),
+        ));
+    };
+    if meta.format != BUNDLE_FORMAT {
+        return Err(StoreError::Bundle(format!(
+            "unsupported bundle format: {}",
+            meta.format
+        )));
+    }
+    if meta.version != BUNDLE_VERSION {
+        return Err(StoreError::Bundle(format!(
+            "unsupported bundle version: {}",
+            meta.version
+        )));
+    }
+    Ok(meta)
+}
+
+fn read_bundle_events<R: BufRead>(
+    lines: std::io::Lines<R>,
+    expected_count: usize,
+    mut decode: impl FnMut(&str, i64) -> Result<BundleEvent, StoreError>,
+) -> Result<Vec<BundleEvent>, StoreError> {
+    let mut events = Vec::with_capacity(expected_count);
+    for line in lines {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let expected_seq = events.len() as i64 + 1;
+        let event = decode(&line, expected_seq)?;
+        if event.seq != expected_seq {
+            return Err(StoreError::Bundle(format!(
+                "expected event seq {expected_seq}, got {}",
+                event.seq
+            )));
+        }
+        events.push(event);
+    }
+    if events.len() != expected_count {
+        return Err(StoreError::Bundle(format!(
+            "meta event_count ({expected_count}) does not match parsed events ({})",
+            events.len()
+        )));
+    }
+    Ok(events)
+}
+
 impl Bundle {
     pub fn write_jsonl<W: Write>(&self, mut writer: W) -> Result<(), StoreError> {
         write_record(&mut writer, &BundleRecord::Meta(self.meta.clone()))?;
@@ -92,23 +143,7 @@ impl Bundle {
         reader: R,
     ) -> Result<(BundleMeta, FullState, std::io::Lines<R>), StoreError> {
         let mut lines = reader.lines();
-        let BundleRecord::Meta(meta) = read_record(&mut lines, "bundle is empty")? else {
-            return Err(StoreError::Bundle(
-                "first bundle line must be meta".to_owned(),
-            ));
-        };
-        if meta.format != BUNDLE_FORMAT {
-            return Err(StoreError::Bundle(format!(
-                "unsupported bundle format: {}",
-                meta.format
-            )));
-        }
-        if meta.version != BUNDLE_VERSION {
-            return Err(StoreError::Bundle(format!(
-                "unsupported bundle version: {}",
-                meta.version
-            )));
-        }
+        let meta = read_meta(&mut lines)?;
 
         let BundleRecord::State(state_record) =
             read_record(&mut lines, "bundle missing state line")?
@@ -122,41 +157,190 @@ impl Bundle {
     }
 
     pub fn read_jsonl<R: BufRead>(reader: R) -> Result<Self, StoreError> {
-        let (meta, state, lines) = Self::read_header(reader)?;
+        Self::read_jsonl_with(reader, TARGET_SCHEMA_VERSION, super::migrate::MIGRATIONS)
+    }
 
-        let mut events = Vec::with_capacity(meta.event_count);
-        for line in lines {
-            let line = line?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let BundleRecord::Event(event) = serde_json::from_str::<BundleRecord>(&line)
-                .map_err(|error| StoreError::Bundle(error.to_string()))?
+    pub fn read_jsonl_with<R: BufRead>(
+        reader: R,
+        target_schema: i64,
+        migrations: &[super::migrate::Migration],
+    ) -> Result<Self, StoreError> {
+        let mut lines = reader.lines();
+        let meta = read_meta(&mut lines)?;
+        if meta.schema_version < 1 || meta.schema_version > target_schema {
+            return Err(StoreError::Bundle(format!(
+                "unsupported bundle schema_version {}, supported 1..={target_schema}",
+                meta.schema_version
+            )));
+        }
+
+        let state_line = lines
+            .next()
+            .ok_or_else(|| StoreError::Bundle("bundle missing state line".to_owned()))??;
+
+        if meta.schema_version == target_schema {
+            let BundleRecord::State(state_record) =
+                serde_json::from_str::<BundleRecord>(&state_line)
+                    .map_err(|error| StoreError::Bundle(error.to_string()))?
             else {
+                return Err(StoreError::Bundle(
+                    "second bundle line must be state".to_owned(),
+                ));
+            };
+            let state = FullState::try_from(*state_record)?;
+            let events = read_bundle_events(lines, meta.event_count, |line, _| {
+                let BundleRecord::Event(event) = serde_json::from_str::<BundleRecord>(line)
+                    .map_err(|error| StoreError::Bundle(error.to_string()))?
+                else {
+                    return Err(StoreError::Bundle(
+                        "expected event record after state line".to_owned(),
+                    ));
+                };
+                Ok(*event)
+            })?;
+            return Ok(Self {
+                meta,
+                state,
+                events,
+            });
+        }
+
+        let state_value: serde_json::Value = serde_json::from_str(&state_line)
+            .map_err(|error| StoreError::Bundle(error.to_string()))?;
+        if state_value.get("type").and_then(serde_json::Value::as_str) != Some("state") {
+            return Err(StoreError::Bundle(
+                "second bundle line must be state".to_owned(),
+            ));
+        }
+        let raw_state_schema = state_value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| StoreError::Bundle("bundle state missing schema_version".to_owned()))?;
+        if raw_state_schema != meta.schema_version {
+            return Err(StoreError::Bundle(format!(
+                "bundle state schema_version ({raw_state_schema}) does not match meta ({})",
+                meta.schema_version
+            )));
+        }
+        let raw_state_seq = state_value
+            .get("seq")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| StoreError::Bundle("bundle state missing seq".to_owned()))?;
+        if raw_state_seq != meta.event_count as i64 {
+            return Err(StoreError::Bundle(format!(
+                "bundle state seq ({raw_state_seq}) does not match event count ({})",
+                meta.event_count
+            )));
+        }
+
+        #[derive(Deserialize)]
+        struct RawBundleEvent {
+            #[serde(rename = "type")]
+            kind: String,
+            seq: i64,
+            commit_id: String,
+            schema_version: i64,
+            at: String,
+            author: String,
+            operation: String,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            branch: Option<String>,
+            #[serde(default)]
+            worktree: Option<String>,
+            patch: serde_json::Value,
+        }
+
+        let meta_schema = meta.schema_version;
+        let mut replayed = FullState {
+            schema_version: target_schema,
+            ..FullState::default()
+        };
+        let events = read_bundle_events(lines, meta.event_count, |line, _| {
+            let raw: RawBundleEvent = serde_json::from_str(line)
+                .map_err(|error| StoreError::Bundle(error.to_string()))?;
+            if raw.kind != "event" {
                 return Err(StoreError::Bundle(
                     "expected event record after state line".to_owned(),
                 ));
-            };
-            let expected_seq = events.len() as i64 + 1;
-            if event.seq != expected_seq {
+            }
+            if raw.schema_version < 1 || raw.schema_version > meta_schema {
                 return Err(StoreError::Bundle(format!(
-                    "expected event seq {expected_seq}, got {}",
-                    event.seq
+                    "event {} has schema_version {}, expected 1..={meta_schema}",
+                    raw.seq, raw.schema_version
                 )));
             }
-            events.push(*event);
+            let patch = super::migrate::upcast_patch_value(
+                raw.schema_version,
+                target_schema,
+                raw.patch,
+                migrations,
+            )?;
+            replayed.apply_forward(&patch)?;
+            Ok(BundleEvent {
+                seq: raw.seq,
+                commit_id: raw.commit_id,
+                schema_version: target_schema,
+                at: raw.at,
+                author: raw.author,
+                operation: raw.operation,
+                reason: raw.reason,
+                branch: raw.branch,
+                worktree: raw.worktree,
+                patch,
+            })
+        })?;
+
+        if let Ok(state_record) = serde_json::from_value::<StateRecord>(state_value.clone()) {
+            let parsed_state = FullState::try_from(state_record)?;
+            let raw_snap = parsed_state.to_board_snapshot();
+            let snap_json = serde_json::to_value(&raw_snap)
+                .map_err(|error| StoreError::Bundle(error.to_string()))?;
+            let upcasted_snap = super::migrate::upcast_snapshot_json(
+                meta.schema_version,
+                target_schema,
+                snap_json,
+                migrations,
+            )?;
+            let details_match = parsed_state.notes == replayed.notes
+                && parsed_state.imported_links == replayed.imported_links
+                && parsed_state.git_landings == replayed.git_landings
+                && parsed_state.issues.len() == replayed.issues.len()
+                && parsed_state.issues.iter().all(|(id, row)| {
+                    replayed.issues.get(id).is_some_and(|rep| {
+                        row.description == rep.description
+                            && row.acceptance == rep.acceptance
+                            && row.evidence == rep.evidence
+                    })
+                });
+            if upcasted_snap != replayed.to_board_snapshot() || !details_match {
+                return Err(StoreError::Bundle(
+                    "replaying upcasted bundle events does not match upcasted bundle state"
+                        .to_owned(),
+                ));
+            }
+        } else {
+            let project_count = state_value
+                .get("projects")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
+            let issue_count = state_value
+                .get("issues")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
+            if project_count != replayed.projects.len() || issue_count != replayed.issues.len() {
+                return Err(StoreError::Bundle(
+                    "upcasted bundle state counts disagree with replayed events".to_owned(),
+                ));
+            }
         }
 
-        if events.len() != meta.event_count {
-            return Err(StoreError::Bundle(format!(
-                "meta event_count ({}) does not match parsed events ({})",
-                meta.event_count,
-                events.len()
-            )));
-        }
+        let mut meta = meta;
+        meta.schema_version = target_schema;
         Ok(Self {
             meta,
-            state,
+            state: replayed,
             events,
         })
     }
@@ -940,6 +1124,24 @@ impl FullState {
             imported_relations: self.imported_relations.iter().cloned().collect(),
             git_landings: self.git_landings.iter().cloned().collect(),
             held_merges: self.held_merges.iter().copied().collect(),
+            saved_views: self.saved_views.clone(),
+        }
+    }
+
+    pub fn to_board_snapshot(&self) -> super::snapshot::BoardSnapshot {
+        super::snapshot::BoardSnapshot {
+            seq: self.seq,
+            schema_version: self.schema_version,
+            projects: self.projects.clone(),
+            issues: self
+                .issues
+                .iter()
+                .map(|(&id, row)| (id, row.slim.clone()))
+                .collect(),
+            relations: self.relations.clone(),
+            sources: self.sources.clone(),
+            imported_relations: self.imported_relations.clone(),
+            held_merges: self.held_merges.clone(),
             saved_views: self.saved_views.clone(),
         }
     }
