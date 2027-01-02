@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.1](https://github.com/Hebilicious/quadratique/compare/v1.1.0...v1.1.1) (2027-01-02)
+
+### Fixes
+
+- send Referrer-Policy: same-origin on device page ([#160](https://github.com/Hebilicious/quadratique/pull/160), [`ae1062b`](https://github.com/Hebilicious/quadratique/commit/ae1062b8c1e59b01dbbdc4bd141dc9cf2c35cee2))
+
+  HostedResponse::standard_headers() now omits the default Referrer-Policy: no-referrer when a response already sets Referrer-Policy, and GET /auth/device sets Referrer-Policy: same-origin so browsers send the real Origin header instead of Origin: null on same-origin POST /auth/device/approve form submissions.
+
+  Refs: QUA-187
+
 ## [1.1.0](https://github.com/Hebilicious/quadratique/compare/v1.0.1...v1.1.0) (2026-12-24)
 
 ### Features
