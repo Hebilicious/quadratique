@@ -13,8 +13,8 @@ use super::snapshot::{
     read_live_slim_state, write_snapshot,
 };
 use super::transfer::{
-    ExportReport, ImportReport, VerifyReport, export_backend_bytes, replace_backend_with_bundle,
-    verify_backend,
+    ExportReport, ImportReport, VerifyReport, export_backend_bytes_with,
+    replace_backend_with_bundle_using, verify_backend_with,
 };
 use super::tx::Tx;
 use super::types::{AsOf, Call, Commit, Written};
@@ -112,7 +112,13 @@ impl<B: SqlBackend> StoreCore<B> {
 
     pub fn export_bundle(&self, gzip: bool) -> Result<(Vec<u8>, ExportReport), StoreError> {
         let schema = schema_version(&self.backend)?;
-        export_backend_bytes(&self.backend, schema, gzip)
+        export_backend_bytes_with(
+            &self.backend,
+            schema,
+            self.current_schema,
+            &self.migrations,
+            gzip,
+        )
     }
 
     pub fn import_bundle(
@@ -120,14 +126,20 @@ impl<B: SqlBackend> StoreCore<B> {
         bundle: &Bundle,
         force: bool,
     ) -> Result<ImportReport, StoreError> {
-        let report = replace_backend_with_bundle(&self.backend, bundle, force)?;
+        let report = replace_backend_with_bundle_using(
+            &self.backend,
+            bundle,
+            force,
+            self.current_schema,
+            &self.migrations,
+        )?;
         self.rehydrate_after_import()?;
         Ok(report)
     }
 
     pub fn verify(&self) -> Result<VerifyReport, StoreError> {
         let schema = schema_version(&self.backend)?;
-        verify_backend(&self.backend, schema)
+        verify_backend_with(&self.backend, schema, self.current_schema, &self.migrations)
     }
 
     fn prepare(&mut self, path: &Path) -> Result<(), StoreError> {
@@ -135,22 +147,21 @@ impl<B: SqlBackend> StoreCore<B> {
         match migrate::compare(found, &self.migrations) {
             Version::Current => {}
             Version::Behind(version) => {
-                let mut start_index = version;
                 if version == 0 {
-                    let first = self
-                        .migrations
-                        .first()
-                        .copied()
-                        .ok_or_else(|| StoreError::Corrupt("no v1 migration defined".into()))?;
+                    if self.migrations.is_empty() {
+                        return Err(StoreError::Corrupt("no v1 migration defined".into()));
+                    }
                     in_transaction(&self.backend, |tx_backend| {
-                        (first.apply)(tx_backend)?;
-                        migrate::set_schema_version(tx_backend, 1)
+                        for migration in &self.migrations {
+                            (migration.apply)(tx_backend)?;
+                        }
+                        migrate::set_schema_version(tx_backend, self.current_schema)
                     })?;
-                    start_index = 1;
-                }
-                let remaining: Vec<Migration> = self.migrations[start_index..].to_vec();
-                for migration in remaining {
-                    self.migrate_step(&migration)?;
+                } else {
+                    let remaining: Vec<Migration> = self.migrations[version..].to_vec();
+                    for migration in remaining {
+                        self.migrate_step(&migration)?;
+                    }
                 }
             }
             Version::Ahead(found) => {

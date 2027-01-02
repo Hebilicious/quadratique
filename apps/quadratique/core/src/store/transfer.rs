@@ -11,12 +11,12 @@ use super::SCHEMA;
 use super::backend::{Cells, SqlBackend, in_transaction, read_head_seq};
 use super::bundle::{
     BUNDLE_FORMAT, BUNDLE_VERSION, Bundle, BundleEvent, BundleMeta, EventWrite, FullState,
-    TARGET_SCHEMA_VERSION, insert_event_with_subjects, read_full_state, write_full_state,
+    insert_event_with_subjects, read_full_state, write_full_state,
 };
 use super::commit_id;
 use super::delta::compute_from_replay;
 use super::error::StoreError;
-use super::migrate::{MIGRATIONS, SCHEMA_VERSION, set_schema_version};
+use super::migrate::{MIGRATIONS, Migration, SCHEMA_VERSION, set_schema_version};
 use super::snapshot::{
     BoardSnapshot, DEFAULT_SNAPSHOT_EVERY, RETAINED_HOT_SNAPSHOTS, SNAPSHOT_CHUNK_SIZE,
     decode_event_patch, prune_hot_snapshots, read_live_slim_state, read_snapshot,
@@ -129,16 +129,26 @@ pub fn export_backend<W: Write>(
     found_schema: i64,
     writer: W,
 ) -> Result<ExportReport, StoreError> {
+    export_backend_with(backend, found_schema, SCHEMA_VERSION, MIGRATIONS, writer)
+}
+
+pub fn export_backend_with<W: Write>(
+    backend: &dyn SqlBackend,
+    found_schema: i64,
+    target_schema: i64,
+    migrations: &[Migration],
+    writer: W,
+) -> Result<ExportReport, StoreError> {
     let head_seq = read_head_seq(backend)?;
 
-    let state = read_full_state(backend, head_seq, TARGET_SCHEMA_VERSION)?;
-    let events = read_all_bundle_events(backend, head_seq)?;
+    let state = read_full_state(backend, head_seq, target_schema)?;
+    let events = read_all_bundle_events(backend, head_seq, target_schema, migrations)?;
     let head_commit_id = events.last().map(|event| event.commit_id.clone());
 
     let meta = BundleMeta {
         format: BUNDLE_FORMAT.to_owned(),
         version: BUNDLE_VERSION,
-        schema_version: TARGET_SCHEMA_VERSION,
+        schema_version: target_schema,
         source_engine: "sqlite".to_owned(),
         source_schema_version: found_schema,
         event_count: events.len(),
@@ -154,7 +164,7 @@ pub fn export_backend<W: Write>(
     bundle.write_jsonl(writer)?;
 
     Ok(ExportReport {
-        schema_version: TARGET_SCHEMA_VERSION,
+        schema_version: target_schema,
         event_count: bundle.events.len(),
         project_count,
         issue_count,
@@ -167,14 +177,31 @@ pub fn export_backend_bytes(
     found_schema: i64,
     gzip: bool,
 ) -> Result<(Vec<u8>, ExportReport), StoreError> {
+    export_backend_bytes_with(backend, found_schema, SCHEMA_VERSION, MIGRATIONS, gzip)
+}
+
+pub fn export_backend_bytes_with(
+    backend: &dyn SqlBackend,
+    found_schema: i64,
+    target_schema: i64,
+    migrations: &[Migration],
+    gzip: bool,
+) -> Result<(Vec<u8>, ExportReport), StoreError> {
     if gzip {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        let report = export_backend(backend, found_schema, &mut encoder)?;
+        let report = export_backend_with(
+            backend,
+            found_schema,
+            target_schema,
+            migrations,
+            &mut encoder,
+        )?;
         let bytes = encoder.finish()?;
         Ok((bytes, report))
     } else {
         let mut bytes = Vec::new();
-        let report = export_backend(backend, found_schema, &mut bytes)?;
+        let report =
+            export_backend_with(backend, found_schema, target_schema, migrations, &mut bytes)?;
         Ok((bytes, report))
     }
 }
@@ -191,42 +218,74 @@ pub fn export_summary_from_jsonl<R: BufRead>(reader: R) -> Result<ExportReport, 
 }
 
 pub fn prepare_import<R: BufRead>(reader: R) -> Result<Bundle, StoreError> {
-    let mut bundle = Bundle::read_jsonl(reader)?;
-    validate_and_normalize_bundle(&mut bundle)?;
+    prepare_import_with(reader, SCHEMA_VERSION, MIGRATIONS)
+}
+
+pub fn prepare_import_with<R: BufRead>(
+    reader: R,
+    target_schema: i64,
+    migrations: &[Migration],
+) -> Result<Bundle, StoreError> {
+    let mut bundle = Bundle::read_jsonl_with(reader, target_schema, migrations)?;
+    validate_and_normalize_bundle(&mut bundle, target_schema)?;
     Ok(bundle)
 }
 
 pub fn prepare_import_bytes(bytes: &[u8], gzip: bool) -> Result<Bundle, StoreError> {
+    prepare_import_bytes_with(bytes, gzip, SCHEMA_VERSION, MIGRATIONS)
+}
+
+pub fn prepare_import_bytes_with(
+    bytes: &[u8],
+    gzip: bool,
+    target_schema: i64,
+    migrations: &[Migration],
+) -> Result<Bundle, StoreError> {
     if gzip || is_gzip_bytes(bytes) {
         let decoder = GzDecoder::new(Cursor::new(bytes));
         let limited = LimitedReader {
             inner: decoder,
             remaining: MAX_IMPORT_UNCOMPRESSED_BYTES,
         };
-        prepare_import(BufReader::new(limited))
+        prepare_import_with(BufReader::new(limited), target_schema, migrations)
     } else {
         if (bytes.len() as u64) > MAX_IMPORT_UNCOMPRESSED_BYTES {
             return Err(StoreError::Bundle(
                 "bundle exceeds maximum uncompressed size".to_owned(),
             ));
         }
-        prepare_import(BufReader::new(Cursor::new(bytes)))
+        prepare_import_with(
+            BufReader::new(Cursor::new(bytes)),
+            target_schema,
+            migrations,
+        )
     }
 }
 
-fn write_bundle_contents(tx: &dyn SqlBackend, bundle: &Bundle) -> Result<(), StoreError> {
-    tx.execute_batch(SCHEMA)?;
-    set_schema_version(tx, TARGET_SCHEMA_VERSION)?;
+fn write_bundle_contents(
+    tx: &dyn SqlBackend,
+    bundle: &Bundle,
+    target_schema: i64,
+    migrations: &[Migration],
+) -> Result<(), StoreError> {
+    if migrations.is_empty() {
+        tx.execute_batch(SCHEMA)?;
+    } else {
+        for migration in migrations {
+            (migration.apply)(tx)?;
+        }
+    }
+    set_schema_version(tx, target_schema)?;
     write_full_state(tx, &bundle.state)?;
-    write_bundle_events(tx, &bundle.events)?;
+    write_bundle_events(tx, &bundle.events, target_schema)?;
     Ok(())
 }
 
-fn import_report_from_bundle(bundle: &Bundle) -> ImportReport {
+fn import_report_from_bundle(bundle: &Bundle, target_schema: i64) -> ImportReport {
     ImportReport {
         source_engine: bundle.meta.source_engine.clone(),
         source_schema_version: bundle.meta.source_schema_version,
-        schema_version: TARGET_SCHEMA_VERSION,
+        schema_version: target_schema,
         event_count: bundle.events.len(),
         project_count: bundle.state.projects.len(),
         issue_count: bundle.state.issues.len(),
@@ -238,14 +297,35 @@ pub fn import_into_backend(
     backend: &dyn SqlBackend,
     bundle: &Bundle,
 ) -> Result<ImportReport, StoreError> {
-    in_transaction(backend, |tx| write_bundle_contents(tx, bundle))?;
-    Ok(import_report_from_bundle(bundle))
+    import_into_backend_with(backend, bundle, SCHEMA_VERSION, MIGRATIONS)
+}
+
+pub fn import_into_backend_with(
+    backend: &dyn SqlBackend,
+    bundle: &Bundle,
+    target_schema: i64,
+    migrations: &[Migration],
+) -> Result<ImportReport, StoreError> {
+    in_transaction(backend, |tx| {
+        write_bundle_contents(tx, bundle, target_schema, migrations)
+    })?;
+    Ok(import_report_from_bundle(bundle, target_schema))
 }
 
 pub fn replace_backend_with_bundle(
     backend: &dyn SqlBackend,
     bundle: &Bundle,
     force: bool,
+) -> Result<ImportReport, StoreError> {
+    replace_backend_with_bundle_using(backend, bundle, force, SCHEMA_VERSION, MIGRATIONS)
+}
+
+pub fn replace_backend_with_bundle_using(
+    backend: &dyn SqlBackend,
+    bundle: &Bundle,
+    force: bool,
+    target_schema: i64,
+    migrations: &[Migration],
 ) -> Result<ImportReport, StoreError> {
     in_transaction(backend, |tx| -> Result<(), StoreError> {
         if !force {
@@ -258,13 +338,22 @@ pub fn replace_backend_with_bundle(
             }
         }
         tx.execute_batch(CLEAR_WORKSPACE_SQL)?;
-        write_bundle_contents(tx, bundle)
+        write_bundle_contents(tx, bundle, target_schema, migrations)
     })?;
 
-    Ok(import_report_from_bundle(bundle))
+    Ok(import_report_from_bundle(bundle, target_schema))
 }
 
 pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyReport, StoreError> {
+    verify_backend_with(backend, schema, SCHEMA_VERSION, MIGRATIONS)
+}
+
+pub fn verify_backend_with(
+    backend: &dyn SqlBackend,
+    schema: i64,
+    target_schema: i64,
+    migrations: &[Migration],
+) -> Result<VerifyReport, StoreError> {
     let counts = backend
         .query_one(
             "SELECT count(*), coalesce(min(seq), 0), coalesce(max(seq), 0) FROM events",
@@ -293,20 +382,20 @@ pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyRep
                     "snapshot seq {snap_seq} exceeds head seq {head_seq}"
                 )));
             }
-            let mut snap = read_snapshot(backend, snap_seq, SCHEMA_VERSION, MIGRATIONS)?
+            let mut snap = read_snapshot(backend, snap_seq, target_schema, migrations)?
                 .ok_or_else(|| StoreError::Corrupt(format!("missing snapshot {snap_seq}")))?;
             replay_forward_range(
                 backend,
                 &mut snap,
                 snap_seq,
                 head_seq,
-                SCHEMA_VERSION,
-                MIGRATIONS,
+                target_schema,
+                migrations,
             )?;
             snap
         } else {
-            let mut snap = BoardSnapshot::empty(SCHEMA_VERSION);
-            replay_forward_range(backend, &mut snap, 0, head_seq, SCHEMA_VERSION, MIGRATIONS)?;
+            let mut snap = BoardSnapshot::empty(target_schema);
+            replay_forward_range(backend, &mut snap, 0, head_seq, target_schema, migrations)?;
             snap
         };
         if tail.seq != live_slim.seq || tail != live_slim {
@@ -318,9 +407,9 @@ pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyRep
 
     let mut full_replay_verified = false;
     if head_seq == 0 || min_seq == 1 {
-        let live_full = read_full_state(backend, head_seq, SCHEMA_VERSION)?;
+        let live_full = read_full_state(backend, head_seq, target_schema)?;
         let mut replayed = FullState {
-            schema_version: SCHEMA_VERSION,
+            schema_version: target_schema,
             ..FullState::default()
         };
         replay_forward_range(
@@ -328,8 +417,8 @@ pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyRep
             &mut replayed,
             0,
             head_seq,
-            SCHEMA_VERSION,
-            MIGRATIONS,
+            target_schema,
+            migrations,
         )?;
         if replayed != live_full {
             return Err(StoreError::Corrupt(
@@ -352,6 +441,8 @@ pub fn verify_backend(backend: &dyn SqlBackend, schema: i64) -> Result<VerifyRep
 fn read_all_bundle_events(
     backend: &dyn SqlBackend,
     head_seq: i64,
+    target_schema: i64,
+    migrations: &[Migration],
 ) -> Result<Vec<BundleEvent>, StoreError> {
     let mut events = Vec::new();
     visit_contiguous_events(
@@ -361,12 +452,11 @@ fn read_all_bundle_events(
         head_seq,
         |seq, c| {
             let event_schema = c.int(2);
-            let patch =
-                decode_event_patch(&c.text(9), event_schema, TARGET_SCHEMA_VERSION, MIGRATIONS)?;
+            let patch = decode_event_patch(&c.text(9), event_schema, target_schema, migrations)?;
             events.push(BundleEvent {
                 seq,
                 commit_id: c.text(1),
-                schema_version: TARGET_SCHEMA_VERSION,
+                schema_version: target_schema,
                 at: c.text(3),
                 author: c.text(4),
                 operation: c.text(5),
@@ -381,16 +471,19 @@ fn read_all_bundle_events(
     Ok(events)
 }
 
-fn validate_and_normalize_bundle(bundle: &mut Bundle) -> Result<(), StoreError> {
-    if bundle.meta.schema_version != TARGET_SCHEMA_VERSION {
+fn validate_and_normalize_bundle(
+    bundle: &mut Bundle,
+    target_schema: i64,
+) -> Result<(), StoreError> {
+    if bundle.meta.schema_version != target_schema {
         return Err(StoreError::Bundle(format!(
-            "unsupported bundle schema_version {}, expected {TARGET_SCHEMA_VERSION}",
+            "unsupported bundle schema_version {}, expected {target_schema}",
             bundle.meta.schema_version
         )));
     }
-    if bundle.state.schema_version != TARGET_SCHEMA_VERSION {
+    if bundle.state.schema_version != target_schema {
         return Err(StoreError::Bundle(format!(
-            "unsupported bundle state schema_version {}, expected {TARGET_SCHEMA_VERSION}",
+            "unsupported bundle state schema_version {}, expected {target_schema}",
             bundle.state.schema_version
         )));
     }
@@ -409,11 +502,14 @@ fn validate_and_normalize_bundle(bundle: &mut Bundle) -> Result<(), StoreError> 
         )));
     }
 
-    let mut replayed = FullState::default();
+    let mut replayed = FullState {
+        schema_version: target_schema,
+        ..FullState::default()
+    };
     for event in &mut bundle.events {
-        if event.schema_version != TARGET_SCHEMA_VERSION {
+        if event.schema_version != target_schema {
             return Err(StoreError::Bundle(format!(
-                "event {} has schema_version {}, expected {TARGET_SCHEMA_VERSION}",
+                "event {} has schema_version {}, expected {target_schema}",
                 event.seq, event.schema_version
             )));
         }
@@ -429,8 +525,12 @@ fn validate_and_normalize_bundle(bundle: &mut Bundle) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn write_bundle_events(backend: &dyn SqlBackend, events: &[BundleEvent]) -> Result<(), StoreError> {
-    let mut snap = BoardSnapshot::empty(TARGET_SCHEMA_VERSION);
+fn write_bundle_events(
+    backend: &dyn SqlBackend,
+    events: &[BundleEvent],
+    target_schema: i64,
+) -> Result<(), StoreError> {
+    let mut snap = BoardSnapshot::empty(target_schema);
     let mut seen_commits = BTreeSet::new();
 
     for event in events {
@@ -458,7 +558,7 @@ fn write_bundle_events(backend: &dyn SqlBackend, events: &[BundleEvent]) -> Resu
             &EventWrite {
                 seq: event.seq,
                 commit_id: &event.commit_id,
-                schema_version: TARGET_SCHEMA_VERSION,
+                schema_version: target_schema,
                 at: &event.at,
                 author: &event.author,
                 operation: &event.operation,

@@ -1857,6 +1857,19 @@ async fn run_op(store: &Store, op: GenOp, known_issues: &mut Vec<String>, proj_k
     }
 }
 
+fn synthetic_v1_v2_migrations() -> (Vec<Migration>, Vec<Migration>) {
+    let v1_migrations = MIGRATIONS[..1].to_vec();
+    let mut v2_migrations = v1_migrations.clone();
+    v2_migrations.push(Migration {
+        version: 2,
+        name: "tag projects v2",
+        apply: apply_v2,
+        upcast_patch: upcast_patch_v2,
+        migrate_snapshot: migrate_snapshot_v2,
+    });
+    (v1_migrations, v2_migrations)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
     #[test]
@@ -1868,15 +1881,7 @@ proptest! {
         runtime.block_on(async move {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("workspace.sqlite");
-            let v1_migrations = MIGRATIONS.to_vec();
-            let mut v2_migrations = v1_migrations.clone();
-            v2_migrations.push(Migration {
-                version: 2,
-                name: "tag projects v2",
-                apply: apply_v2,
-                upcast_patch: upcast_patch_v2,
-                migrate_snapshot: migrate_snapshot_v2,
-            });
+            let (v1_migrations, v2_migrations) = synthetic_v1_v2_migrations();
 
             let store_v1 = Store::open_with(&path, &v1_migrations).expect("open v1");
             store_v1.snapshot_every(2);
@@ -2228,4 +2233,368 @@ async fn readiness_graph_live_queries_match_sql_and_bound_row_reads() {
         all_rows_read <= 55,
         "expected paginated /all rows read <= 55, got {all_rows_read}"
     );
+}
+
+#[test]
+fn fresh_v2_store_initializes_empty_and_imports_v1_and_v2_bundles_cleanly() {
+    use quadratique_core::store::migrate::schema_version;
+    use quadratique_core::store::transfer::{export_backend_bytes_with, prepare_import_bytes_with};
+    use quadratique_core::store::{StoreCore, read_head_seq};
+
+    let (v1_migrations, v2_migrations) = synthetic_v1_v2_migrations();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let v1_path = dir.path().join("v1.sqlite");
+    let mut v1_core = StoreCore::open(
+        RusqliteBackend::open_writer(&v1_path).expect("v1 writer"),
+        &v1_path,
+        &v1_migrations,
+    )
+    .expect("open v1");
+    v1_core
+        .write(&Call::new(human_author(), "project.create"), |tx| {
+            tx.create_project(&project("MIG"))
+        })
+        .expect("create MIG");
+    v1_core
+        .write(&Call::new(human_author(), "issue.create"), |tx| {
+            tx.create_issue(&NewIssue {
+                project: "MIG".into(),
+                title: "Exported from v1".into(),
+                created_by: HUMAN.into(),
+                ..NewIssue::default()
+            })
+        })
+        .expect("create MIG-1");
+    let (v1_bundle_bytes, v1_export) = v1_core.export_bundle(false).expect("export v1");
+    assert_eq!(v1_export.schema_version, 1);
+    assert_eq!(v1_export.event_count, 2);
+
+    let tampered_v1 = String::from_utf8(v1_bundle_bytes.clone())
+        .expect("utf8")
+        .replacen("\"Exported from v1\"", "\"Tampered state title\"", 1);
+    let tamper_err = prepare_import_bytes_with(tampered_v1.as_bytes(), false, 2, &v2_migrations)
+        .expect_err("tampered v1 bundle state must be rejected during v1->v2 upcast");
+    assert!(
+        tamper_err
+            .to_string()
+            .contains("does not match upcasted bundle state"),
+        "unexpected error: {tamper_err}"
+    );
+
+    let fresh_v2_path = dir.path().join("fresh-v2.sqlite");
+    let mut fresh_v2 = StoreCore::open(
+        RusqliteBackend::open_writer(&fresh_v2_path).expect("fresh v2 writer"),
+        &fresh_v2_path,
+        &v2_migrations,
+    )
+    .expect("open fresh v2");
+    assert_eq!(
+        schema_version(fresh_v2.backend()).expect("schema version"),
+        2
+    );
+    assert_eq!(
+        read_head_seq(fresh_v2.backend()).expect("head seq"),
+        0,
+        "fresh v2 store must start with 0 events so non-force import succeeds"
+    );
+
+    let upcasted_v1_bundle = prepare_import_bytes_with(&v1_bundle_bytes, false, 2, &v2_migrations)
+        .expect("upcast v1 bundle to v2");
+    assert_eq!(upcasted_v1_bundle.meta.schema_version, 2);
+    assert_eq!(upcasted_v1_bundle.state.schema_version, 2);
+    let import_report = fresh_v2
+        .import_bundle(&upcasted_v1_bundle, false)
+        .expect("non-force import into fresh v2 store succeeds");
+    assert_eq!(import_report.schema_version, 2);
+    assert_eq!(import_report.event_count, 2);
+    assert_eq!(
+        fresh_v2
+            .verify()
+            .expect("verify upcasted v2 store")
+            .schema_version,
+        2
+    );
+    let imported_projects = fresh_v2
+        .read(&AsOf::Now, |view| view.projects())
+        .expect("read imported projects");
+    assert_eq!(
+        imported_projects[0].extra,
+        mark_extra_v2("{}").expect("expected v2 extra")
+    );
+
+    let (v2_bundle_bytes, v2_export) = fresh_v2.export_bundle(true).expect("export v2 bundle");
+    assert_eq!(v2_export.schema_version, 2);
+    let v2_roundtrip = prepare_import_bytes_with(&v2_bundle_bytes, true, 2, &v2_migrations)
+        .expect("parse v2 bundle");
+    assert_eq!(v2_roundtrip.meta.schema_version, 2);
+
+    let mut v3_bundle_bytes = Vec::new();
+    let (v3_bytes, _) = export_backend_bytes_with(
+        fresh_v2.backend(),
+        2,
+        3,
+        &[
+            v2_migrations[0],
+            v2_migrations[1],
+            Migration {
+                version: 3,
+                name: "noop v3",
+                apply: |_| Ok(()),
+                upcast_patch: Ok,
+                migrate_snapshot: Ok,
+            },
+        ],
+        false,
+    )
+    .expect("export synthetic v3");
+    v3_bundle_bytes.extend_from_slice(&v3_bytes);
+    let err = prepare_import_bytes_with(&v3_bundle_bytes, false, 2, &v2_migrations)
+        .expect_err("v3 bundle must be rejected by v2 binary");
+    assert!(
+        err.to_string()
+            .contains("unsupported bundle schema_version 3"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn schema_integrity_and_hot_query_explain_plans() {
+    use quadratique_core::store::StoreCore;
+    use quadratique_core::store::backend::SqlValue;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("plans.sqlite");
+    let mut core = StoreCore::open(
+        RusqliteBackend::open_writer(&path).expect("writer"),
+        &path,
+        MIGRATIONS,
+    )
+    .expect("open store");
+    core.write(&Call::new(human_author(), "project.create"), |tx| {
+        tx.create_project(&project("PLN"))
+    })
+    .expect("create project");
+    core.write(&Call::new(human_author(), "issue.bulk"), |tx| {
+        let parent = tx.create_issue(&NewIssue {
+            project: "PLN".into(),
+            title: "Parent".into(),
+            client_key: Some("ck-parent".into()),
+            created_by: HUMAN.into(),
+            ..NewIssue::default()
+        })?;
+        for i in 0..100 {
+            let child = tx.create_issue(&NewIssue {
+                project: "PLN".into(),
+                title: format!("Issue {i}"),
+                parent: (i < 5).then(|| parent.id().to_owned()),
+                client_key: Some(format!("ck-{i}")),
+                created_by: HUMAN.into(),
+                ..NewIssue::default()
+            })?;
+            if i == 0 {
+                tx.add_note(child.id(), "note", HUMAN)?;
+                tx.add_relation(child.id(), "blocks", parent.id())?;
+            }
+        }
+        Ok::<_, StoreError>(())
+    })
+    .expect("seed issues");
+
+    let backend = core.backend();
+    for i in 0..30 {
+        let uid = format!("usr_{}", i % 5);
+        let ts = format!("2026-01-{:02}T00:00:00Z", (i % 28) + 1);
+        backend
+            .execute(
+                "INSERT INTO oauth_sessions (id, user_id, token_hash, created_at, expires_at, last_seen_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?4)",
+                &[
+                    SqlValue::Text(format!("sess_{i}")),
+                    SqlValue::Text(uid.clone()),
+                    SqlValue::Text(format!("sess_hash_{i}")),
+                    SqlValue::Text(ts.clone()),
+                ],
+            )
+            .expect("seed oauth_sessions");
+        backend
+            .execute(
+                "INSERT INTO auth_tokens (id, user_id, label, token_hash, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                &[
+                    SqlValue::Text(format!("tok_{i}")),
+                    SqlValue::Text(uid.clone()),
+                    SqlValue::Text(format!("lbl-{i}")),
+                    SqlValue::Text(format!("tok_hash_{i}")),
+                    SqlValue::Text(ts.clone()),
+                ],
+            )
+            .expect("seed auth_tokens");
+        backend
+            .execute(
+                "INSERT INTO ws_tickets (id, token_hash, principal_kind, principal_id, token_id, actor_name, expires_at) \
+                 VALUES (?1, ?2, 'user', ?3, ?4, 'alice', ?5)",
+                &[
+                    SqlValue::Text(format!("wst_{i}")),
+                    SqlValue::Text(format!("wst_hash_{i}")),
+                    SqlValue::Text(uid.clone()),
+                    SqlValue::Text(format!("tok_{i}")),
+                    SqlValue::Text(ts.clone()),
+                ],
+            )
+            .expect("seed ws_tickets");
+        backend
+            .execute(
+                "INSERT INTO device_codes (device_code_hash, user_code, status, user_id, interval_secs, created_at, expires_at) \
+                 VALUES (?1, ?2, 'pending', ?3, 5, ?4, ?4)",
+                &[
+                    SqlValue::Text(format!("dc_hash_{i}")),
+                    SqlValue::Text(format!("CODE-{i:04}")),
+                    SqlValue::Text(uid),
+                    SqlValue::Text(ts.clone()),
+                ],
+            )
+            .expect("seed device_codes");
+        backend
+            .execute(
+                "INSERT INTO webhook_deliveries (forge, delivery_id, received_at) VALUES ('github', ?1, ?2)",
+                &[SqlValue::Text(format!("deliv_{i}")), SqlValue::Text(ts)],
+            )
+            .expect("seed webhook_deliveries");
+    }
+    backend
+        .execute("ANALYZE", &[])
+        .expect("analyze tables for query planner");
+
+    let integrity = backend
+        .query_one("PRAGMA integrity_check", &[])
+        .expect("integrity_check")
+        .expect("row");
+    assert_eq!(Cells(&integrity).text(0), "ok");
+    let fk_violations = backend
+        .query("PRAGMA foreign_key_check", &[])
+        .expect("foreign_key_check");
+    assert!(fk_violations.is_empty(), "{fk_violations:?}");
+
+    let explain = |sql: &str, params: &[SqlValue]| -> String {
+        backend
+            .query(&format!("EXPLAIN QUERY PLAN {sql}"), params)
+            .unwrap_or_else(|e| panic!("EXPLAIN failed for {sql}: {e}"))
+            .iter()
+            .map(|row| Cells(row).text(3))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+
+    let indexed_lookups: &[(&str, Vec<SqlValue>, &str)] = &[
+        (
+            "SELECT id FROM issues WHERE project_id = ?1 AND number = ?2",
+            vec![SqlValue::Integer(1), SqlValue::Integer(1)],
+            "SEARCH issues USING",
+        ),
+        (
+            "SELECT id FROM issues WHERE parent_id = ?1",
+            vec![SqlValue::Integer(1)],
+            "INDEX issues_by_parent",
+        ),
+        (
+            "SELECT id FROM issues WHERE client_key = ?1",
+            vec![SqlValue::Text("ck-parent".into())],
+            "INDEX issues_by_client_key",
+        ),
+        (
+            "SELECT id FROM issues ORDER BY sort_order, project_id, number LIMIT 50",
+            vec![],
+            "USING COVERING INDEX issues_by_order",
+        ),
+        (
+            "SELECT source_id FROM relations WHERE target_id = ?1",
+            vec![SqlValue::Integer(1)],
+            "INDEX relations_by_target",
+        ),
+        (
+            "SELECT number, text FROM notes WHERE issue_id = ?1 ORDER BY number",
+            vec![SqlValue::Integer(2)],
+            "SEARCH notes USING PRIMARY KEY",
+        ),
+        (
+            "SELECT seq FROM event_subjects WHERE issue_id = ?1",
+            vec![SqlValue::Integer(1)],
+            "SEARCH event_subjects USING PRIMARY KEY",
+        ),
+        (
+            "SELECT seq FROM event_project_subjects WHERE project_id = ?1",
+            vec![SqlValue::Integer(1)],
+            "SEARCH event_project_subjects USING PRIMARY KEY",
+        ),
+        (
+            "SELECT id FROM oauth_sessions WHERE token_hash = ?1",
+            vec![SqlValue::Text("hash".into())],
+            "SEARCH oauth_sessions USING",
+        ),
+        (
+            "SELECT id FROM oauth_sessions WHERE user_id = ?1",
+            vec![SqlValue::Text("usr_1".into())],
+            "INDEX oauth_sessions_by_user",
+        ),
+        (
+            "SELECT id FROM oauth_sessions WHERE expires_at < ?1",
+            vec![SqlValue::Text("2026-01-01T00:00:00Z".into())],
+            "INDEX oauth_sessions_expires",
+        ),
+        (
+            "SELECT id FROM auth_tokens WHERE token_hash = ?1",
+            vec![SqlValue::Text("hash".into())],
+            "SEARCH auth_tokens USING",
+        ),
+        (
+            "SELECT id FROM auth_tokens WHERE user_id = ?1",
+            vec![SqlValue::Text("usr_1".into())],
+            "INDEX auth_tokens_by_user",
+        ),
+        (
+            "SELECT id FROM ws_tickets WHERE token_hash = ?1",
+            vec![SqlValue::Text("hash".into())],
+            "SEARCH ws_tickets USING",
+        ),
+        (
+            "SELECT id FROM ws_tickets WHERE token_id = ?1",
+            vec![SqlValue::Text("tok_1".into())],
+            "INDEX ws_tickets_by_token",
+        ),
+        (
+            "SELECT device_code_hash FROM device_codes WHERE user_code = ?1",
+            vec![SqlValue::Text("ABCD-EFGH".into())],
+            "SEARCH device_codes USING",
+        ),
+        (
+            "SELECT device_code_hash FROM device_codes WHERE user_id = ?1",
+            vec![SqlValue::Text("usr_1".into())],
+            "INDEX device_codes_by_user",
+        ),
+        (
+            "SELECT delivery_id FROM webhook_deliveries WHERE received_at < ?1",
+            vec![SqlValue::Text("2026-01-01T00:00:00Z".into())],
+            "INDEX webhook_deliveries_received",
+        ),
+    ];
+
+    for (sql, params, expected_plan) in indexed_lookups {
+        let plan = explain(sql, params);
+        assert!(
+            plan.contains(expected_plan),
+            "unexpected query plan for `{sql}`:\n  got: {plan}\n  expected to contain: {expected_plan}"
+        );
+        if !sql.contains("ORDER BY sort_order") {
+            assert!(
+                plan.contains("SEARCH "),
+                "point/range lookup `{sql}` must use SEARCH, got: {plan}"
+            );
+        }
+        assert!(
+            !plan.contains("USE TEMP B-TREE FOR ORDER BY"),
+            "query `{sql}` regressed to a temp B-tree sort: {plan}"
+        );
+    }
 }
