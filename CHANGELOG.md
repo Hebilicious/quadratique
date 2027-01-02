@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.2.0](https://github.com/Hebilicious/quadratique/compare/v1.1.1...v1.2.0) (2027-01-02)
+
+### Features
+
+- add Markdown rendering, due/milestone & multi-founder readability, and board polish ([#158](https://github.com/Hebilicious/quadratique/pull/158), [`e64cdc6`](https://github.com/Hebilicious/quadratique/commit/e64cdc647df9bb64770d09feb1dac985e8e1ea76))
+
+  Refs: QUA-184
+
+- add DB-backed admin-managed outgoing notification sinks ([#157](https://github.com/Hebilicious/quadratique/pull/157), [`44d44a9`](https://github.com/Hebilicious/quadratique/commit/44d44a98869c287aa96f479ed8d3d5b54cd6aadf))
+
+  Store outgoing notification sinks in an unversioned workspace meta row
+  (schema v1, capped at 20, excluded from portable store exports, disabled
+  and unscoped on store import --force) and manage them at runtime through
+  five hosted admin-only AcidCat capabilities (cli/socket only):
+  notification.list, notification.create, notification.update,
+  notification.delete, and notification.test.
+
+  Harden outbound webhook delivery on both native server and Cloudflare
+  Worker runtimes (public HTTPS:443 DNS-only URL validation, Discord host
+  and path allowlist, native DNS-pinned IPv4/IPv6 global-routable check,
+  Worker RequestRedirect::Manual + 10s timeout + body skip, host-only
+  redacted errors, write-only URLs and HMAC secrets) with cached
+  NotificationHub dispatch and project-only commit lookups.
+
+  Refs: QUA-186
+
+- add IssueSummary due/milestone, non-git project ergonomics, and QUADRATIQUE_TOKEN ([#156](https://github.com/Hebilicious/quadratique/pull/156), [`3bbbb15`](https://github.com/Hebilicious/quadratique/commit/3bbbb15ce24aa4750bd3bb993283ba9f268c8b30))
+
+  Refs: QUA-185
+
+### Fixes
+
+- prepare schema v1->v2 migration path and add query-plan guards ([#164](https://github.com/Hebilicious/quadratique/pull/164), [`9a6e4c1`](https://github.com/Hebilicious/quadratique/commit/9a6e4c10735d0740c454bf12a1fdb40c4a45af69))
+
+  - Initialize fresh empty stores (version == 0) directly at current_schema
+    in one transaction with 0 events so non-force store imports succeed
+    after future schema bumps.
+  - Derive TARGET_SCHEMA_VERSION from SCHEMA_VERSION, parameterize bundle
+    export/import/verify over target_schema and migrations, and upcast
+    v1..=target_schema bundles on import (preserving 1.1.0 backups and
+    quadratique-migrate-doltlite v1 exports while rejecting newer schemas
+    and verifying state integrity against replayed events).
+  - Isolate the synthetic v1->v2 proptest from production MIGRATIONS.len()
+    and add end-to-end v1/v2 bundle export/import/upcast/tamper tests.
+  - Add schema_integrity_and_hot_query_explain_plans asserting PRAGMA
+    integrity_check, PRAGMA foreign_key_check, and EXPLAIN QUERY PLAN
+    index usage across 18 hot queries after ANALYZE on populated tables.
+
+  Refs: QUA-189
+
 ## [1.1.1](https://github.com/Hebilicious/quadratique/compare/v1.1.0...v1.1.1) (2027-01-02)
 
 ### Fixes
