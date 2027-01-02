@@ -384,7 +384,7 @@ mod tests {
         AsOf, Call, Commit, CommitReceiver, ReadWork, Store, StoreDriver, StoreError, WriteWork,
     };
 
-    struct StubDriver;
+    pub(super) struct StubDriver;
 
     impl StoreDriver for StubDriver {
         fn write_erased<'a>(
@@ -432,6 +432,32 @@ mod tests {
 
         fn revoke<'a>(&'a self, _label: &'a str) -> BoxFuture<'a, Result<bool, String>> {
             Box::pin(std::future::ready(Ok(false)))
+        }
+    }
+
+    #[test]
+    fn project_create_refuses_a_remote_together_with_no_remote() {
+        let app = application().expect("core application builds cleanly");
+        let caller = Caller {
+            actor: crate::domain::Actor::human(Some("sam")),
+            working_copy: WorkingCopy::default(),
+        };
+        let context = Context::new(Store::from_driver(Arc::new(StubDriver)), caller);
+        let session = Session::open(&app, "socket", Arc::new(context));
+        let outcome = futures::executor::block_on(session.invoke(
+            "project.create",
+            json!({ "key": "BIZ", "name": "Business", "remote": "https://github.com/Org/Repo", "noRemote": true }),
+            &CancellationToken::new(),
+        ));
+        match outcome {
+            Outcome::CallFailure(failure) => {
+                assert_eq!(
+                    failure.kind,
+                    acid_cat_core::Kind::InvalidInput,
+                    "{failure:?}"
+                );
+            }
+            other => panic!("unexpected outcome: {other:?}"),
         }
     }
 

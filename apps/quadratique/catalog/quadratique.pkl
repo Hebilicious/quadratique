@@ -111,9 +111,9 @@ local function tagged(tag: String, value: String, fields: Dynamic, names: Listin
 local workflowMoves = new Listing<Dynamic> {
   new { name = "claim"; category = "started"; status = "in-progress"; text = "Used by `issue.claim`." }
   new { name = "review"; category = "started"; status = "in-review"; text = "Used by `issue.finish`: the work is finished and waits for its merge." }
-  new { name = "merge"; category = "started or completed"; status = "merged"; text = "Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }
+  new { name = "merge"; category = "started or completed"; status = "merged"; optional = true; text = "Optional. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge. Leave it out for a project with no git repository: `issue.finish` then moves to the first completed status where it would move to this one, the ref watcher moves nothing, `issue.advance` fails with `NotAfterMerge`, and an issue counts as merged from the first completed status on." }
   new { name = "release"; category = "unstarted"; status = "todo"; text = "Used by `issue.release`." }
-  new { name = "checks"; category = "backlog, unstarted, started or completed"; status = "done"; optional = true; text = "Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." }
+  new { name = "checks"; category = "backlog, unstarted, started or completed"; status = "done"; optional = true; text = "Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status, so it needs a `merge` move. Without it, an issue stays in the `merge` status until someone moves it." }
 }
 
 local timestamp = new Dynamic { type = "string"; format = "date-time" }
@@ -178,6 +178,8 @@ local summaryProperties = new Dynamic {
   category = module.ref("Category")
   priority = module.ref("Priority")
   labels = array(module.ref("Label"), 20, null)
+  milestone = string(64, null)
+  due = module.ref("Date")
   parent = module.ref("IssueId")
   assignee = module.ref("Assignee")
   claim = module.ref("Claim")
@@ -199,11 +201,9 @@ local summaryProperties = new Dynamic {
   updatedAt = timestamp
 }
 
-/// The fields of an issue's summary that the store holds: `issue.list` filters on them with `where`, in its query.
-/// `ready`, `blockedBy` and `notReady` are computed from the board for each caller, so they are left out.
-local storedSummary = new Dynamic {
+local whereFilterableSummary = new Dynamic {
   type = "object"
-  properties = summaryProperties.toMap().remove("ready").remove("blockedBy").remove("notReady").toDynamic()
+  properties = summaryProperties.toMap().remove("ready").remove("blockedBy").remove("notReady").remove("milestone").remove("due").toDynamic()
 }
 
 local summaryRequired = new Listing<String> {
@@ -263,7 +263,7 @@ types {
   }
   ["Workflow"] {
     type = "object"
-    description = "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default."
+    description = "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status, which it needs (`InvalidMove` otherwise). `project.create` gives the default."
     additionalProperties = false
     properties {
       statuses {
@@ -447,8 +447,6 @@ types {
       acceptance = bodyField("The acceptance criteria.")
       notes = array(module.ref("Note"), 50, "The last 50 notes, oldest first. A note is never changed or removed; `history.query` with `issue` gives every note.")
       evidence = bodyField("What was checked, from `issue.finish`.")
-      milestone = string(64, null)
-      due = module.ref("Date")
       relations = array(module.ref("Relation"), null, null)
       children = array(module.ref("IssueId"), null, null)
       createdAt = timestamp
@@ -875,7 +873,7 @@ capabilities {
   }
 
   ["project.create"] {
-    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
+    description = "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote to it; when `remote` names another remote, bind only that remote (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). With `noRemote`, bind neither, for a project with no git repository. `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository." + projectCommitted
     audience { "cli"; "socket"; "web" }
     input {
       type = "object"
@@ -885,7 +883,12 @@ capabilities {
         key = module.ref("ProjectKey")
         name = string(100, null)
         defaultBranch = string(255, "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.")
-        remote = string(512, "Override the canonical repository remote URL (for fork workflows).")
+        remote = string(512, "Canonical repository remote URL. When it differs from the working copy's remote, the working copy's repository is not auto-bound.")
+        noRemote {
+          type = "boolean"
+          ["default"] = false
+          description = "Bind no git repository and no remote, even when the caller is in one. With `remote` too, the call fails with `invalid-input`."
+        }
         extra = module.ref("Extra")
         ["dangerously-take-key"] {
           type = "boolean"
@@ -965,7 +968,7 @@ capabilities {
         problem {
           type = "string"
           enum { "missing"; "category"; "merge"; "order" }
-          description = "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status."
+          description = "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status, or the workflow has no `merge` move."
         }
       }, new Listing { "move"; "status"; "problem" })
       ["StatusInUse"] = failure(new Dynamic {
@@ -1008,7 +1011,7 @@ capabilities {
       additionalProperties = false
       properties {
         // At most 500 filters: with the other filters, the store's query stays within SQLite's expression depth of 1000.
-        where = (module.where(storedSummary)) { maxItems = 500 }
+        where = (module.where(whereFilterableSummary)) { maxItems = 500 }
         assignee = module.ref("Assignee")
         claim {
           type = "string"
@@ -1205,7 +1208,7 @@ capabilities {
   }
 
   ["issue.finish"] {
-    description = "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`.\(asOnUpdate) An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged." + committed
+    description = "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`.\(asOnUpdate) An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence; in a workflow with no `merge` move, to its first completed status, or, with none of those either, to the `review` status, and the claim stays. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged." + committed
     audience { "cli"; "mcp"; "socket"; "web" }
     input = finishInput("IssueFinishInput")
     output = module.ref("IssueAnswer")
@@ -1337,7 +1340,7 @@ capabilities {
       ...failures(new Listing { "NotFound"; "NoProject"; "UnknownStatus" })
       ["NotAfterMerge"] = failure(new Dynamic {
         status = module.ref("Status")
-        statuses = array(module.ref("Status"), 20, "The statuses after the workflow's `merge` status that are not of the canceled category.")
+        statuses = array(module.ref("Status"), 20, "The statuses after the workflow's `merge` status that are not of the canceled category. Empty when the workflow has no `merge` move.")
       }, new Listing { "status"; "statuses" })
       ["NotInRepository"] = failure(new Dynamic {
         commit = module.ref("GitCommit")

@@ -88,7 +88,7 @@ pub fn code_workflow() -> Workflow {
         moves: Moves {
             claim: "in-progress".into(),
             review: "in-review".into(),
-            merge: "merged".into(),
+            merge: Some("merged".into()),
             release: "todo".into(),
             checks: Some("done".into()),
         },
@@ -113,7 +113,7 @@ pub fn done_at_merge_workflow() -> Workflow {
         moves: Moves {
             claim: "doing".into(),
             review: "checking".into(),
-            merge: "shipped".into(),
+            merge: Some("shipped".into()),
             release: "ready".into(),
             checks: None,
         },

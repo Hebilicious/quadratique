@@ -40,7 +40,7 @@ pub async fn waiting(store: &Store, project: &str) -> Result<Vec<Waiting>, Refus
                 let Some(record) = view.issue(&issue)? else {
                     continue;
                 };
-                if record.project == project && record.status == workflow.moves.merge {
+                if record.project == project && workflow.is_merge(&record.status) {
                     waiting.push(Waiting { issue, landed });
                 }
             }
@@ -79,8 +79,7 @@ pub async fn passed(
             let Some(status) = domain_project.workflow.moves.checks.clone() else {
                 return Ok(());
             };
-            if record.project != project.key || record.status != domain_project.workflow.moves.merge
-            {
+            if record.project != project.key || !domain_project.workflow.is_merge(&record.status) {
                 return Ok(());
             }
             let domain_issue = Board::load(tx)?.issue(&record)?;
@@ -164,7 +163,7 @@ fn waits_for_checks(view: &View<'_>, project: &str, issue: &str) -> Result<bool,
     let workflow = model::workflow(&board::project(view, &record.project)?.workflow)?;
     Ok(record.project == project
         && workflow.moves.checks.is_some()
-        && record.status == workflow.moves.merge)
+        && workflow.is_merge(&record.status))
 }
 
 fn listed(checks: &[Check]) -> String {

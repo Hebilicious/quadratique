@@ -749,6 +749,9 @@ export const $defs = {
       "claim": {
         "$ref": "#/$defs/Claim"
       },
+      "due": {
+        "$ref": "#/$defs/Date"
+      },
       "id": {
         "$ref": "#/$defs/IssueId"
       },
@@ -758,6 +761,11 @@ export const $defs = {
         },
         "maxItems": 20,
         "type": "array"
+      },
+      "milestone": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
       },
       "notReady": {
         "description": "Why the issue is not ready; absent when it is.",
@@ -1454,14 +1462,14 @@ export const $defs = {
         }
       ]
     },
-    "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.",
+    "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status, which it needs (`InvalidMove` otherwise). `project.create` gives the default.",
     "properties": {
       "moves": {
         "additionalProperties": false,
         "properties": {
           "checks": {
             "$ref": "#/$defs/Status",
-            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it."
+            "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status, so it needs a `merge` move. Without it, an issue stays in the `merge` status until someone moves it."
           },
           "claim": {
             "$ref": "#/$defs/Status",
@@ -1469,7 +1477,7 @@ export const $defs = {
           },
           "merge": {
             "$ref": "#/$defs/Status",
-            "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge."
+            "description": "A status of the category started or completed. Optional. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge. Leave it out for a project with no git repository: `issue.finish` then moves to the first completed status where it would move to this one, the ref watcher moves nothing, `issue.advance` fails with `NotAfterMerge`, and an issue counts as merged from the first completed status on."
           },
           "release": {
             "$ref": "#/$defs/Status",
@@ -1483,7 +1491,6 @@ export const $defs = {
         "required": [
           "claim",
           "review",
-          "merge",
           "release"
         ],
         "type": "object"
@@ -1660,72 +1667,84 @@ function checkIssueSummary(value: unknown, path: Path, issues: Issues): boolean 
       const value6 = value["claim"];
       checkClaim(value6, [...path, "claim"], issues);
     }
+    if (Object.hasOwn(value, "due")) {
+      const value7 = value["due"];
+      checkDate(value7, [...path, "due"], issues);
+    }
     if (Object.hasOwn(value, "id")) {
-      const value7 = value["id"];
-      checkIssueId(value7, [...path, "id"], issues);
+      const value8 = value["id"];
+      checkIssueId(value8, [...path, "id"], issues);
     }
     if (Object.hasOwn(value, "labels")) {
-      const value8 = value["labels"];
-      if (!Array.isArray(value8)) report(issues, [...path, "labels"], "must be an array");
-      if (Array.isArray(value8)) {
-        if (value8.length > 20) report(issues, [...path, "labels"], "must have at most 20 items");
-        for (const [index9, item10] of value8.entries()) {
-          checkLabel(item10, [...path, "labels", index9], issues);
+      const value9 = value["labels"];
+      if (!Array.isArray(value9)) report(issues, [...path, "labels"], "must be an array");
+      if (Array.isArray(value9)) {
+        if (value9.length > 20) report(issues, [...path, "labels"], "must have at most 20 items");
+        for (const [index10, item11] of value9.entries()) {
+          checkLabel(item11, [...path, "labels", index10], issues);
         }
       }
     }
+    if (Object.hasOwn(value, "milestone")) {
+      const value12 = value["milestone"];
+      if (!(typeof value12 === "string")) report(issues, [...path, "milestone"], "must be a string");
+      if (typeof value12 === "string") {
+        if (Array.from(value12).length < 1) report(issues, [...path, "milestone"], "must have at least 1 characters");
+        if (Array.from(value12).length > 64) report(issues, [...path, "milestone"], "must have at most 64 characters");
+      }
+    }
     if (Object.hasOwn(value, "notReady")) {
-      const value11 = value["notReady"];
-      if (!Array.isArray(value11)) report(issues, [...path, "notReady"], "must be an array");
-      if (Array.isArray(value11)) {
-        if (value11.length > 7) report(issues, [...path, "notReady"], "must have at most 7 items");
-        for (const [index12, item13] of value11.entries()) {
-          checkNotReadyReason(item13, [...path, "notReady", index12], issues);
+      const value13 = value["notReady"];
+      if (!Array.isArray(value13)) report(issues, [...path, "notReady"], "must be an array");
+      if (Array.isArray(value13)) {
+        if (value13.length > 7) report(issues, [...path, "notReady"], "must have at most 7 items");
+        for (const [index14, item15] of value13.entries()) {
+          checkNotReadyReason(item15, [...path, "notReady", index14], issues);
         }
       }
     }
     if (Object.hasOwn(value, "order")) {
-      const value14 = value["order"];
-      if (!Number.isFinite(value14)) report(issues, [...path, "order"], "must be a number");
+      const value16 = value["order"];
+      if (!Number.isFinite(value16)) report(issues, [...path, "order"], "must be a number");
     }
     if (Object.hasOwn(value, "parent")) {
-      const value15 = value["parent"];
-      checkIssueId(value15, [...path, "parent"], issues);
+      const value17 = value["parent"];
+      checkIssueId(value17, [...path, "parent"], issues);
     }
     if (Object.hasOwn(value, "priority")) {
-      const value16 = value["priority"];
-      checkPriority(value16, [...path, "priority"], issues);
+      const value18 = value["priority"];
+      checkPriority(value18, [...path, "priority"], issues);
     }
     if (Object.hasOwn(value, "project")) {
-      const value17 = value["project"];
-      checkProjectKey(value17, [...path, "project"], issues);
+      const value19 = value["project"];
+      checkProjectKey(value19, [...path, "project"], issues);
     }
     if (Object.hasOwn(value, "ready")) {
-      const value18 = value["ready"];
-      if (!(typeof value18 === "boolean")) report(issues, [...path, "ready"], "must be a boolean");
+      const value20 = value["ready"];
+      if (!(typeof value20 === "boolean")) report(issues, [...path, "ready"], "must be a boolean");
     }
     if (Object.hasOwn(value, "revision")) {
-      const value19 = value["revision"];
-      if (!Number.isInteger(value19)) report(issues, [...path, "revision"], "must be an integer");
-      if (typeof value19 === "number") {
-        if (value19 < 1) report(issues, [...path, "revision"], "must be at least 1");
+      const value21 = value["revision"];
+      if (!Number.isInteger(value21)) report(issues, [...path, "revision"], "must be an integer");
+      if (typeof value21 === "number") {
+        if (value21 < 1) report(issues, [...path, "revision"], "must be at least 1");
       }
     }
     if (Object.hasOwn(value, "status")) {
-      const value20 = value["status"];
-      checkStatus(value20, [...path, "status"], issues);
+      const value22 = value["status"];
+      checkStatus(value22, [...path, "status"], issues);
     }
     if (Object.hasOwn(value, "title")) {
-      const value21 = value["title"];
-      if (!(typeof value21 === "string")) report(issues, [...path, "title"], "must be a string");
-      if (typeof value21 === "string") {
-        if (Array.from(value21).length < 1) report(issues, [...path, "title"], "must have at least 1 characters");
-        if (Array.from(value21).length > 200) report(issues, [...path, "title"], "must have at most 200 characters");
+      const value23 = value["title"];
+      if (!(typeof value23 === "string")) report(issues, [...path, "title"], "must be a string");
+      if (typeof value23 === "string") {
+        if (Array.from(value23).length < 1) report(issues, [...path, "title"], "must have at least 1 characters");
+        if (Array.from(value23).length > 200) report(issues, [...path, "title"], "must have at most 200 characters");
       }
     }
     if (Object.hasOwn(value, "updatedAt")) {
-      const value22 = value["updatedAt"];
-      if (!(typeof value22 === "string")) report(issues, [...path, "updatedAt"], "must be a string");
+      const value24 = value["updatedAt"];
+      if (!(typeof value24 === "string")) report(issues, [...path, "updatedAt"], "must be a string");
     }
   }
   return issues.length === count;
@@ -1888,6 +1907,15 @@ function checkPrincipal(value: unknown, path: Path, issues: Issues): boolean {
       if (!(typeof value2 === "string")) report(issues, [...path, "kind"], "must be a string");
       if (!equalsOneOf(value2, ["user","token"])) report(issues, [...path, "kind"], "must be one of \"user\", \"token\"");
     }
+  }
+  return issues.length === count;
+}
+
+function checkDate(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (!new RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "u").test(value)) report(issues, path, "must match the pattern ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$");
   }
   return issues.length === count;
 }
@@ -2281,15 +2309,6 @@ function checkIssue(value: unknown, path: Path, issues: Issues): boolean {
   return issues.length === count;
 }
 
-function checkDate(value: unknown, path: Path, issues: Issues): boolean {
-  const count = issues.length;
-  if (!(typeof value === "string")) report(issues, path, "must be a string");
-  if (typeof value === "string") {
-    if (!new RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "u").test(value)) report(issues, path, "must match the pattern ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$");
-  }
-  return issues.length === count;
-}
-
 function checkNote(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -2604,7 +2623,6 @@ function checkWorkflow(value: unknown, path: Path, issues: Issues): boolean {
       if (isJsonObject(value1)) {
         if (!Object.hasOwn(value1, "claim")) report(issues, [...path, "moves"], "must have the property \"claim\"");
         if (!Object.hasOwn(value1, "review")) report(issues, [...path, "moves"], "must have the property \"review\"");
-        if (!Object.hasOwn(value1, "merge")) report(issues, [...path, "moves"], "must have the property \"merge\"");
         if (!Object.hasOwn(value1, "release")) report(issues, [...path, "moves"], "must have the property \"release\"");
         if (Object.hasOwn(value1, "checks")) {
           const value2 = value1["checks"];
@@ -3974,17 +3992,21 @@ function checkProjectCreateInput(value: unknown, path: Path, issues: Issues): bo
         if (Array.from(value5).length > 100) report(issues, [...path, "name"], "must have at most 100 characters");
       }
     }
+    if (Object.hasOwn(value, "noRemote")) {
+      const value6 = value["noRemote"];
+      if (!(typeof value6 === "boolean")) report(issues, [...path, "noRemote"], "must be a boolean");
+    }
     if (Object.hasOwn(value, "remote")) {
-      const value6 = value["remote"];
-      if (!(typeof value6 === "string")) report(issues, [...path, "remote"], "must be a string");
-      if (typeof value6 === "string") {
-        if (Array.from(value6).length < 1) report(issues, [...path, "remote"], "must have at least 1 characters");
-        if (Array.from(value6).length > 512) report(issues, [...path, "remote"], "must have at most 512 characters");
+      const value7 = value["remote"];
+      if (!(typeof value7 === "string")) report(issues, [...path, "remote"], "must be a string");
+      if (typeof value7 === "string") {
+        if (Array.from(value7).length < 1) report(issues, [...path, "remote"], "must have at least 1 characters");
+        if (Array.from(value7).length > 512) report(issues, [...path, "remote"], "must have at most 512 characters");
       }
     }
-    for (const key7 of Object.keys(value)) {
-      if (!(["dangerously-take-key","defaultBranch","extra","key","name","remote"].includes(key7))) {
-        report(issues, [...path, key7], "must not be present");
+    for (const key8 of Object.keys(value)) {
+      if (!(["dangerously-take-key","defaultBranch","extra","key","name","noRemote","remote"].includes(key8))) {
+        report(issues, [...path, key8], "must not be present");
       }
     }
   }
@@ -4639,6 +4661,12 @@ export const ProjectKey = app.withJsonSchema(
   { "$ref":"#/$defs/ProjectKey", $defs },
 );
 
+export type Date = string;
+export const Date = app.withJsonSchema(
+  Schema.String.annotate({ "description": "A day, such as `2030-01-15`." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "identifier": "Date" })),
+  { "$ref":"#/$defs/Date", $defs },
+);
+
 export type Label = string;
 export const Label = app.withJsonSchema(
   Schema.String.check(Schema.isMaxCodePoints(48).annotate({ "expected": "a string with at most 48 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z0-9]+([:._-][a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z0-9]+([:._-][a-z0-9]+)*$", "identifier": "Label" })),
@@ -4661,12 +4689,6 @@ export type Status = string;
 export const Status = app.withJsonSchema(
   Schema.String.annotate({ "description": "A status of the project's workflow, by its key, such as `in-review`. Rules read its category, its place in the workflow's `statuses` and the workflow's `moves`, never its key." }).check(Schema.isMaxCodePoints(32).annotate({ "expected": "a string with at most 32 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "identifier": "Status" })),
   { "$ref":"#/$defs/Status", $defs },
-);
-
-export type Date = string;
-export const Date = app.withJsonSchema(
-  Schema.String.annotate({ "description": "A day, such as `2030-01-15`." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)$", "identifier": "Date" })),
-  { "$ref":"#/$defs/Date", $defs },
 );
 
 export type Extra = { readonly [x: string]: string };
@@ -4921,9 +4943,9 @@ export const Claim = app.withJsonSchema(
   { "$ref":"#/$defs/Claim", $defs },
 );
 
-export type Workflow = { readonly "moves": { readonly "checks"?: Status, readonly "claim": Status, readonly "merge": Status, readonly "release": Status, readonly "review": Status }, readonly "statuses": ReadonlyArray<WorkflowStatus> };
+export type Workflow = { readonly "moves": { readonly "checks"?: Status, readonly "claim": Status, readonly "merge"?: Status, readonly "release": Status, readonly "review": Status }, readonly "statuses": ReadonlyArray<WorkflowStatus> };
 export const Workflow = app.withJsonSchema(
-  checked(Schema.Struct({ "moves": Schema.Struct({ "checks": Schema.optionalKey(Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status. Without it, an issue stays in the `merge` status until someone moves it." })), "claim": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.claim`." }), "merge": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started or completed. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge." }), "release": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category unstarted. Used by `issue.release`." }), "review": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.finish`: the work is finished and waits for its merge." }) }), "statuses": Schema.Array(WorkflowStatus).annotate({ "description": "In board order, each key once." }).check(Schema.isMinLength(3).annotate({ "expected": "a value with a length of at least 3" })).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }).annotate({ "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status (`InvalidMove` otherwise). `project.create` gives the default.", "default": { "moves": { "checks": "done", "claim": "in-progress", "merge": "merged", "release": "todo", "review": "in-review" }, "statuses": [{ "category": "backlog", "key": "backlog", "name": "Backlog" }, { "category": "unstarted", "key": "todo", "name": "Todo" }, { "category": "started", "key": "in-progress", "name": "In progress" }, { "category": "started", "key": "in-review", "name": "In review" }, { "category": "started", "key": "merged", "name": "Merged" }, { "category": "completed", "key": "done", "name": "Done" }, { "category": "canceled", "key": "canceled", "name": "Canceled" }] }, "identifier": "Workflow" }), checkWorkflow),
+  checked(Schema.Struct({ "moves": Schema.Struct({ "checks": Schema.optionalKey(Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category backlog, unstarted, started or completed. Optional. Used by the ref watcher: every check of the commit that landed the issue on the default branch passed; a commit with a `.github/workflows/*.{yml,yaml}` workflow that triggers on `push` (or cannot be parsed) waits for a run of GitHub Actions, and one without such a workflow and without checks passes. A status after the `merge` status, so it needs a `merge` move. Without it, an issue stays in the `merge` status until someone moves it." })), "claim": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.claim`." }), "merge": Schema.optionalKey(Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started or completed. Optional. Used by `issue.finish` and the ref watcher: the work is in the default branch. Completed when the project has no step after the merge. Leave it out for a project with no git repository: `issue.finish` then moves to the first completed status where it would move to this one, the ref watcher moves nothing, `issue.advance` fails with `NotAfterMerge`, and an issue counts as merged from the first completed status on." })), "release": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category unstarted. Used by `issue.release`." }), "review": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "A status of the category started. Used by `issue.finish`: the work is finished and waits for its merge." }) }), "statuses": Schema.Array(WorkflowStatus).annotate({ "description": "In board order, each key once." }).check(Schema.isMinLength(3).annotate({ "expected": "a value with a length of at least 3" })).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }).annotate({ "description": "A project's statuses, and the status that each move of the server puts an issue in. Each key is once in `statuses` (`DuplicateStatus` otherwise). Each move names a status of the workflow, of the category it requires, the `merge` status is neither the `claim` nor the `review` status, and the `checks` status comes after the `merge` status, which it needs (`InvalidMove` otherwise). `project.create` gives the default.", "default": { "moves": { "checks": "done", "claim": "in-progress", "merge": "merged", "release": "todo", "review": "in-review" }, "statuses": [{ "category": "backlog", "key": "backlog", "name": "Backlog" }, { "category": "unstarted", "key": "todo", "name": "Todo" }, { "category": "started", "key": "in-progress", "name": "In progress" }, { "category": "started", "key": "in-review", "name": "In review" }, { "category": "started", "key": "merged", "name": "Merged" }, { "category": "completed", "key": "done", "name": "Done" }, { "category": "canceled", "key": "canceled", "name": "Canceled" }] }, "identifier": "Workflow" }), checkWorkflow),
   { "$ref":"#/$defs/Workflow", $defs },
 );
 
@@ -4945,9 +4967,9 @@ export const SavedViews = app.withJsonSchema(
   { "$ref":"#/$defs/SavedViews", $defs },
 );
 
-export type IssueSummary = { readonly "assignee"?: Assignee, readonly "blockedBy": ReadonlyArray<IssueId>, readonly "category": Category, readonly "claim"?: Claim, readonly "id": IssueId, readonly "labels": ReadonlyArray<Label>, readonly "notReady"?: ReadonlyArray<NotReadyReason>, readonly "order": number, readonly "parent"?: IssueId, readonly "priority": Priority, readonly "project": ProjectKey, readonly "ready": boolean, readonly "revision": number, readonly "status": Status, readonly "title": string, readonly "updatedAt": string } & { readonly [x: string]: Schema.Json };
+export type IssueSummary = { readonly "assignee"?: Assignee, readonly "blockedBy": ReadonlyArray<IssueId>, readonly "category": Category, readonly "claim"?: Claim, readonly "due"?: Date, readonly "id": IssueId, readonly "labels": ReadonlyArray<Label>, readonly "milestone"?: string, readonly "notReady"?: ReadonlyArray<NotReadyReason>, readonly "order": number, readonly "parent"?: IssueId, readonly "priority": Priority, readonly "project": ProjectKey, readonly "ready": boolean, readonly "revision": number, readonly "status": Status, readonly "title": string, readonly "updatedAt": string } & { readonly [x: string]: Schema.Json };
 export const IssueSummary = app.withJsonSchema(
-  checked(Schema.StructWithRest(Schema.Struct({ "assignee": Schema.optionalKey(Assignee), "blockedBy": Schema.Array(IssueId).annotate({ "description": "The unresolved issues that keep this one from being ready: its blockers, its unresolved children, the blockers of its ancestors, and the issues it is stacked on that give it the reason `stacked`." }), "category": Category, "claim": Schema.optionalKey(Claim), "id": IssueId, "labels": Schema.Array(Label).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "notReady": Schema.optionalKey(Schema.Array(NotReadyReason).annotate({ "description": "Why the issue is not ready; absent when it is." }).check(Schema.isMaxLength(7).annotate({ "expected": "a value with a length of at most 7" }))), "order": Schema.Number.annotate({ "description": "The position of the issue in lists and boards. Lower comes first." }).check(Schema.isFinite().annotate({ "expected": "a finite number" })), "parent": Schema.optionalKey(IssueId), "priority": Priority, "project": ProjectKey, "ready": Schema.Boolean.annotate({ "description": "Computed, never stored. True when the category is unstarted, nobody holds a claim, every blocker and every child is resolved, no ancestor has an unresolved blocker, every issue it is stacked on is in review and the caller works from its branch, or is merged, and the issue is assigned to nobody or to the caller: the human, or the caller's role. A blocker that cannot be read counts as unresolved." }), "revision": Schema.Number.annotate({ "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "status": Status, "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "updatedAt": Schema.String.annotate({ "format": "date-time" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "IssueSummary" }), checkIssueSummary),
+  checked(Schema.StructWithRest(Schema.Struct({ "assignee": Schema.optionalKey(Assignee), "blockedBy": Schema.Array(IssueId).annotate({ "description": "The unresolved issues that keep this one from being ready: its blockers, its unresolved children, the blockers of its ancestors, and the issues it is stacked on that give it the reason `stacked`." }), "category": Category, "claim": Schema.optionalKey(Claim), "due": Schema.optionalKey(Date), "id": IssueId, "labels": Schema.Array(Label).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "milestone": Schema.optionalKey(Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" }))), "notReady": Schema.optionalKey(Schema.Array(NotReadyReason).annotate({ "description": "Why the issue is not ready; absent when it is." }).check(Schema.isMaxLength(7).annotate({ "expected": "a value with a length of at most 7" }))), "order": Schema.Number.annotate({ "description": "The position of the issue in lists and boards. Lower comes first." }).check(Schema.isFinite().annotate({ "expected": "a finite number" })), "parent": Schema.optionalKey(IssueId), "priority": Priority, "project": ProjectKey, "ready": Schema.Boolean.annotate({ "description": "Computed, never stored. True when the category is unstarted, nobody holds a claim, every blocker and every child is resolved, no ancestor has an unresolved blocker, every issue it is stacked on is in review and the caller works from its branch, or is merged, and the issue is assigned to nobody or to the caller: the human, or the caller's role. A blocker that cannot be read counts as unresolved." }), "revision": Schema.Number.annotate({ "description": "Grows by one with each change to the issue's own fields, claims and status moves included; relations leave it. `issue.update` takes it." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(1).annotate({ "expected": "a value greater than or equal to 1" })), "status": Status, "title": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(200).annotate({ "expected": "a string with at most 200 code points" })), "updatedAt": Schema.String.annotate({ "format": "date-time" }) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "IssueSummary" }), checkIssueSummary),
   { "$ref":"#/$defs/IssueSummary", $defs },
 );
 
@@ -5054,8 +5076,8 @@ export const FailureNoProject = app.withJsonSchema(
 export type FailureNoProject = typeof FailureNoProject.Type;
 
 export const FailureNotAfterMerge = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "status": Status, "statuses": Schema.Array(Status).annotate({ "description": "The statuses after the workflow's `merge` status that are not of the canceled category." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "_tag": Schema.Literal("NotAfterMerge") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"status":{"$ref":"#/$defs/Status"},"statuses":{"description":"The statuses after the workflow's `merge` status that are not of the canceled category.","items":{"$ref":"#/$defs/Status"},"maxItems":20,"type":"array"}},"required":["status","statuses"],"type":"object", $defs },
+  Schema.StructWithRest(Schema.Struct({ "status": Status, "statuses": Schema.Array(Status).annotate({ "description": "The statuses after the workflow's `merge` status that are not of the canceled category. Empty when the workflow has no `merge` move." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })), "_tag": Schema.Literal("NotAfterMerge") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"status":{"$ref":"#/$defs/Status"},"statuses":{"description":"The statuses after the workflow's `merge` status that are not of the canceled category. Empty when the workflow has no `merge` move.","items":{"$ref":"#/$defs/Status"},"maxItems":20,"type":"array"}},"required":["status","statuses"],"type":"object", $defs },
 );
 export type FailureNotAfterMerge = typeof FailureNotAfterMerge.Type;
 
@@ -5306,8 +5328,8 @@ export const ProgramUpgradeOutput = app.withJsonSchema(
 export type ProgramUpgradeOutput = typeof ProgramUpgradeOutput.Type;
 
 export const ProjectCreateInput = app.withJsonSchema(
-  checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "remote": Schema.optionalKey(Schema.String.annotate({ "description": "Override the canonical repository remote URL (for fork workflows)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))) }).annotate({ "title": "ProjectCreateInput" }), checkProjectCreateInput),
-  { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra"},"key":{"$ref":"#/$defs/ProjectKey"},"name":{"maxLength":100,"minLength":1,"type":"string"},"remote":{"description":"Override the canonical repository remote URL (for fork workflows).","maxLength":512,"minLength":1,"type":"string"}},"required":["key","name"],"title":"ProjectCreateInput","type":"object", $defs },
+  checked(Schema.Struct({ "dangerously-take-key": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.", "default": false })), "defaultBranch": Schema.optionalKey(Schema.String.annotate({ "description": "The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" }))), "extra": Schema.optionalKey(Extra), "key": ProjectKey, "name": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(100).annotate({ "expected": "a string with at most 100 code points" })), "noRemote": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Bind no git repository and no remote, even when the caller is in one. With `remote` too, the call fails with `invalid-input`.", "default": false })), "remote": Schema.optionalKey(Schema.String.annotate({ "description": "Canonical repository remote URL. When it differs from the working copy's remote, the working copy's repository is not auto-bound." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))) }).annotate({ "title": "ProjectCreateInput" }), checkProjectCreateInput),
+  { "additionalProperties":false,"properties":{"dangerously-take-key":{"default":false,"description":"Human only. Take the key from a project that currently holds or reserves it; refused with `ClaimsHeld` while the losing project holds a claim.","type":"boolean"},"defaultBranch":{"description":"The branch whose commits are merged work. Default: the repository's `origin/HEAD`, else the branch checked out in its main worktree, else `main`.","maxLength":255,"minLength":1,"type":"string"},"extra":{"$ref":"#/$defs/Extra"},"key":{"$ref":"#/$defs/ProjectKey"},"name":{"maxLength":100,"minLength":1,"type":"string"},"noRemote":{"default":false,"description":"Bind no git repository and no remote, even when the caller is in one. With `remote` too, the call fails with `invalid-input`.","type":"boolean"},"remote":{"description":"Canonical repository remote URL. When it differs from the working copy's remote, the working copy's repository is not auto-bound.","maxLength":512,"minLength":1,"type":"string"}},"required":["key","name"],"title":"ProjectCreateInput","type":"object", $defs },
 );
 export type ProjectCreateInput = typeof ProjectCreateInput.Type;
 
@@ -5366,8 +5388,8 @@ export const FailureDuplicateStatus = app.withJsonSchema(
 export type FailureDuplicateStatus = typeof FailureDuplicateStatus.Type;
 
 export const FailureInvalidMove = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "move": Move, "problem": Schema.Literals(["missing", "category", "merge", "order"]).annotate({ "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status." }), "status": Status, "_tag": Schema.Literal("InvalidMove") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
-  { "properties":{"move":{"$ref":"#/$defs/Move"},"problem":{"description":"`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status.","enum":["missing","category","merge","order"],"type":"string"},"status":{"$ref":"#/$defs/Status"}},"required":["move","status","problem"],"type":"object", $defs },
+  Schema.StructWithRest(Schema.Struct({ "move": Move, "problem": Schema.Literals(["missing", "category", "merge", "order"]).annotate({ "description": "`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status, or the workflow has no `merge` move." }), "status": Status, "_tag": Schema.Literal("InvalidMove") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"move":{"$ref":"#/$defs/Move"},"problem":{"description":"`missing`: `status` is not in `statuses`. `category`: `status` is of another category than the move requires. `merge`: `move` is `claim` or `review`, and `status` is the `merge` status. `order`: `move` is `checks`, and `status` is not after the `merge` status, or the workflow has no `merge` move.","enum":["missing","category","merge","order"],"type":"string"},"status":{"$ref":"#/$defs/Status"}},"required":["move","status","problem"],"type":"object", $defs },
 );
 export type FailureInvalidMove = typeof FailureInvalidMove.Type;
 
@@ -5676,7 +5698,7 @@ export const issueCreate = {
 
 export const issueFinish = {
   id: "issue.finish",
-  "description": "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`. `humanWords` and `confidence` work as in `issue.update`. An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
+  "description": "Finish the work on an issue, with evidence of what was checked. The first case that applies decides. An issue of the canceled category: `Resolved`. Of the completed category, or in the workflow's `merge` status: success, and nothing changes, so a repeat is safe. An agent, on an issue assigned to the human: `HumanOnly`. `humanWords` and `confidence` work as in `issue.update`. An agent that does not hold the issue: `Held` when someone else holds it, `NotClaimed` when nobody does. The holder (as for `issue.claim`, from any worktree of its session), when the claim's branch is not the default branch: the issue moves to the `review` status, keeps its claim and takes the evidence; in the `review` status only the evidence changes. Otherwise (the holder on the default branch, or the human): the claim ends, and the issue moves to the workflow's `merge` status and takes the evidence; in a workflow with no `merge` move, to its first completed status, or, with none of those either, to the `review` status, and the claim stays. In either case, when the status the move ends in is the workflow's `merge` status or a later status that is not canceled, it fails with `BaseNotMerged` while an issue it is stacked on is not merged. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the issue to know.",
   "audience": ["cli","mcp","socket","web"],
   input: IssueFinishInput,
   output: IssueAnswer,
@@ -5774,7 +5796,7 @@ export const programUpgrade = {
 
 export const projectCreate = {
   id: "project.create",
-  "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote (overridable via `remote` for fork workflows) to it (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
+  "description": "Create a project with the default workflow. When the caller is in a git repository, bind that repository and its canonical remote to it; when `remote` names another remote, bind only that remote (`RepositoryBound` when another project already holds it, `InvalidRemote` when `remote` is not a supported Git remote). With `noRemote`, bind neither, for a project with no git repository. `KeyReserved` when a project holds the key as its current or old key; with `dangerously-take-key`, the human takes the key from that project (an agent gets `HumanOnly`; refused with `ClaimsHeld` while the losing project holds claims). Writes nothing into the repository. One database commit per capability call that changes something; its author is the caller. A cancelled call can still be committed: read the project with `project.list` to know.",
   "audience": ["cli","socket","web"],
   input: ProjectCreateInput,
   output: ProjectWriteResult,

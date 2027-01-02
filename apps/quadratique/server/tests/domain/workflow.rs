@@ -62,7 +62,7 @@ fn a_move_that_names_a_status_of_the_wrong_category_is_invalid() {
         match r#move {
             Move::Claim => workflow.moves.claim = status.into(),
             Move::Review => workflow.moves.review = status.into(),
-            Move::Merge => workflow.moves.merge = status.into(),
+            Move::Merge => workflow.moves.merge = Some(status.into()),
             Move::Release => workflow.moves.release = status.into(),
             Move::Checks => workflow.moves.checks = Some(status.into()),
         }

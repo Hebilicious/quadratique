@@ -17,6 +17,7 @@ const WORKSPACES_FILE: &str = "workspaces.json";
 const MAX_MACHINE_ID_LEN: usize = 128;
 
 pub const WORKSPACE_ENV: &str = "QUADRATIQUE_WORKSPACE";
+pub const TOKEN_ENV: &str = "QUADRATIQUE_TOKEN";
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -62,7 +63,7 @@ impl fmt::Display for ConfigError {
             }
             ConfigError::MissingCredentials { url } => write!(
                 f,
-                "No saved credentials for workspace {url}. Run `quadratique login --url {url}`."
+                "No saved credentials for workspace {url}. Run `quadratique login --url {url}`, or set {TOKEN_ENV}."
             ),
             ConfigError::AmbiguousRemote { remote, workspaces } => write!(
                 f,
@@ -297,7 +298,12 @@ pub fn update_workspace_remotes_in(
 pub fn resolve_workspace(
     canonical_remote: Option<&str>,
 ) -> Result<Option<RemoteWorkspace>, ConfigError> {
-    let explicit = non_empty_env(WORKSPACE_ENV).and_then(|v| v.into_string().ok());
+    let text = |name| non_empty_env(name).and_then(|value| value.into_string().ok());
+    let explicit = text(WORKSPACE_ENV);
+    if let Some(workspace) = workspace_with_token(explicit.as_deref(), text(TOKEN_ENV).as_deref())?
+    {
+        return Ok(Some(workspace));
+    }
     if explicit.is_none() && canonical_remote.is_none() {
         return Ok(None);
     }
@@ -307,6 +313,25 @@ pub fn resolve_workspace(
         Err(err) => return Err(err),
     };
     resolve_workspace_in(&dir, explicit.as_deref(), canonical_remote)
+}
+
+fn workspace_with_token(
+    workspace: Option<&str>,
+    token: Option<&str>,
+) -> Result<Option<RemoteWorkspace>, ConfigError> {
+    let given = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let (Some(workspace), Some(token)) = (given(workspace), given(token)) else {
+        return Ok(None);
+    };
+    Ok(Some(RemoteWorkspace {
+        url: normalize_workspace_url(&workspace)?,
+        token,
+    }))
 }
 
 pub fn resolve_workspace_in(
@@ -690,6 +715,28 @@ mod tests {
             load_workspaces_in(&real_dir),
             Err(ConfigError::UnsafePath { .. })
         ));
+    }
+
+    #[test]
+    fn a_workspace_and_a_token_from_the_environment_need_no_saved_entry() {
+        assert_eq!(
+            workspace_with_token(Some("https://Team.Example.com:443/"), Some("qdt_ci\n")).unwrap(),
+            Some(RemoteWorkspace {
+                url: "https://team.example.com".into(),
+                token: "qdt_ci".into(),
+            })
+        );
+        for (workspace, token) in [
+            (None, Some("qdt_ci")),
+            (Some(" "), Some("qdt_ci")),
+            (Some("https://team.example.com"), None),
+            (Some("https://team.example.com"), Some(" ")),
+        ] {
+            assert_eq!(workspace_with_token(workspace, token).unwrap(), None);
+        }
+        let refused = workspace_with_token(Some("http://team.example.com"), Some("qdt_ci"))
+            .expect_err("a token never goes to an insecure workspace");
+        assert!(!refused.to_string().contains("qdt_ci"), "{refused}");
     }
 
     #[test]

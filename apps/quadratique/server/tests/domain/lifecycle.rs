@@ -768,7 +768,8 @@ mod ref_watcher_merge {
                 panic!("{}: the trailer lands the issue", board.label);
             };
             assert_eq!(
-                change.status, board.project.workflow.moves.merge,
+                Some(change.status),
+                board.project.workflow.moves.merge,
                 "{}",
                 board.label
             );

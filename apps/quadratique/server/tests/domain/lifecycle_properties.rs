@@ -64,7 +64,7 @@ fn workflow() -> impl Strategy<Value = Workflow> {
             let moves = Moves {
                 claim: pick(claim, Category::Started),
                 review: pick(review, Category::Started),
-                merge: merge.clone(),
+                merge: Some(merge.clone()),
                 release: pick(release, Category::Unstarted),
                 checks: None,
             };
@@ -204,7 +204,7 @@ fn initial_issue(
     assignee: Option<Assignee>,
 ) -> Issue {
     let status = status.get(&workflow.statuses);
-    let may_hold = status.category == Category::Started && status.key != workflow.moves.merge;
+    let may_hold = status.category == Category::Started && !workflow.is_merge(&status.key);
     let claim: Option<Claim> = may_hold.then(|| {
         let holders = callers();
         let holder = holder.get(&holders);
@@ -228,7 +228,7 @@ fn initial_issue(
 fn claim_rule_holds(issue: &Issue, workflow: &Workflow) -> bool {
     issue.claim.is_none()
         || (workflow.category_of(&issue.status) == Some(Category::Started)
-            && issue.status != workflow.moves.merge)
+            && !workflow.is_merge(&issue.status))
 }
 
 fn ready_for_a_claim(step: &Step, issue: &Issue, caller: &Caller) -> bool {
@@ -306,7 +306,7 @@ fn no_sequence_of_events_leaves_a_claim_outside_the_started_category_and_a_ready
                     change.status
                 );
                 let entered_merge =
-                    change.status == workflow.moves.merge && issue.status != workflow.moves.merge;
+                    workflow.is_merge(&change.status) && !workflow.is_merge(&issue.status);
                 issue.claim = match change.claim {
                     ClaimAfter::Kept => issue.claim.clone(),
                     ClaimAfter::Started(claim) => {

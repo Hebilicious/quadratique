@@ -386,6 +386,20 @@ store, outside the repository. `init` makes no commit. Its answer has an optiona
 own text and are not committed yet. A skill file you changed, which `init` left alone, is not in
 that command. When every setup file is already committed, the answer has no `commit` field.
 
+## Create a project with no git repository
+
+`--noRemote` creates a project that is bound to no repository and no remote, from any directory,
+also from inside another project's repository (give it or `--remote`, not both):
+
+```sh
+quadratique project create --key BIZ --name "Business" --noRemote
+```
+
+The new project has the default workflow. Its `merge` move is optional: remove `merge` and `checks`
+from `moves` with `quadratique project update --workflow` (`checks` needs `merge`).
+`quadratique issue finish` then moves an issue to the first completed status where it would have
+moved it to `merged`, and `quadratique issue advance` fails with `NotAfterMerge`.
+
 ## Update a repository's skill after an upgrade
 
 A new build can ship a new skill text. Bring a repository's setup to it with the same command,
@@ -764,6 +778,9 @@ app can import issues; the MCP server of agents does not offer it.
 
    Credentials and cached canonical remotes are stored under `$XDG_CONFIG_HOME/quadratique/workspaces.json`
    (`0700` dir, `0600` file) alongside a stable `machine-id`.
+   In CI, set `QUADRATIQUE_WORKSPACE=https://...` and `QUADRATIQUE_TOKEN=<token>` instead: with both
+   set, every command goes to that workspace with that token, needs no login, and ignores the
+   credentials in `workspaces.json`.
 2. In each repository bound to that hosted workspace, future `quadratique` and `quadratique mcp`
    calls auto-route remotely by matching the repository's git remote; repositories without a matching
    saved remote continue talking to the local server.
