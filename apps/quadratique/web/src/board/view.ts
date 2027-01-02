@@ -31,7 +31,7 @@ export const isGrouping = (value: string): value is Grouping =>
 
 export type AssigneeFilter =
   | { readonly kind: "nobody" }
-  | { readonly kind: "human" }
+  | { readonly kind: "human"; readonly user?: string }
   | { readonly kind: "role"; readonly role: string };
 
 export type ClaimFilter = "mine" | "any" | "none";
@@ -84,7 +84,10 @@ function assigneeMatches(filter: AssigneeFilter, issue: IssueSummary): boolean {
     case "nobody":
       return issue.assignee === undefined;
     case "human":
-      return issue.assignee?.kind === "human";
+      return (
+        issue.assignee?.kind === "human" &&
+        (filter.user === undefined || issue.assignee.user === filter.user)
+      );
     case "role":
       return issue.assignee?.kind === "agent" && issue.assignee.role === filter.role;
     default: {
@@ -109,10 +112,44 @@ function claimMatches(filter: ClaimFilter, issue: IssueSummary): boolean {
   }
 }
 
-export function matches(filter: Filter, issue: IssueSummary): boolean {
+function containsWords(
+  issue: IssueSummary,
+  words: readonly string[],
+  milestone: string | null | undefined,
+): boolean {
+  if (words.length === 0) {
+    return true;
+  }
+  const { assignee } = issue;
+  const owner =
+    assignee?.kind === "human"
+      ? `human:${assignee.user ?? "You"}`
+      : assignee?.kind === "agent"
+        ? `role:${assignee.role}`
+        : "";
+  const searched = [
+    issue.id,
+    issue.title,
+    ...issue.labels,
+    issue.milestone ?? milestone,
+    owner,
+    issue.claim?.holder.name,
+    issue.claim?.holder.role,
+    issue.claim?.branch,
+    issue.claim?.worktree,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return words.every((word) => searched.includes(word));
+}
+
+export function matches(
+  filter: Filter,
+  issue: IssueSummary,
+  words = wordsOf(filter.text),
+  milestone?: string | null,
+): boolean {
   const statusNamed = filter.statuses.length > 0 || filter.categories.length > 0;
-  const words = wordsOf(filter.text);
-  const searched = `${issue.id} ${issue.title}`.toLowerCase();
   return (
     (!statusNamed ||
       filter.statuses.includes(issue.status) ||
@@ -122,7 +159,7 @@ export function matches(filter: Filter, issue: IssueSummary): boolean {
     (filter.assignee === undefined || assigneeMatches(filter.assignee, issue)) &&
     (filter.claim === undefined || claimMatches(filter.claim, issue)) &&
     (filter.ready === undefined || issue.ready === filter.ready) &&
-    words.every((word) => searched.includes(word))
+    containsWords(issue, words, milestone)
   );
 }
 
@@ -290,7 +327,7 @@ export function grouped(
     }
     case "milestone": {
       const buckets = bucketed(issues, (issue) => {
-        const milestone = context.milestones[issue.id];
+        const milestone = issue.milestone ?? context.milestones[issue.id];
         return milestone === undefined || milestone === null ? [] : [milestone];
       });
       return [...buckets.keys()]
@@ -378,7 +415,7 @@ export function patchOfMove(
     case "priority":
       return issue.priority === move.priority ? undefined : { priority: move.priority };
     case "milestone": {
-      const current = context.milestones[issue.id] ?? undefined;
+      const current = issue.milestone ?? context.milestones[issue.id] ?? undefined;
       if (current === move.milestone) {
         return undefined;
       }
@@ -432,7 +469,7 @@ function holds(
     case "priority":
       return issue.priority === move.priority;
     case "milestone":
-      return (milestones[issue.id] ?? undefined) === move.milestone;
+      return (issue.milestone ?? milestones[issue.id] ?? undefined) === move.milestone;
     case "parent":
       return issue.parent === move.parent;
     default: {
@@ -484,7 +521,7 @@ export function shiftPlan(
     groups: groups.map((group) => ({ move: group.move })),
     projects: context.projects.filter((project) => project.key === issue.project),
     issue,
-    milestone: context.milestones[issue.id],
+    milestone: issue.milestone ?? context.milestones[issue.id],
   };
 }
 
@@ -493,8 +530,8 @@ export function plannedPatch(
   by: -1 | 1,
   pending: readonly IssuePatch[],
 ): IssuePatch | undefined {
-  const issue = patched(plan.issue, pending);
-  const milestone = patchedMilestone(plan.milestone, pending);
+  const { milestone: original, ...issue } = patched(plan.issue, pending);
+  const milestone = patchedMilestone(original ?? plan.milestone, pending);
   return shiftPatch(plan.grouping, plan.groups, issue, by, {
     projects: plan.projects,
     milestones: milestone === undefined ? {} : { [issue.id]: milestone },
@@ -528,8 +565,11 @@ export function shownGroups(input: {
   readonly issues: Issues;
   readonly milestones: Readonly<Record<string, string | null>>;
 }): readonly Group[] {
+  const words = wordsOf(input.filter.text);
   const passing = Object.values(input.issues).filter(
-    (issue) => inScope(input.scope, issue) && matches(input.filter, issue),
+    (issue) =>
+      inScope(input.scope, issue) &&
+      matches(input.filter, issue, words, input.milestones[issue.id]),
   );
   return grouped(input.grouping, passing, {
     projects: input.projects,

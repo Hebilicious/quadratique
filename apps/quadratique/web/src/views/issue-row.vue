@@ -1,8 +1,8 @@
 <script setup lang="ts" vapor>
 import type { IssueSummary } from "../board/model.ts";
-import { useIssuePointer, useStatusFill, useStatusName } from "./pointer.ts";
+import { useIssuePointer, useStatuses } from "./pointer.ts";
 import IssueMeta from "./issue-meta.vue";
-import { priorityLabel } from "./present.ts";
+import PriorityIcon from "./priority-icon.vue";
 
 const props = defineProps<{
   readonly issue: IssueSummary;
@@ -10,8 +10,7 @@ const props = defineProps<{
   readonly selected: boolean;
 }>();
 const pointer = useIssuePointer(() => props.issue.id);
-const status = useStatusName();
-const fill = useStatusFill();
+const { status, fill } = useStatuses();
 </script>
 
 <template>
@@ -32,13 +31,7 @@ const fill = useStatusFill();
       tabindex="-1"
       @click.stop="pointer.toggle"
     ></button>
-    <span
-      class="priority"
-      :data-priority="issue.priority"
-      :title="priorityLabel(issue.priority)"
-      role="img"
-      :aria-label="priorityLabel(issue.priority)"
-    ><i></i><i></i><i></i></span>
+    <PriorityIcon :priority="issue.priority" />
     <span
       class="status-icon"
       :data-category="issue.category"
@@ -47,10 +40,16 @@ const fill = useStatusFill();
       :aria-label="status(issue)"
       :title="status(issue)"
     ></span>
-    <a class="issue-id" :href="pointer.href" tabindex="-1" @click="pointer.follow">{{
+    <a
+      class="issue-id"
+      :title="issue.id"
+      :href="pointer.href"
+      tabindex="-1"
+      @click="pointer.follow"
+    >{{
       issue.id
     }}</a>
-    <span class="issue-title">{{ issue.title }}</span>
+    <span class="issue-title" :title="issue.title">{{ issue.title }}</span>
     <IssueMeta :issue="issue" />
   </li>
 </template>

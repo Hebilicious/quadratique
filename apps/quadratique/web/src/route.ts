@@ -48,7 +48,10 @@ export const LIMITS = {
   text: listInput.text.maxLength,
   status: { maxLength: types.Status.maxLength, pattern: types.Status.pattern },
   label: { maxLength: types.Label.maxLength, pattern: types.Label.pattern },
+  user: types.Assignee.oneOf.find(({ properties }) => properties.user !== undefined)!.properties
+    .user!.maxLength,
   role: { maxLength: types.Role.maxLength, pattern: types.Role.pattern },
+  issueId: types.IssueId.pattern,
   time: types.Time.pattern,
   commit: types.CommitHash.pattern,
 } as const;
@@ -86,16 +89,24 @@ const listOf = (search: URLSearchParams, name: string): readonly string[] => [
   ),
 ];
 
-function assigneeOf(value: string | null): AssigneeFilter | undefined {
+export function assigneeOf(value: string | null): AssigneeFilter | undefined {
   if (value === "nobody" || value === "human") {
     return { kind: value };
+  }
+  if (value?.startsWith("human:") === true) {
+    const user = value.slice("human:".length);
+    return user.length > 0 && [...user].length <= LIMITS.user ? { kind: "human", user } : undefined;
   }
   const role = value?.startsWith("role:") === true ? value.slice("role:".length) : undefined;
   return role !== undefined && isRole(role) ? { kind: "role", role } : undefined;
 }
 
-const assigneeText = (assignee: AssigneeFilter): string =>
-  assignee.kind === "role" ? `role:${assignee.role}` : assignee.kind;
+export const assigneeText = (assignee: AssigneeFilter): string =>
+  assignee.kind === "human" && assignee.user !== undefined
+    ? `human:${assignee.user}`
+    : assignee.kind === "role"
+      ? `role:${assignee.role}`
+      : assignee.kind;
 
 export function filterOf(search: URLSearchParams): Filter {
   const ready = search.get("ready");

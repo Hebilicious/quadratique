@@ -25,6 +25,13 @@ export function assigneeLabel(assignee: Assignee | undefined): string | undefine
   return assignee.kind === "human" ? (assignee.user ?? "You") : assignee.role;
 }
 
+export function withSelected(
+  values: readonly string[],
+  selected: string | undefined,
+): readonly string[] {
+  return selected !== undefined && !values.includes(selected) ? [...values, selected] : values;
+}
+
 export function worktreeName(worktree: string): string {
   return worktree.replace(/\/+$/u, "").split("/").at(-1) ?? worktree;
 }
@@ -356,7 +363,7 @@ function schemeAt(text: string, at: number): boolean {
   return SCHEMES.some((scheme) => text.startsWith(scheme, at));
 }
 
-function isWebAddress(candidate: string): boolean {
+export function isWebAddress(candidate: string): boolean {
   if (!URL.canParse(candidate)) {
     return false;
   }

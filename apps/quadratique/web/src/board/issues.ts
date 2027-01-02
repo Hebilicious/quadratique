@@ -48,6 +48,18 @@ export function adjacentStatus(
   return at === -1 ? undefined : statuses[at + by];
 }
 
+export function humansOf(...sources: readonly Issues[]): readonly string[] {
+  const users = new Set<string>();
+  for (const issues of sources) {
+    for (const issue of Object.values(issues)) {
+      if (issue.assignee?.kind === "human" && issue.assignee.user !== undefined) {
+        users.add(issue.assignee.user);
+      }
+    }
+  }
+  return [...users].toSorted();
+}
+
 export function rolesOf(...sources: readonly Issues[]): readonly string[] {
   const roles = new Set<string>();
   for (const issues of sources) {

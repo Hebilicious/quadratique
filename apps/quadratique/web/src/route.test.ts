@@ -96,3 +96,12 @@ describe("the address of a list or a board", () => {
     expect(routeOf("/all")).toMatchObject({ view: "list", scope: { kind: "all" } });
   });
 });
+
+test("named human filters survive URLs and exclude empty or oversized user IDs", () => {
+  const filter = { ...NO_FILTER, assignee: { kind: "human" as const, user: "emmanuel" } };
+  const search = searchOf({ group: "status", filter, at: undefined });
+  expect(queryOf(new URLSearchParams(search)).filter).toEqual(filter);
+  for (const user of ["", "x".repeat(129)]) {
+    expect(queryOf(new URLSearchParams({ assignee: "human:" + user })).filter).toEqual(NO_FILTER);
+  }
+});

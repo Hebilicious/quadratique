@@ -3,8 +3,7 @@ import { computed, ref } from "vue";
 
 import type { Issue, IssueSummary, RelationKind } from "../board/model.ts";
 import { paths, projectOfIssue } from "../route.ts";
-import { useStatusFill } from "../views/pointer.ts";
-import { useWorkspace } from "../workspace.ts";
+import { useFollow, useStatuses } from "../views/pointer.ts";
 import { failureText, RELATION_KINDS, relationKindLabel, relationLabel } from "../views/present.ts";
 import SelectField from "../views/select-field.vue";
 import type { IssueEditor, LinkChange } from "./issue-editor.ts";
@@ -16,8 +15,7 @@ const props = defineProps<{
   readonly editor: IssueEditor;
   readonly statusName: (status: string) => string;
 }>();
-const { router } = useWorkspace();
-const fill = useStatusFill();
+const { fill } = useStatuses();
 
 const change = ref<LinkChange | undefined>(undefined);
 const edit = useEdit({
@@ -72,19 +70,7 @@ function remove(relation: Issue["relations"][number]): void {
   actor.send({ type: "submit" });
 }
 
-function follow(event: MouseEvent): void {
-  const link = event.currentTarget;
-  if (
-    !(link instanceof HTMLAnchorElement) ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey
-  ) {
-    return;
-  }
-  event.preventDefault();
-  router.go(link.pathname);
-}
+const follow = useFollow();
 </script>
 
 <template>

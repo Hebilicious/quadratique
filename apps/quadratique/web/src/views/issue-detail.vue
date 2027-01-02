@@ -2,7 +2,8 @@
 import { computed } from "vue";
 
 import type { DetailActor } from "../board/detail.machine.ts";
-import { rolesOf } from "../board/issues.ts";
+import { humansOf, rolesOf } from "../board/issues.ts";
+import { isResolved } from "../board/now.ts";
 import type { Assignee, Issue } from "../board/model.ts";
 import { finishChanges, explainsNotReady, notReadyShown } from "../board/lifecycle.ts";
 import ChoiceField from "../edit/choice-field.vue";
@@ -13,11 +14,12 @@ import ReleaseButton from "../edit/release-button.vue";
 import RelationsField from "../edit/relations-field.vue";
 import TextField from "../edit/text-field.vue";
 import type { IssuePatch } from "../core/quadratique.ts";
-import { paths } from "../route.ts";
+import { assigneeOf, assigneeText, paths } from "../route.ts";
 import { useSnapshot } from "../use-actor.ts";
 import { useWorkspace } from "../workspace.ts";
 import HistoryList from "./history-list.vue";
-import LinkedText from "./linked-text.vue";
+import IssueMeta from "./issue-meta.vue";
+import IssueMarkdown from "./issue-markdown.vue";
 import {
   actorDetails,
   ago,
@@ -27,8 +29,9 @@ import {
   PRIORITY_CHOICES,
   shortCommit,
   when,
+  withSelected,
 } from "./present.ts";
-import { useStatusFill } from "./pointer.ts";
+import { useFollow, useStatuses } from "./pointer.ts";
 
 const props = defineProps<{
   readonly detail: DetailActor;
@@ -36,10 +39,10 @@ const props = defineProps<{
   readonly mode: "page" | "peek";
 }>();
 
-const { board, quadratique, router } = useWorkspace();
+const { board, quadratique } = useWorkspace();
 const boardSnapshot = useSnapshot(board);
 const snapshot = useSnapshot(props.detail);
-const fill = useStatusFill();
+const { fill, status } = useStatuses();
 const issue = computed((): Issue | undefined => snapshot.value.context.issue);
 const issueId = computed((): string => snapshot.value.context.id);
 const state = computed(() =>
@@ -55,10 +58,11 @@ const outdated = computed(() => snapshot.value.matches({ issue: { ready: "outdat
 const project = computed(() =>
   boardSnapshot.value.context.projects.find((each) => each.key === issue.value?.project),
 );
+const issueOrder = new Intl.Collator(undefined, { numeric: true });
 const others = computed(() =>
   Object.values(boardSnapshot.value.context.issues)
     .filter((each) => each.id !== issue.value?.id)
-    .toSorted((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true })),
+    .toSorted((left, right) => issueOrder.compare(left.id, right.id)),
 );
 const roles = computed(() =>
   rolesOf(boardSnapshot.value.context.issues, boardSnapshot.value.context.now),
@@ -87,26 +91,31 @@ const priorityOptions = PRIORITY_CHOICES.map((priority) => ({
 const assigneeValue = (assignee: Assignee | undefined): string =>
   assignee === undefined
     ? ""
-    : assignee.kind === "human"
-      ? assignee.user === undefined
-        ? "human"
-        : `human:${assignee.user}`
-      : `role:${assignee.role}`;
+    : assigneeText(assignee.kind === "agent" ? { kind: "role", role: assignee.role } : assignee);
+const humans = computed(() =>
+  humansOf(boardSnapshot.value.context.issues, boardSnapshot.value.context.now),
+);
 const assigneeOptions = computed(() => {
   const current = issue.value?.assignee;
-  const known =
-    current?.kind === "agent" && !roles.value.includes(current.role)
-      ? [...roles.value, current.role]
-      : roles.value;
-  const userOption =
-    current?.kind === "human" && current.user !== undefined
-      ? [{ value: `human:${current.user}`, label: current.user }]
-      : [];
+  const knownHumans = withSelected(
+    humans.value,
+    current?.kind === "human" ? current.user : undefined,
+  );
+  const knownRoles = withSelected(
+    roles.value,
+    current?.kind === "agent" ? current.role : undefined,
+  );
   return [
     { value: "", label: "Nobody" },
     { value: "human", label: "You" },
-    ...userOption,
-    ...known.map((role) => ({ value: `role:${role}`, label: `Role ${role}` })),
+    ...knownHumans.map((user) => ({
+      value: assigneeText({ kind: "human", user }),
+      label: user,
+    })),
+    ...knownRoles.map((role) => ({
+      value: assigneeText({ kind: "role", role }),
+      label: `Role ${role}`,
+    })),
   ];
 });
 const parentOptions = computed(() => [
@@ -120,17 +129,23 @@ const parentOptions = computed(() => [
 
 const saveStatus = (value: string): IssuePatch => ({ status: value });
 const savePriority = (value: string): IssuePatch => ({ priority: Number(value) });
-const saveAssignee = (value: string): IssuePatch =>
-  value === ""
-    ? { clear: ["assignee"] }
-    : value === "human"
+const saveAssignee = (value: string): IssuePatch => {
+  const parsed = assigneeOf(value);
+  if (parsed === undefined || parsed.kind === "nobody") {
+    return { clear: ["assignee"] };
+  }
+  return parsed.kind === "role"
+    ? { assignee: { kind: "agent", role: parsed.role } }
+    : parsed.user === undefined
       ? { assignee: { kind: "human" } }
-      : value.startsWith("human:")
-        ? { assignee: { kind: "human", user: value.slice("human:".length) } }
-        : { assignee: { kind: "agent", role: value.slice("role:".length) } };
+      : { assignee: { kind: "human", user: parsed.user } };
+};
 const saveParent = (value: string): IssuePatch =>
   value === "" ? { clear: ["parent"] } : { parent: value };
 const saveTitle = (text: string): IssuePatch => ({ title: text });
+const saveMilestone = (text: string): IssuePatch =>
+  text === "" ? { clear: ["milestone"] } : { milestone: text };
+const saveDue = (text: string): IssuePatch => (text === "" ? { clear: ["due"] } : { due: text });
 const saveLabels = (text: string): IssuePatch => ({ labels: labelsOf(text) });
 const saveDescription = (text: string): IssuePatch =>
   text.length === 0 ? { clear: ["description"] } : { description: text };
@@ -140,22 +155,9 @@ const children = computed(() => {
   const all = boardSnapshot.value.context.issues;
   return (issue.value?.children ?? []).map((id) => ({ id, summary: all[id] }));
 });
-const statusName = (key: string) =>
-  project.value?.workflow.statuses.find((status) => status.key === key)?.name ?? key;
+const statusName = (key: string) => status({ project: issue.value?.project ?? "", status: key });
 
-function follow(event: MouseEvent): void {
-  const link = event.currentTarget;
-  if (
-    !(link instanceof HTMLAnchorElement) ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey
-  ) {
-    return;
-  }
-  event.preventDefault();
-  router.go(link.pathname);
-}
+const follow = useFollow();
 </script>
 
 <template>
@@ -168,7 +170,7 @@ function follow(event: MouseEvent): void {
   <article v-else class="issue" :data-mode="mode" :aria-label="`${issue.id} ${issue.title}`">
     <header class="issue-head">
       <p class="issue-kicker">
-        <span class="issue-id">{{ issue.id }}</span>
+        <span v-if="mode === 'peek'" class="issue-id">{{ issue.id }}</span>
         <span
           class="status-icon"
           :data-category="issue.category"
@@ -186,6 +188,7 @@ function follow(event: MouseEvent): void {
         :required="true"
         empty=""
       />
+      <IssueMeta :issue="issue" compact />
     </header>
     <div class="issue-main">
       <p v-if="outdated" class="field-error" role="alert">
@@ -233,8 +236,9 @@ function follow(event: MouseEvent): void {
       <NotesField :notes="issue.notes" :editor="editor" />
       <section class="field">
         <h3 class="field-label">Evidence</h3>
-        <p v-if="issue.evidence !== undefined" class="field-value" data-multiline="true"
-          ><LinkedText :text="issue.evidence" /></p>
+        <div v-if="issue.evidence !== undefined" class="field-value" data-multiline="true">
+          <IssueMarkdown :text="issue.evidence" />
+        </div>
         <p v-else class="field-value field-empty">No evidence yet: it comes with the finish.</p>
       </section>
       <FinishForm v-if="finishChanges(issue, project)" :editor="editor" :focus="finishing" />
@@ -243,6 +247,7 @@ function follow(event: MouseEvent): void {
     </div>
 
     <aside class="issue-side" aria-label="Properties">
+      <h2 class="properties-title">Properties</h2>
       <ChoiceField
         label="Status"
         :value="issue.status"
@@ -270,6 +275,27 @@ function follow(event: MouseEvent): void {
         :options="parentOptions"
         :editor="editor"
         :save="saveParent"
+      />
+      <TextField
+        label="Milestone"
+        format="milestone"
+        :value="issue.milestone"
+        :editor="editor"
+        :save="saveMilestone"
+        :multiline="false"
+        :required="false"
+        empty="No milestone."
+      />
+      <TextField
+        label="Due date"
+        format="date"
+        :value="issue.due"
+        :resolved="isResolved(issue.category)"
+        :editor="editor"
+        :save="saveDue"
+        :multiline="false"
+        :required="false"
+        empty="No due date."
       />
       <TextField
         label="Labels"

@@ -242,3 +242,54 @@ describe("the fill of a status icon", () => {
     expect(statusFill(statuses, "gone")).toBeUndefined();
   });
 });
+
+test("named humans narrow the human filter without matching roles with the same name", () => {
+  const issues = [
+    summary("DEM-1", { assignee: { kind: "human", user: "emmanuel" } }),
+    summary("DEM-2", { assignee: { kind: "human", user: "michael" } }),
+    summary("DEM-3", { assignee: { kind: "human" } }),
+    summary("DEM-4", { assignee: { kind: "agent", role: "emmanuel" } }),
+  ];
+  expect(
+    issues.filter((issue) =>
+      matches({ ...NO_FILTER, assignee: { kind: "human", user: "emmanuel" } }, issue),
+    ),
+  ).toEqual([issues[0]]);
+  expect(
+    issues.filter((issue) => matches({ ...NO_FILTER, assignee: { kind: "human" } }, issue)),
+  ).toEqual(issues.slice(0, 3));
+});
+
+test("search spans labels, milestone, assignee and holder, and the summary wins over a stale milestone", () => {
+  const issue = summary("DEM-42", {
+    title: "Track changes",
+    labels: ["api"],
+    milestone: "Launch",
+    assignee: { kind: "human", user: "michael" },
+    claim: {
+      holder: { name: "codex", kind: "agent" },
+      branch: "demo",
+      worktree: "board",
+      since: "2026-12-01",
+    },
+  });
+  expect(matches({ ...NO_FILTER, text: "human:michael demo board" }, issue)).toBe(true);
+  const board = context({ milestones: { "DEM-42": "Old" } });
+  const groups = shownGroups({
+    ...board,
+    grouping: "milestone",
+    issues: issuesById([issue]),
+    filter: { ...NO_FILTER, text: "dem-42 TRACK api launch michael codex" },
+  });
+  expect(names(groups)).toEqual([
+    ["Launch", ["DEM-42"]],
+    ["No milestone", []],
+  ]);
+  expect(shiftPatch("milestone", groups, issue, 1, board)).toEqual({ clear: ["milestone"] });
+  expect(
+    matches(
+      { ...NO_FILTER, text: "security" },
+      summary("DEM-1", { assignee: { kind: "agent", role: "security" } }),
+    ),
+  ).toBe(true);
+});

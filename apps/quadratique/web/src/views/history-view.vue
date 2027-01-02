@@ -2,15 +2,16 @@
 import { computed, ref } from "vue";
 
 import { changeKey } from "../board/history.ts";
-import type { HistoryChange, Project } from "../board/model.ts";
+import type { HistoryChange } from "../board/model.ts";
 import { NO_FILTER, type Scope } from "../board/view.ts";
 import { paths } from "../route.ts";
 import { useSnapshot } from "../use-actor.ts";
 import { useWorkspace } from "../workspace.ts";
 import { ago, changeLines, operationText, when } from "./present.ts";
+import { useFollow, useStatuses } from "./pointer.ts";
 import ChangeLineItem from "./change-line.vue";
 
-const props = defineProps<{ readonly scope: Scope; readonly projects: readonly Project[] }>();
+const props = defineProps<{ readonly scope: Scope }>();
 const { board, router } = useWorkspace();
 const snapshot = useSnapshot(board);
 
@@ -30,29 +31,13 @@ const moreFailed = computed(() =>
 const changes = computed((): readonly HistoryChange[] => snapshot.value.context.changes);
 const more = computed(() => snapshot.value.context.changesCursor !== undefined);
 
-const statusName = (project: string) => (key: string) =>
-  props.projects
-    .find((each) => each.key === project)
-    ?.workflow.statuses.find((status) => status.key === key)?.name ?? key;
+const { status } = useStatuses();
+const statusName = (project: string) => (key: string) => status({ project, status: key });
 
 const thenPath = (moment: string) =>
   paths.board(props.scope, { group: "status", filter: NO_FILTER, at: moment });
 
-function follow(event: MouseEvent): void {
-  const link = event.currentTarget;
-  if (
-    !(link instanceof HTMLAnchorElement) ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
-  ) {
-    return;
-  }
-  event.preventDefault();
-  router.go(link.pathname + link.search + link.hash);
-}
+const follow = useFollow();
 
 function utcOf(local: string): string | undefined {
   const time = new Date(local).getTime();
