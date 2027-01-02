@@ -24,7 +24,8 @@ use rusqlite::{Connection, Row, params_from_iter};
 use serde_json::{Value, json};
 
 use crate::engine::{
-    HttpOut, WorkspaceEngine, WorkspaceEngineConfig, WorkspaceForgeConfig, WsIncoming,
+    HttpOut, RawHttpResponse, WorkspaceEngine, WorkspaceEngineConfig, WorkspaceForgeConfig,
+    WsIncoming,
 };
 use crate::sql::split_sql_statements;
 use crate::ws::{DoHost, MAX_WS_ATTACHMENT_BYTES, WsAttachment, WsSocket, WsSubscription};
@@ -1586,5 +1587,146 @@ fn bootstrap_token_session_and_store_transfer_on_do() {
             HttpOut::Response(raw) => assert_eq!(raw.status, StatusCode::UNAUTHORIZED),
             HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
         }
+    });
+}
+
+#[test]
+fn device_page_referrer_policy_and_approve_origin_check() {
+    async fn send_http(
+        engine: &WorkspaceEngine<CountingRusqliteBackend>,
+        method: Method,
+        uri: &str,
+        extra_headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> RawHttpResponse {
+        let mut headers = Vec::with_capacity(extra_headers.len() + 1);
+        headers.push(("host", "board.example.com"));
+        headers.extend_from_slice(extra_headers);
+        let parts = req_parts(method, uri, &headers);
+        match engine.handle_http(parts, body, None).await {
+            HttpOut::Response(raw) => raw,
+            HttpOut::WsAccepted { .. } => panic!("expected HTTP"),
+        }
+    }
+
+    fn referrer_policies(raw: &RawHttpResponse) -> Vec<&str> {
+        raw.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("referrer-policy"))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
+    futures::executor::block_on(async {
+        let (engine, _host) = make_engine(None);
+        engine.bootstrap().await.expect("bootstrap");
+
+        let now = Timestamp::now();
+        let future = Timestamp::from_second(now.as_second() + 3600).unwrap();
+        engine
+            .core()
+            .store()
+            .unversioned_write(move |db| {
+                AuthStore::complete_oauth_login(
+                    db,
+                    quadratique_core::auth::store::OAuthLogin {
+                        session_id: "sess_dev",
+                        raw_session_token: "raw_sess_dev",
+                        new_user_id: "usr_dev",
+                        login: "alice",
+                        email: None,
+                        display_name: None,
+                        user_agent: None,
+                        now,
+                        expires_at: future,
+                    },
+                )?;
+                Ok::<_, quadratique_core::auth::store::AuthError>(())
+            })
+            .await
+            .expect("seed oauth session");
+
+        let started = send_http(
+            &engine,
+            Method::POST,
+            "/auth/device",
+            &[("content-type", "application/json")],
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(started.status, StatusCode::OK);
+        assert_eq!(referrer_policies(&started), vec!["no-referrer"]);
+        let start_json: Value = serde_json::from_slice(&started.body).unwrap();
+        let user_code = start_json["userCode"].as_str().unwrap().to_owned();
+
+        let device_uri = format!("/auth/device?user_code={user_code}");
+        let redir = send_http(&engine, Method::GET, &device_uri, &[], Vec::new()).await;
+        assert_eq!(redir.status, StatusCode::FOUND);
+        assert_eq!(referrer_policies(&redir), vec!["no-referrer"]);
+
+        let json_page = send_http(
+            &engine,
+            Method::GET,
+            &device_uri,
+            &[
+                ("cookie", "quadratique_session=raw_sess_dev"),
+                ("accept", "application/json"),
+            ],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(json_page.status, StatusCode::OK);
+        assert_eq!(referrer_policies(&json_page), vec!["no-referrer"]);
+
+        let html_page = send_http(
+            &engine,
+            Method::GET,
+            &device_uri,
+            &[("cookie", "quadratique_session=raw_sess_dev")],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(html_page.status, StatusCode::OK);
+        assert_eq!(referrer_policies(&html_page), vec!["same-origin"]);
+
+        let form_body = format!("user_code={user_code}&decision=approve").into_bytes();
+        for bad_origin in [None, Some("null"), Some("https://evil.example")] {
+            let mut headers = vec![
+                ("cookie", "quadratique_session=raw_sess_dev"),
+                ("content-type", "application/x-www-form-urlencoded"),
+            ];
+            if let Some(origin) = bad_origin {
+                headers.push(("origin", origin));
+            }
+            let resp = send_http(
+                &engine,
+                Method::POST,
+                "/auth/device/approve",
+                &headers,
+                form_body.clone(),
+            )
+            .await;
+            assert_eq!(
+                resp.status,
+                StatusCode::FORBIDDEN,
+                "expected 403 for origin {bad_origin:?}"
+            );
+        }
+
+        let approved = send_http(
+            &engine,
+            Method::POST,
+            "/auth/device/approve",
+            &[
+                ("cookie", "quadratique_session=raw_sess_dev"),
+                ("origin", "https://board.example.com"),
+                ("content-type", "application/x-www-form-urlencoded"),
+            ],
+            form_body,
+        )
+        .await;
+        assert_eq!(approved.status, StatusCode::OK);
+        assert_eq!(referrer_policies(&approved), vec!["no-referrer"]);
+        assert!(String::from_utf8_lossy(&approved.body).contains("Device approved"));
     });
 }

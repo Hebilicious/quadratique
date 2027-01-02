@@ -313,10 +313,16 @@ impl HostedResponse {
     }
 
     pub fn standard_headers(&self) -> Vec<(HeaderName, String)> {
+        let has_referrer_policy = self
+            .headers
+            .iter()
+            .any(|(name, _)| *name == header::REFERRER_POLICY);
         let mut out = Vec::with_capacity(self.headers.len() + 3);
         out.push((header::CONTENT_TYPE, self.content_type.to_owned()));
         out.push((header::CACHE_CONTROL, "no-store".to_owned()));
-        out.push((header::REFERRER_POLICY, "no-referrer".to_owned()));
+        if !has_referrer_policy {
+            out.push((header::REFERRER_POLICY, "no-referrer".to_owned()));
+        }
         out.extend(self.headers.iter().cloned());
         out
     }
@@ -1415,10 +1421,15 @@ impl HostedCore {
              <div class=\"actions\"><button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>\
              <button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></div></form></body></html>"
         );
-        HostedResponse::frame_deny_html(
+        let mut response = HostedResponse::frame_deny_html(
             html,
             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-        )
+        );
+        // Fetch sets Origin: null on same-origin POST forms from no-referrer documents.
+        response
+            .headers
+            .push((header::REFERRER_POLICY, "same-origin".into()));
+        response
     }
 
     async fn handle_device_approve(
@@ -2084,4 +2095,47 @@ fn html_escape(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn referrer_policies(resp: &HostedResponse) -> Vec<String> {
+        resp.standard_headers()
+            .into_iter()
+            .filter(|(name, _)| *name == header::REFERRER_POLICY)
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    #[test]
+    fn standard_headers_default_referrer_policy_and_allow_override() {
+        assert_eq!(
+            referrer_policies(&HostedResponse::text(StatusCode::OK, "ok")),
+            vec!["no-referrer"]
+        );
+        assert_eq!(
+            referrer_policies(&HostedResponse::json(StatusCode::OK, &json!({}))),
+            vec!["no-referrer"]
+        );
+        assert_eq!(
+            referrer_policies(&HostedResponse::redirect_with_cookies("/auth/login", &[])),
+            vec!["no-referrer"]
+        );
+        assert_eq!(
+            referrer_policies(&HostedResponse::frame_deny_html(
+                "<html/>".into(),
+                "default-src 'none'",
+            )),
+            vec!["no-referrer"]
+        );
+
+        let mut overridden =
+            HostedResponse::frame_deny_html("<html/>".into(), "default-src 'none'");
+        overridden
+            .headers
+            .push((header::REFERRER_POLICY, "same-origin".into()));
+        assert_eq!(referrer_policies(&overridden), vec!["same-origin"]);
+    }
 }
