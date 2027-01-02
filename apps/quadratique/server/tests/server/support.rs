@@ -26,6 +26,14 @@ impl RawResponse {
             .map(|(_, v)| v.as_str())
     }
 
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     pub fn set_cookie(&self, name: &str) -> Option<String> {
         let prefix = format!("{name}=");
         for (k, v) in &self.headers {

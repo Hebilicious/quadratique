@@ -1702,6 +1702,7 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
     )
     .await;
     assert_eq!(redir.status, 302);
+    assert_eq!(redir.header_values("referrer-policy"), vec!["no-referrer"]);
     let loc = redir.header("location").expect("location");
     assert!(
         loc.contains("/auth/login?redirect=%2Fauth%2Fdevice%3Fuser_code%3DAB23-CD45"),
@@ -1722,6 +1723,7 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
         csp.contains("form-action 'self'") && csp.contains("frame-ancestors 'none'")
     }));
     assert_eq!(page.header("x-frame-options"), Some("DENY"));
+    assert_eq!(page.header_values("referrer-policy"), vec!["same-origin"]);
 
     let started = raw_http(
         harness.served.address,
@@ -1732,6 +1734,10 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
     )
     .await;
     assert_eq!(started.status, 200, "{}", started.body);
+    assert_eq!(
+        started.header_values("referrer-policy"),
+        vec!["no-referrer"]
+    );
     let start_json: Value = serde_json::from_str(&started.body).unwrap();
     let device_code = start_json["deviceCode"].as_str().unwrap().to_owned();
     let user_code = start_json["userCode"].as_str().unwrap().to_owned();
@@ -1784,6 +1790,10 @@ async fn device_code_auth_endpoints_and_allowlist_removal_cascade() {
             .is_some_and(|csp| csp.contains("frame-ancestors 'none'"))
     );
     assert_eq!(approved.header("x-frame-options"), Some("DENY"));
+    assert_eq!(
+        approved.header_values("referrer-policy"),
+        vec!["no-referrer"]
+    );
 
     let exchanged = raw_http(
         harness.served.address,
