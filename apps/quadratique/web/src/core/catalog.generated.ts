@@ -106,6 +106,9 @@ export const $defs = {
     "minLength": 1,
     "type": "string"
   },
+  "AdminOnly": {
+    "type": "object"
+  },
   "AsOf": {
     "anyOf": [
       {
@@ -964,7 +967,8 @@ export const $defs = {
           "issue",
           "project",
           "view",
-          "session"
+          "session",
+          "notification"
         ],
         "type": "string"
       }
@@ -1010,6 +1014,99 @@ export const $defs = {
       "at"
     ],
     "type": "object"
+  },
+  "NotificationEvent": {
+    "description": "High-signal commit event that can trigger an outgoing notification.",
+    "enum": [
+      "human_assigned",
+      "decision_needed",
+      "review_requested",
+      "checks_failed"
+    ],
+    "type": "string"
+  },
+  "NotificationFormat": {
+    "description": "Payload format for an outgoing notification sink: canonical JSON (`json`) or Discord embed (`discord`).",
+    "enum": [
+      "json",
+      "discord"
+    ],
+    "type": "string"
+  },
+  "NotificationSink": {
+    "description": "Redacted summary of a configured outgoing notification sink. Destination path, query, tokens, and signing secrets are write-only and never returned.",
+    "properties": {
+      "createdAt": {
+        "$ref": "#/$defs/Time"
+      },
+      "createdBy": {
+        "$ref": "#/$defs/ActorName"
+      },
+      "enabled": {
+        "description": "False when delivery to this sink is paused.",
+        "type": "boolean"
+      },
+      "events": {
+        "description": "Events that trigger this sink.",
+        "items": {
+          "$ref": "#/$defs/NotificationEvent"
+        },
+        "maxItems": 4,
+        "type": "array"
+      },
+      "format": {
+        "$ref": "#/$defs/NotificationFormat"
+      },
+      "hasSecret": {
+        "description": "True when an HMAC-SHA256 signing secret is configured.",
+        "type": "boolean"
+      },
+      "id": {
+        "$ref": "#/$defs/NotificationSinkId"
+      },
+      "name": {
+        "$ref": "#/$defs/NotificationSinkName"
+      },
+      "project": {
+        "$ref": "#/$defs/ProjectKey"
+      },
+      "updatedAt": {
+        "$ref": "#/$defs/Time"
+      },
+      "updatedBy": {
+        "$ref": "#/$defs/ActorName"
+      },
+      "urlHost": {
+        "description": "HTTPS host of the configured destination URL (path and query redacted).",
+        "maxLength": 255,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "format",
+      "urlHost",
+      "hasSecret",
+      "events",
+      "enabled",
+      "createdAt",
+      "updatedAt"
+    ],
+    "type": "object"
+  },
+  "NotificationSinkId": {
+    "description": "Stable server-assigned id of a notification sink, such as `snk_...`.",
+    "maxLength": 64,
+    "minLength": 1,
+    "type": "string"
+  },
+  "NotificationSinkName": {
+    "description": "Unique lowercase slug name of a notification sink, such as `ops-discord` or `ci-webhook`.",
+    "maxLength": 64,
+    "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+    "type": "string"
   },
   "Principal": {
     "description": "Verified caller identity stamped by the server from authentication.",
@@ -3933,6 +4030,203 @@ function checkIssuesFinishOutput(value: unknown, path: Path, issues: Issues): bo
   return issues.length === count;
 }
 
+function checkNotificationCreateInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "name")) report(issues, path, "must have the property \"name\"");
+    if (!Object.hasOwn(value, "url")) report(issues, path, "must have the property \"url\"");
+    if (Object.hasOwn(value, "enabled")) {
+      const value1 = value["enabled"];
+      if (!(typeof value1 === "boolean")) report(issues, [...path, "enabled"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "events")) {
+      const value2 = value["events"];
+      if (!Array.isArray(value2)) report(issues, [...path, "events"], "must be an array");
+      if (Array.isArray(value2)) {
+        if (value2.length < 1) report(issues, [...path, "events"], "must have at least 1 items");
+        if (value2.length > 4) report(issues, [...path, "events"], "must have at most 4 items");
+        for (const [index3, item4] of value2.entries()) {
+          checkNotificationEvent(item4, [...path, "events", index3], issues);
+        }
+      }
+    }
+    if (Object.hasOwn(value, "format")) {
+      const value5 = value["format"];
+      checkNotificationFormat(value5, [...path, "format"], issues);
+    }
+    if (Object.hasOwn(value, "name")) {
+      const value6 = value["name"];
+      checkNotificationSinkName(value6, [...path, "name"], issues);
+    }
+    if (Object.hasOwn(value, "project")) {
+      const value7 = value["project"];
+      checkProjectKey(value7, [...path, "project"], issues);
+    }
+    if (Object.hasOwn(value, "secret")) {
+      const value8 = value["secret"];
+      if (!(typeof value8 === "string")) report(issues, [...path, "secret"], "must be a string");
+      if (typeof value8 === "string") {
+        if (Array.from(value8).length < 1) report(issues, [...path, "secret"], "must have at least 1 characters");
+        if (Array.from(value8).length > 512) report(issues, [...path, "secret"], "must have at most 512 characters");
+      }
+    }
+    if (Object.hasOwn(value, "url")) {
+      const value9 = value["url"];
+      if (!(typeof value9 === "string")) report(issues, [...path, "url"], "must be a string");
+      if (typeof value9 === "string") {
+        if (Array.from(value9).length < 1) report(issues, [...path, "url"], "must have at least 1 characters");
+        if (Array.from(value9).length > 2048) report(issues, [...path, "url"], "must have at most 2048 characters");
+      }
+    }
+    for (const key10 of Object.keys(value)) {
+      if (!(["enabled","events","format","name","project","secret","url"].includes(key10))) {
+        report(issues, [...path, key10], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkNotificationEvent(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (!equalsOneOf(value, ["human_assigned","decision_needed","review_requested","checks_failed"])) report(issues, path, "must be one of \"human_assigned\", \"decision_needed\", \"review_requested\", \"checks_failed\"");
+  return issues.length === count;
+}
+
+function checkNotificationFormat(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (!equalsOneOf(value, ["json","discord"])) report(issues, path, "must be one of \"json\", \"discord\"");
+  return issues.length === count;
+}
+
+function checkNotificationSinkName(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (Array.from(value).length > 64) report(issues, path, "must have at most 64 characters");
+    if (!new RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u").test(value)) report(issues, path, "must match the pattern ^[a-z][a-z0-9]*(-[a-z0-9]+)*$");
+  }
+  return issues.length === count;
+}
+
+function checkNotificationDeleteInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "id")) report(issues, path, "must have the property \"id\"");
+    if (Object.hasOwn(value, "id")) {
+      const value1 = value["id"];
+      checkNotificationSinkId(value1, [...path, "id"], issues);
+    }
+    for (const key2 of Object.keys(value)) {
+      if (!(["id"].includes(key2))) {
+        report(issues, [...path, key2], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkNotificationSinkId(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!(typeof value === "string")) report(issues, path, "must be a string");
+  if (typeof value === "string") {
+    if (Array.from(value).length < 1) report(issues, path, "must have at least 1 characters");
+    if (Array.from(value).length > 64) report(issues, path, "must have at most 64 characters");
+  }
+  return issues.length === count;
+}
+
+function checkNotificationTestInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "id")) report(issues, path, "must have the property \"id\"");
+    if (Object.hasOwn(value, "id")) {
+      const value1 = value["id"];
+      checkNotificationSinkId(value1, [...path, "id"], issues);
+    }
+    for (const key2 of Object.keys(value)) {
+      if (!(["id"].includes(key2))) {
+        report(issues, [...path, key2], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
+function checkNotificationUpdateInput(value: unknown, path: Path, issues: Issues): boolean {
+  const count = issues.length;
+  if (!isJsonObject(value)) report(issues, path, "must be an object");
+  if (isJsonObject(value)) {
+    if (!Object.hasOwn(value, "id")) report(issues, path, "must have the property \"id\"");
+    if (Object.hasOwn(value, "clearProject")) {
+      const value1 = value["clearProject"];
+      if (!(typeof value1 === "boolean")) report(issues, [...path, "clearProject"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "clearSecret")) {
+      const value2 = value["clearSecret"];
+      if (!(typeof value2 === "boolean")) report(issues, [...path, "clearSecret"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "enabled")) {
+      const value3 = value["enabled"];
+      if (!(typeof value3 === "boolean")) report(issues, [...path, "enabled"], "must be a boolean");
+    }
+    if (Object.hasOwn(value, "events")) {
+      const value4 = value["events"];
+      if (!Array.isArray(value4)) report(issues, [...path, "events"], "must be an array");
+      if (Array.isArray(value4)) {
+        if (value4.length < 1) report(issues, [...path, "events"], "must have at least 1 items");
+        if (value4.length > 4) report(issues, [...path, "events"], "must have at most 4 items");
+        for (const [index5, item6] of value4.entries()) {
+          checkNotificationEvent(item6, [...path, "events", index5], issues);
+        }
+      }
+    }
+    if (Object.hasOwn(value, "format")) {
+      const value7 = value["format"];
+      checkNotificationFormat(value7, [...path, "format"], issues);
+    }
+    if (Object.hasOwn(value, "id")) {
+      const value8 = value["id"];
+      checkNotificationSinkId(value8, [...path, "id"], issues);
+    }
+    if (Object.hasOwn(value, "name")) {
+      const value9 = value["name"];
+      checkNotificationSinkName(value9, [...path, "name"], issues);
+    }
+    if (Object.hasOwn(value, "project")) {
+      const value10 = value["project"];
+      checkProjectKey(value10, [...path, "project"], issues);
+    }
+    if (Object.hasOwn(value, "secret")) {
+      const value11 = value["secret"];
+      if (!(typeof value11 === "string")) report(issues, [...path, "secret"], "must be a string");
+      if (typeof value11 === "string") {
+        if (Array.from(value11).length < 1) report(issues, [...path, "secret"], "must have at least 1 characters");
+        if (Array.from(value11).length > 512) report(issues, [...path, "secret"], "must have at most 512 characters");
+      }
+    }
+    if (Object.hasOwn(value, "url")) {
+      const value12 = value["url"];
+      if (!(typeof value12 === "string")) report(issues, [...path, "url"], "must be a string");
+      if (typeof value12 === "string") {
+        if (Array.from(value12).length < 1) report(issues, [...path, "url"], "must have at least 1 characters");
+        if (Array.from(value12).length > 2048) report(issues, [...path, "url"], "must have at most 2048 characters");
+      }
+    }
+    for (const key13 of Object.keys(value)) {
+      if (!(["clearProject","clearSecret","enabled","events","format","id","name","project","secret","url"].includes(key13))) {
+        report(issues, [...path, key13], "must not be present");
+      }
+    }
+  }
+  return issues.length === count;
+}
+
 function checkProgramUpgradeInput(value: unknown, path: Path, issues: Issues): boolean {
   const count = issues.length;
   if (!isJsonObject(value)) report(issues, path, "must be an object");
@@ -4607,6 +4901,12 @@ export const Role = app.withJsonSchema(
   { "$ref":"#/$defs/Role", $defs },
 );
 
+export type AdminOnly = { readonly [x: string]: Schema.Json };
+export const AdminOnly = app.withJsonSchema(
+  Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" })).annotate({ "identifier": "AdminOnly" }),
+  { "$ref":"#/$defs/AdminOnly", $defs },
+);
+
 export type AsOf = string | string;
 export const AsOf = app.withJsonSchema(
   Schema.Union([Schema.String.annotate({ "description": "Read the state as of a moment: a `Time` (the last database commit at or before it; before the first, an empty board), or a `CommitHash` (`UnknownCommit` when no single commit has it). Default: now." }).check(Schema.isPattern(new globalThis.RegExp("^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$", "u")).annotate({ "expected": "a string matching the RegExp ^([0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-8]))|([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)-02-29)T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$" })), Schema.String.annotate({ "description": "Read the state as of a moment: a `Time` (the last database commit at or before it; before the first, an empty board), or a `CommitHash` (`UnknownCommit` when no single commit has it). Default: now." }).check(Schema.isPattern(new globalThis.RegExp("^[0-9a-f]{7,64}$", "u")).annotate({ "expected": "a string matching the RegExp ^[0-9a-f]{7,64}$" }))]).annotate({ "identifier": "AsOf" }),
@@ -4763,10 +5063,34 @@ export const NoWorkingCopy = app.withJsonSchema(
   { "$ref":"#/$defs/NoWorkingCopy", $defs },
 );
 
-export type NotFound = { readonly "id": string, readonly "kind": "issue" | "project" | "view" | "session" } & { readonly [x: string]: Schema.Json };
+export type NotFound = { readonly "id": string, readonly "kind": "issue" | "project" | "view" | "session" | "notification" } & { readonly [x: string]: Schema.Json };
 export const NotFound = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "NotFound" }),
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session", "notification"]) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "identifier": "NotFound" }),
   { "$ref":"#/$defs/NotFound", $defs },
+);
+
+export type NotificationEvent = "human_assigned" | "decision_needed" | "review_requested" | "checks_failed";
+export const NotificationEvent = app.withJsonSchema(
+  Schema.Literals(["human_assigned", "decision_needed", "review_requested", "checks_failed"]).annotate({ "description": "High-signal commit event that can trigger an outgoing notification.", "identifier": "NotificationEvent" }),
+  { "$ref":"#/$defs/NotificationEvent", $defs },
+);
+
+export type NotificationFormat = "json" | "discord";
+export const NotificationFormat = app.withJsonSchema(
+  Schema.Literals(["json", "discord"]).annotate({ "description": "Payload format for an outgoing notification sink: canonical JSON (`json`) or Discord embed (`discord`).", "identifier": "NotificationFormat" }),
+  { "$ref":"#/$defs/NotificationFormat", $defs },
+);
+
+export type NotificationSinkId = string;
+export const NotificationSinkId = app.withJsonSchema(
+  Schema.String.annotate({ "description": "Stable server-assigned id of a notification sink, such as `snk_...`." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points", "identifier": "NotificationSinkId" })),
+  { "$ref":"#/$defs/NotificationSinkId", $defs },
+);
+
+export type NotificationSinkName = string;
+export const NotificationSinkName = app.withJsonSchema(
+  Schema.String.annotate({ "description": "Unique lowercase slug name of a notification sink, such as `ops-discord` or `ci-webhook`." }).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })).check(Schema.isPattern(new globalThis.RegExp("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "u")).annotate({ "expected": "a string matching the RegExp ^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "identifier": "NotificationSinkName" })),
+  { "$ref":"#/$defs/NotificationSinkName", $defs },
 );
 
 export type RemoteUrl = string;
@@ -4925,6 +5249,12 @@ export const NameTaken = app.withJsonSchema(
   { "$ref":"#/$defs/NameTaken", $defs },
 );
 
+export type NotificationSink = { readonly "createdAt": Time, readonly "createdBy"?: ActorName, readonly "enabled": boolean, readonly "events": ReadonlyArray<NotificationEvent>, readonly "format": NotificationFormat, readonly "hasSecret": boolean, readonly "id": NotificationSinkId, readonly "name": NotificationSinkName, readonly "project"?: ProjectKey, readonly "updatedAt": Time, readonly "updatedBy"?: ActorName, readonly "urlHost": string } & { readonly [x: string]: Schema.Json };
+export const NotificationSink = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "createdAt": Time, "createdBy": Schema.optionalKey(ActorName), "enabled": Schema.Boolean.annotate({ "description": "False when delivery to this sink is paused." }), "events": Schema.Array(NotificationEvent).annotate({ "description": "Events that trigger this sink." }).check(Schema.isMaxLength(4).annotate({ "expected": "a value with a length of at most 4" })), "format": NotificationFormat, "hasSecret": Schema.Boolean.annotate({ "description": "True when an HMAC-SHA256 signing secret is configured." }), "id": NotificationSinkId, "name": NotificationSinkName, "project": Schema.optionalKey(ProjectKey), "updatedAt": Time, "updatedBy": Schema.optionalKey(ActorName), "urlHost": Schema.String.annotate({ "description": "HTTPS host of the configured destination URL (path and query redacted)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(255).annotate({ "expected": "a string with at most 255 code points" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "Redacted summary of a configured outgoing notification sink. Destination path, query, tokens, and signing secrets are write-only and never returned.", "identifier": "NotificationSink" }),
+  { "$ref":"#/$defs/NotificationSink", $defs },
+);
+
 export type SavedView = { readonly "filter": SavedViewFilter, readonly "id": SavedViewId, readonly "name": SavedViewName, readonly "project"?: ProjectKey } & { readonly [x: string]: Schema.Json };
 export const SavedView = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "filter": SavedViewFilter, "id": SavedViewId, "name": SavedViewName, "project": Schema.optionalKey(Schema.suspend((): Schema.Codec<ProjectKey> => ProjectKey).annotate({ "description": "The project whose issues the view shows. Absent: every project." })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "description": "A named filter of the web app. It belongs to the data folder, and so to the human.", "identifier": "SavedView" }),
@@ -5046,7 +5376,7 @@ export const FailureBadCursor = app.withJsonSchema(
 export type FailureBadCursor = typeof FailureBadCursor.Type;
 
 export const FailureNotFound = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session", "notification"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "$ref":"#/$defs/NotFound", $defs },
 );
 export type FailureNotFound = typeof FailureNotFound.Type;
@@ -5310,10 +5640,76 @@ export const IssuesFinishOutput = app.withJsonSchema(
 export type IssuesFinishOutput = typeof IssuesFinishOutput.Type;
 
 export const FailureNotFinished = app.withJsonSchema(
-  Schema.StructWithRest(Schema.Struct({ "failure": Schema.Union([Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "claim": Claim, "issue": IssueId, "_tag": Schema.Literal("Held") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("HumanOnly") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "bases": Schema.Array(IssueId).annotate({ "description": "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused." }), "issue": IssueId, "_tag": Schema.Literal("BaseNotMerged") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "_tag": Schema.Literal("NotClaimed") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "status": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "The status of the canceled category that the issue is in." }), "_tag": Schema.Literal("Resolved") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))])], { mode: "oneOf" }).annotate({ "description": "The failure of `issue.finish` on that issue, with its `_tag`." }), "issue": IssueId, "_tag": Schema.Literal("NotFinished") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  Schema.StructWithRest(Schema.Struct({ "failure": Schema.Union([Schema.StructWithRest(Schema.Struct({ "id": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(64).annotate({ "expected": "a string with at most 64 code points" })), "kind": Schema.Literals(["issue", "project", "view", "session", "notification"]), "_tag": Schema.Literal("NotFound") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "claim": Claim, "issue": IssueId, "_tag": Schema.Literal("Held") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("HumanOnly") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "bases": Schema.Array(IssueId).annotate({ "description": "The issues it is stacked on that are not merged: not in the workflow's `merge` status or a later status, or in a status of the canceled category. A move into a canceled status is never refused." }), "issue": IssueId, "_tag": Schema.Literal("BaseNotMerged") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "_tag": Schema.Literal("NotClaimed") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]), Schema.StructWithRest(Schema.Struct({ "issue": IssueId, "status": Schema.suspend((): Schema.Codec<Status> => Status).annotate({ "description": "The status of the canceled category that the issue is in." }), "_tag": Schema.Literal("Resolved") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))])], { mode: "oneOf" }).annotate({ "description": "The failure of `issue.finish` on that issue, with its `_tag`." }), "issue": IssueId, "_tag": Schema.Literal("NotFinished") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "properties":{"failure":{"description":"The failure of `issue.finish` on that issue, with its `_tag`.","oneOf":[{"allOf":[{"$ref":"#/$defs/NotFound"},{"properties":{"_tag":{"const":"NotFound"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/Held"},{"properties":{"_tag":{"const":"Held"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/HumanOnly"},{"properties":{"_tag":{"const":"HumanOnly"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/BaseNotMerged"},{"properties":{"_tag":{"const":"BaseNotMerged"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/NotClaimed"},{"properties":{"_tag":{"const":"NotClaimed"}},"required":["_tag"]}]},{"allOf":[{"$ref":"#/$defs/Resolved"},{"properties":{"_tag":{"const":"Resolved"}},"required":["_tag"]}]}]},"issue":{"$ref":"#/$defs/IssueId"}},"required":["issue","failure"],"type":"object", $defs },
 );
 export type FailureNotFinished = typeof FailureNotFinished.Type;
+
+export const NotificationCreateInput = app.withJsonSchema(
+  checked(Schema.Struct({ "enabled": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Whether delivery to this sink is enabled. Default: true.", "default": true })), "events": Schema.optionalKey(Schema.Array(NotificationEvent).annotate({ "description": "Events that trigger this sink. Default: all four high-signal events." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxLength(4).annotate({ "expected": "a value with a length of at most 4" }))), "format": Schema.optionalKey(NotificationFormat), "name": NotificationSinkName, "project": Schema.optionalKey(ProjectKey), "secret": Schema.optionalKey(Schema.String.annotate({ "description": "Optional HMAC-SHA256 signing secret sent as `X-Quadratique-Signature-256` (write-only)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "url": Schema.String.annotate({ "description": "Public HTTPS destination URL (write-only; never returned after creation)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(2048).annotate({ "expected": "a string with at most 2048 code points" })) }).annotate({ "title": "NotificationCreateInput" }), checkNotificationCreateInput),
+  { "additionalProperties":false,"properties":{"enabled":{"default":true,"description":"Whether delivery to this sink is enabled. Default: true.","type":"boolean"},"events":{"description":"Events that trigger this sink. Default: all four high-signal events.","items":{"$ref":"#/$defs/NotificationEvent"},"maxItems":4,"minItems":1,"type":"array"},"format":{"$ref":"#/$defs/NotificationFormat"},"name":{"$ref":"#/$defs/NotificationSinkName"},"project":{"$ref":"#/$defs/ProjectKey"},"secret":{"description":"Optional HMAC-SHA256 signing secret sent as `X-Quadratique-Signature-256` (write-only).","maxLength":512,"minLength":1,"type":"string"},"url":{"description":"Public HTTPS destination URL (write-only; never returned after creation).","maxLength":2048,"minLength":1,"type":"string"}},"required":["name","url"],"title":"NotificationCreateInput","type":"object", $defs },
+);
+export type NotificationCreateInput = typeof NotificationCreateInput.Type;
+
+export const FailureAdminOnly = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "_tag": Schema.Literal("AdminOnly") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "$ref":"#/$defs/AdminOnly", $defs },
+);
+export type FailureAdminOnly = typeof FailureAdminOnly.Type;
+
+export const FailureInvalidWebhookUrl = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "reason": Schema.String.check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(500).annotate({ "expected": "a string with at most 500 code points" })), "_tag": Schema.Literal("InvalidWebhookUrl") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"reason":{"maxLength":500,"minLength":1,"type":"string"}},"required":["reason"],"type":"object", $defs },
+);
+export type FailureInvalidWebhookUrl = typeof FailureInvalidWebhookUrl.Type;
+
+export const FailureNameTaken = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "name": NotificationSinkName, "_tag": Schema.Literal("NameTaken") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"name":{"$ref":"#/$defs/NotificationSinkName"}},"required":["name"],"type":"object", $defs },
+);
+export type FailureNameTaken = typeof FailureNameTaken.Type;
+
+export const FailureTooManySinks = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "most": Schema.Literal(20), "_tag": Schema.Literal("TooManySinks") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
+  { "properties":{"most":{"const":20,"type":"integer"}},"required":["most"],"type":"object", $defs },
+);
+export type FailureTooManySinks = typeof FailureTooManySinks.Type;
+
+export const NotificationDeleteInput = app.withJsonSchema(
+  checked(Schema.Struct({ "id": NotificationSinkId }).annotate({ "title": "NotificationDeleteInput" }), checkNotificationDeleteInput),
+  { "additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/NotificationSinkId"}},"required":["id"],"title":"NotificationDeleteInput","type":"object", $defs },
+);
+export type NotificationDeleteInput = typeof NotificationDeleteInput.Type;
+
+export const NotificationDeleteOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "deleted": Schema.Boolean, "id": NotificationSinkId }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "NotificationDeleted" }),
+  { "properties":{"deleted":{"type":"boolean"},"id":{"$ref":"#/$defs/NotificationSinkId"}},"required":["id","deleted"],"title":"NotificationDeleted","type":"object", $defs },
+);
+export type NotificationDeleteOutput = typeof NotificationDeleteOutput.Type;
+
+export const NotificationListOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "items": Schema.Array(NotificationSink).annotate({ "description": "Configured notification sinks, ordered by name." }).check(Schema.isMaxLength(20).annotate({ "expected": "a value with a length of at most 20" })) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "NotificationList" }),
+  { "properties":{"items":{"description":"Configured notification sinks, ordered by name.","items":{"$ref":"#/$defs/NotificationSink"},"maxItems":20,"type":"array"}},"required":["items"],"title":"NotificationList","type":"object", $defs },
+);
+export type NotificationListOutput = typeof NotificationListOutput.Type;
+
+export const NotificationTestInput = app.withJsonSchema(
+  checked(Schema.Struct({ "id": NotificationSinkId }).annotate({ "title": "NotificationTestInput" }), checkNotificationTestInput),
+  { "additionalProperties":false,"properties":{"id":{"$ref":"#/$defs/NotificationSinkId"}},"required":["id"],"title":"NotificationTestInput","type":"object", $defs },
+);
+export type NotificationTestInput = typeof NotificationTestInput.Type;
+
+export const NotificationTestOutput = app.withJsonSchema(
+  Schema.StructWithRest(Schema.Struct({ "delivered": Schema.Boolean, "id": NotificationSinkId, "status": Schema.optionalKey(Schema.Number.annotate({ "description": "HTTP response status returned by the destination, when a response was received." }).check(Schema.isInt().annotate({ "expected": "an integer" })).check(Schema.isGreaterThanOrEqualTo(100).annotate({ "expected": "a value greater than or equal to 100" })).check(Schema.isLessThanOrEqualTo(599).annotate({ "expected": "a value less than or equal to 599" }))) }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]).annotate({ "title": "NotificationTestResult" }),
+  { "properties":{"delivered":{"type":"boolean"},"id":{"$ref":"#/$defs/NotificationSinkId"},"status":{"description":"HTTP response status returned by the destination, when a response was received.","maximum":599,"minimum":100,"type":"integer"}},"required":["id","delivered"],"title":"NotificationTestResult","type":"object", $defs },
+);
+export type NotificationTestOutput = typeof NotificationTestOutput.Type;
+
+export const NotificationUpdateInput = app.withJsonSchema(
+  checked(Schema.Struct({ "clearProject": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Remove project scoping so the sink receives events from all projects.", "default": false })), "clearSecret": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Remove the stored signing secret.", "default": false })), "enabled": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Enable or pause delivery to this sink." })), "events": Schema.optionalKey(Schema.Array(NotificationEvent).annotate({ "description": "Replacement set of events that trigger this sink." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxLength(4).annotate({ "expected": "a value with a length of at most 4" }))), "format": Schema.optionalKey(NotificationFormat), "id": NotificationSinkId, "name": Schema.optionalKey(NotificationSinkName), "project": Schema.optionalKey(ProjectKey), "secret": Schema.optionalKey(Schema.String.annotate({ "description": "Replacement HMAC-SHA256 signing secret (write-only)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(512).annotate({ "expected": "a string with at most 512 code points" }))), "url": Schema.optionalKey(Schema.String.annotate({ "description": "Replacement public HTTPS destination URL (write-only)." }).check(Schema.isMinLength(1).annotate({ "expected": "a value with a length of at least 1" })).check(Schema.isMaxCodePoints(2048).annotate({ "expected": "a string with at most 2048 code points" }))) }).annotate({ "title": "NotificationUpdateInput" }), checkNotificationUpdateInput),
+  { "additionalProperties":false,"properties":{"clearProject":{"default":false,"description":"Remove project scoping so the sink receives events from all projects.","type":"boolean"},"clearSecret":{"default":false,"description":"Remove the stored signing secret.","type":"boolean"},"enabled":{"description":"Enable or pause delivery to this sink.","type":"boolean"},"events":{"description":"Replacement set of events that trigger this sink.","items":{"$ref":"#/$defs/NotificationEvent"},"maxItems":4,"minItems":1,"type":"array"},"format":{"$ref":"#/$defs/NotificationFormat"},"id":{"$ref":"#/$defs/NotificationSinkId"},"name":{"$ref":"#/$defs/NotificationSinkName"},"project":{"$ref":"#/$defs/ProjectKey"},"secret":{"description":"Replacement HMAC-SHA256 signing secret (write-only).","maxLength":512,"minLength":1,"type":"string"},"url":{"description":"Replacement public HTTPS destination URL (write-only).","maxLength":2048,"minLength":1,"type":"string"}},"required":["id"],"title":"NotificationUpdateInput","type":"object", $defs },
+);
+export type NotificationUpdateInput = typeof NotificationUpdateInput.Type;
 
 export const ProgramUpgradeInput = app.withJsonSchema(
   checked(Schema.Struct({ "allow-downgrade": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Install the latest release also when it is older than this build." })), "check": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Say the installed and the latest version and list the repositories, changing nothing." })), "skills": Schema.optionalKey(Schema.Boolean.annotate({ "description": "Only list the repositories, for this build, without the network. Not with `check` or `allow-downgrade`." })) }).annotate({ "title": "ProgramUpgradeInput" }), checkProgramUpgradeInput),
@@ -5549,11 +5945,11 @@ export const ViewRenameInput = app.withJsonSchema(
 );
 export type ViewRenameInput = typeof ViewRenameInput.Type;
 
-export const FailureNameTaken = app.withJsonSchema(
+export const FailureNameTaken2 = app.withJsonSchema(
   Schema.StructWithRest(Schema.Struct({ "view": SavedViewId, "_tag": Schema.Literal("NameTaken") }), [Schema.Record(Schema.String, Schema.Json.annotate({ "expected": "JSON value" }))]),
   { "$ref":"#/$defs/NameTaken", $defs },
 );
-export type FailureNameTaken = typeof FailureNameTaken.Type;
+export type FailureNameTaken2 = typeof FailureNameTaken2.Type;
 
 export const ViewSaveInput = app.withJsonSchema(
   checked(Schema.Struct({ "filter": SavedViewFilter, "name": SavedViewName, "project": Schema.optionalKey(ProjectKey), "replace": Schema.optionalKey(Schema.suspend((): Schema.Codec<SavedViewId> => SavedViewId).annotate({ "description": "The view whose filters the page replaces: the view it showed under `name`." })) }).annotate({ "title": "ViewSaveInput" }), checkViewSaveInput),
@@ -5786,6 +6182,51 @@ export const mcpServe = {
   "audience": ["cli"],
 } as const;
 
+export const notificationCreate = {
+  id: "notification.create",
+  "description": "Create an outgoing notification sink for this hosted workspace. Hosted admin only. Destination URLs must be public HTTPS endpoints on port 443 (no HTTP, IP literals, loopback, private ranges, credentials, or fragments; Discord format requires a Discord webhook URL). At most 20 sinks per workspace (`TooManySinks`).",
+  "audience": ["cli","socket"],
+  input: NotificationCreateInput,
+  output: NotificationSink,
+  failures: [FailureAdminOnly, FailureInvalidWebhookUrl, FailureNameTaken, FailureNotFound, FailureTooManySinks],
+} as const;
+
+export const notificationDelete = {
+  id: "notification.delete",
+  "description": "Delete a configured outgoing notification sink immediately, removing its URL and secret from the workspace store. Hosted admin only.",
+  "audience": ["cli","socket"],
+  input: NotificationDeleteInput,
+  output: NotificationDeleteOutput,
+  failures: [FailureAdminOnly, FailureNotFound],
+} as const;
+
+export const notificationList = {
+  id: "notification.list",
+  "description": "List configured outgoing notification sinks for this hosted workspace. Hosted admin only. Destination URL paths, queries, and signing secrets are write-only and redacted to `urlHost` and `hasSecret`. Changes nothing.",
+  "readOnly": true,
+  "audience": ["cli","socket"],
+  output: NotificationListOutput,
+  failures: [FailureAdminOnly],
+} as const;
+
+export const notificationTest = {
+  id: "notification.test",
+  "description": "Send a fixed synthetic test notification to a configured sink through the normal formatter and SSRF-hardened delivery policy. Hosted admin only. Answers only `delivered` and the HTTP `status` (never response bodies or transport diagnostics).",
+  "audience": ["cli","socket"],
+  input: NotificationTestInput,
+  output: NotificationTestOutput,
+  failures: [FailureAdminOnly, FailureNotFound],
+} as const;
+
+export const notificationUpdate = {
+  id: "notification.update",
+  "description": "Update an existing outgoing notification sink. Hosted admin only. Omitted `url` or `secret` keeps the stored value; pass `clearSecret: true` to remove the signing secret, or `clearProject: true` to clear project scoping.",
+  "audience": ["cli","socket"],
+  input: NotificationUpdateInput,
+  output: NotificationSink,
+  failures: [FailureAdminOnly, FailureInvalidWebhookUrl, FailureNameTaken, FailureNotFound],
+} as const;
+
 export const programUpgrade = {
   id: "program.upgrade",
   "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only.",
@@ -5941,7 +6382,7 @@ export const viewRename = {
   "audience": ["web"],
   input: ViewRenameInput,
   output: SavedViews,
-  failures: [FailureNameTaken, FailureNotFound],
+  failures: [FailureNameTaken2, FailureNotFound],
 } as const;
 
 export const viewSave = {
@@ -5950,7 +6391,7 @@ export const viewSave = {
   "audience": ["web"],
   input: ViewSaveInput,
   output: SavedViews,
-  failures: [FailureNameTaken, FailureNotFound, FailureRenamed, FailureTooManyViews],
+  failures: [FailureNameTaken2, FailureNotFound, FailureRenamed, FailureTooManyViews],
 } as const;
 
 export const workspaceExport = {
@@ -6020,7 +6461,7 @@ export const viewChanged = {
 } as const;
 
 export const declarations = {
-  capabilities: [authLogin, historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, programUpgrade, projectCreate, projectList, projectRebind, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, sessionList, sessionRevoke, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
+  capabilities: [authLogin, historyQuery, issueAdvance, issueClaim, issueCreate, issueFinish, issueGet, issueImport, issueLink, issueList, issueReady, issueRelease, issueUpdate, issuesFinish, mcpServe, notificationCreate, notificationDelete, notificationList, notificationTest, notificationUpdate, programUpgrade, projectCreate, projectList, projectRebind, projectRename, projectUpdate, serverPair, serverSignOut, serverStart, serverStatus, serverStop, sessionList, sessionRevoke, tokenCreate, tokenList, tokenRevoke, viewDelete, viewList, viewRename, viewSave, workspaceExport, workspaceImport, workspaceInit, workspaceInitText, workspaceInstructions, workspaceVerify],
   events: [issueChanged, viewChanged],
 } as const;
 

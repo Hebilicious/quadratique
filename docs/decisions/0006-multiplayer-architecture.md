@@ -67,8 +67,10 @@ single-binary VPS/Docker self-hosting story, without maintaining two divergent b
   the same team or company, overseeing agents that do most of the implementation work. Keep
   `is_human()` permissive: any authenticated human member can release a stuck claim, update an
   issue, or resolve a decision.
-- **No baked-in communication features.** Notifications, mentions, online presence, and
-  private-vs-shared saved-view permissions remain non-goals.
+- **No baked-in communication features.** Chat, mentions, online presence, and private-vs-shared
+  saved-view permissions remain non-goals. Hosted workspaces support opt-in, admin-managed
+  outgoing webhook notifications (`notification.*`) for high-signal events while remaining quiet
+  by default.
 - **Public automation contract = AcidCat `issue.changed` + `history.query`, not internal patches.**
   External scripts and bots subscribe to the AcidCat-versioned `issue.changed` event stream and
   query `history.query`. Internal storage patches (`events.patch`) stay private to the store so

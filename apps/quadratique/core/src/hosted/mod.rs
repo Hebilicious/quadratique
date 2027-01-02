@@ -1,5 +1,11 @@
 pub mod config;
+pub mod notify;
 pub mod web;
+
+pub use notify::{
+    Notification, NotificationEvent, NotificationHub, NotificationSink, Notifier, SinkFormat,
+    StoredSink, WebhookFormatter, redact_webhook_host, validate_webhook_url,
+};
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -17,8 +23,10 @@ use subtle::ConstantTimeEq as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
-    ACTOR_HEADER, AuthSessionInfo, Context, CredentialCreateError, CredentialStore, GitRuntime,
-    SessionStore, Token, caller_of,
+    ACTOR_HEADER, AuthSessionInfo, Context, CreateNotificationSink, CredentialCreateError,
+    CredentialStore, GitRuntime, NotificationSinkSummary, NotificationStore,
+    NotificationStoreError, NotificationTestResult, SessionStore, Token, UpdateNotificationSink,
+    caller_of,
 };
 use crate::auth::csrf::{
     OAUTH_STATE_COOKIE_NAME, Origin, SESSION_COOKIE_NAME, clear_cookie, cookie_value,
@@ -35,7 +43,7 @@ use crate::auth::store::{
 };
 use crate::auth::{format_utc_seconds, hex_lower, new_api_token_value, plus_seconds};
 use crate::domain::{Actor, Binding, Caller, Principal, WorkingCopy, is_valid_token_label};
-use crate::forge::{ForgeService, WebhookError};
+use crate::forge::{ForgeHttpClient, ForgeService, WebhookError};
 use crate::store::{MAX_IMPORT_COMPRESSED_BYTES, Store, StoreError, prepare_import_bytes};
 
 pub const API_BASE: &str = "/api";
@@ -243,6 +251,7 @@ pub struct HostedCoreConfig {
     pub token_files: Option<Arc<dyn TokenFileCreator>>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<Arc<ForgeService>>,
+    pub notify_http: Option<Arc<dyn ForgeHttpClient>>,
     pub bootstrap_token: Option<String>,
 }
 
@@ -369,6 +378,7 @@ pub struct HostedCore {
     git: Arc<dyn GitRuntime>,
     config: HostedCoreConfig,
     revocations: Arc<dyn RevocationSink>,
+    notifications: Option<Arc<NotificationHub>>,
 }
 
 impl HostedCore {
@@ -379,13 +389,25 @@ impl HostedCore {
         config: HostedCoreConfig,
         revocations: Arc<dyn RevocationSink>,
     ) -> Self {
+        let notifications = config.notify_http.clone().map(|http| {
+            Arc::new(NotificationHub::new(
+                store.clone(),
+                http,
+                Arc::clone(&config.public_origin),
+            ))
+        });
         Self {
             store,
             app,
             git,
             config,
             revocations,
+            notifications,
         }
+    }
+
+    pub fn notifications(&self) -> Option<&Arc<NotificationHub>> {
+        self.notifications.as_ref()
     }
 
     pub fn store(&self) -> &Store {
@@ -492,6 +514,13 @@ impl HostedCore {
                 user_id: identity.user_id.clone(),
                 revocations: Arc::clone(&self.revocations),
             }));
+            if let Some(hub) = &self.notifications {
+                ctx = ctx.with_notifications(Arc::new(HostedNotificationStore {
+                    hub: Arc::clone(hub),
+                    role,
+                    actor_name: identity.login.clone(),
+                }));
+            }
         }
         Ok(ctx)
     }
@@ -904,6 +933,9 @@ impl HostedCore {
                     Ok(report) => {
                         if let Some(forge) = &self.config.forge {
                             forge.clear_caches();
+                        }
+                        if let Some(hub) = &self.notifications {
+                            let _ = hub.disable_all_on_import().await;
                         }
                         HostedResponse::json(
                             StatusCode::OK,
@@ -1803,6 +1835,78 @@ impl SessionStore for HostedSessionStore {
                 Err(error) => Err(error.to_string()),
             }
         })
+    }
+}
+
+struct HostedNotificationStore {
+    hub: Arc<NotificationHub>,
+    role: Role,
+    actor_name: Option<String>,
+}
+
+impl HostedNotificationStore {
+    fn require_admin(&self) -> Result<(), NotificationStoreError> {
+        if self.role == Role::Admin {
+            Ok(())
+        } else {
+            Err(NotificationStoreError::AdminOnly)
+        }
+    }
+}
+
+impl NotificationStore for HostedNotificationStore {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<NotificationSinkSummary>, NotificationStoreError>> {
+        if let Err(err) = self.require_admin() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let hub = Arc::clone(&self.hub);
+        Box::pin(async move { hub.list().await })
+    }
+
+    fn create<'a>(
+        &'a self,
+        input: CreateNotificationSink,
+    ) -> BoxFuture<'a, Result<NotificationSinkSummary, NotificationStoreError>> {
+        if let Err(err) = self.require_admin() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let hub = Arc::clone(&self.hub);
+        let actor_name = self.actor_name.clone();
+        Box::pin(async move { hub.create(actor_name, input).await })
+    }
+
+    fn update<'a>(
+        &'a self,
+        input: UpdateNotificationSink,
+    ) -> BoxFuture<'a, Result<NotificationSinkSummary, NotificationStoreError>> {
+        if let Err(err) = self.require_admin() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let hub = Arc::clone(&self.hub);
+        let actor_name = self.actor_name.clone();
+        Box::pin(async move { hub.update(actor_name, input).await })
+    }
+
+    fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, NotificationStoreError>> {
+        if let Err(err) = self.require_admin() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let hub = Arc::clone(&self.hub);
+        let id = id.to_owned();
+        Box::pin(async move { hub.delete(&id).await })
+    }
+
+    fn test<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<NotificationTestResult, NotificationStoreError>> {
+        if let Err(err) = self.require_admin() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
+        let hub = Arc::clone(&self.hub);
+        let actor_name = self.actor_name.clone();
+        let id = id.to_owned();
+        Box::pin(async move { hub.test(actor_name, &id).await })
     }
 }
 

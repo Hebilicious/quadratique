@@ -16,6 +16,7 @@ pub mod landings;
 mod lifecycle;
 mod links;
 mod model;
+mod notifications;
 pub mod ports;
 mod projects;
 mod sessions;
@@ -48,8 +49,10 @@ pub use changed::{
     load_initial_deltas, prepare_changed_delta, project_changed_payload, project_filtered_changed,
 };
 pub use ports::{
-    AdvanceGitError, AuthSessionInfo, CredentialCreateError, CredentialStore,
-    DeployedCommitHistory, GitRuntime, GitWorkLinks, NoGit, SessionStore, Token,
+    AdvanceGitError, AuthSessionInfo, CreateNotificationSink, CredentialCreateError,
+    CredentialStore, DeployedCommitHistory, GitRuntime, GitWorkLinks, NoGit,
+    NotificationSinkSummary, NotificationStore, NotificationStoreError, NotificationTestResult,
+    SessionStore, Token, UpdateNotificationSink,
 };
 pub use views::{ChangedPayload as ViewChangedPayload, is_view_operation, project_view_changed};
 
@@ -61,6 +64,7 @@ pub struct Context {
     git: Arc<dyn GitRuntime>,
     credentials: Option<Arc<dyn CredentialStore>>,
     sessions: Option<Arc<dyn SessionStore>>,
+    notifications: Option<Arc<dyn NotificationStore>>,
     revoked: Option<CancellationToken>,
 }
 
@@ -72,6 +76,7 @@ impl Context {
             git: Arc::new(NoGit),
             credentials: None,
             sessions: None,
+            notifications: None,
             revoked: None,
         }
     }
@@ -90,6 +95,13 @@ impl Context {
     pub fn with_sessions(self, sessions: Arc<dyn SessionStore>) -> Context {
         Context {
             sessions: Some(sessions),
+            ..self
+        }
+    }
+
+    pub fn with_notifications(self, notifications: Arc<dyn NotificationStore>) -> Context {
+        Context {
+            notifications: Some(notifications),
             ..self
         }
     }
@@ -114,6 +126,14 @@ impl Context {
     fn sessions(&self) -> Result<&dyn SessionStore, Refused> {
         self.sessions.as_deref().ok_or_else(|| {
             Refused::defect("this route has no sessions: only hosted sessions can be managed")
+        })
+    }
+
+    fn notifications(&self) -> Result<&dyn NotificationStore, Refused> {
+        self.notifications.as_deref().ok_or_else(|| {
+            Refused::defect(
+                "this route has no notifications: only hosted workspaces manage notification sinks",
+            )
         })
     }
 
@@ -224,6 +244,11 @@ pub fn application() -> Result<Arc<Application<Context>>, Vec<String>> {
         .capability(tokens::revoke())
         .capability(sessions::list())
         .capability(sessions::revoke())
+        .capability(notifications::list())
+        .capability(notifications::create())
+        .capability(notifications::update())
+        .capability(notifications::delete())
+        .capability(notifications::test())
         .capability(views::list())
         .capability(views::save())
         .capability(views::rename())

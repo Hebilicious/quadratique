@@ -173,3 +173,97 @@ pub trait SessionStore: Send + Sync {
 
     fn revoke<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, Result<bool, String>>;
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSinkSummary {
+    pub id: String,
+    pub name: String,
+    pub format: String,
+    pub url_host: String,
+    pub has_secret: bool,
+    pub events: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateNotificationSink {
+    pub name: String,
+    pub url: String,
+    pub format: Option<crate::hosted::SinkFormat>,
+    pub secret: Option<String>,
+    pub events: Option<Vec<crate::hosted::NotificationEvent>>,
+    pub project: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNotificationSink {
+    pub id: String,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub format: Option<crate::hosted::SinkFormat>,
+    pub secret: Option<String>,
+    pub clear_secret: bool,
+    pub events: Option<Vec<crate::hosted::NotificationEvent>>,
+    pub project: Option<String>,
+    pub clear_project: bool,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationTestResult {
+    pub id: String,
+    pub delivered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotificationStoreError {
+    #[error("admin role required")]
+    AdminOnly,
+    #[error("no {kind} {id}")]
+    NotFound {
+        kind: crate::store::Kind,
+        id: String,
+    },
+    #[error("a notification sink already has the name {0}")]
+    NameTaken(String),
+    #[error("at most {0} notification sinks are allowed per workspace")]
+    TooManySinks(usize),
+    #[error("invalid webhook URL: {0}")]
+    InvalidWebhookUrl(String),
+    #[error("{0}")]
+    Defect(String),
+}
+
+pub trait NotificationStore: Send + Sync {
+    fn list(&self) -> BoxFuture<'_, Result<Vec<NotificationSinkSummary>, NotificationStoreError>>;
+
+    fn create<'a>(
+        &'a self,
+        input: CreateNotificationSink,
+    ) -> BoxFuture<'a, Result<NotificationSinkSummary, NotificationStoreError>>;
+
+    fn update<'a>(
+        &'a self,
+        input: UpdateNotificationSink,
+    ) -> BoxFuture<'a, Result<NotificationSinkSummary, NotificationStoreError>>;
+
+    fn delete<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<bool, NotificationStoreError>>;
+
+    fn test<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<NotificationTestResult, NotificationStoreError>>;
+}

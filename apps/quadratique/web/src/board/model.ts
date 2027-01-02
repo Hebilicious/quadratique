@@ -234,7 +234,7 @@ export const FailureSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("HumanOnly") }),
   Schema.Struct({
     _tag: Schema.Literal("NotFound"),
-    kind: Schema.Literals(["issue", "project", "view", "session"]),
+    kind: Schema.Literals(["issue", "project", "view", "session", "notification"]),
     id: Schema.String,
   }),
   Schema.Struct({

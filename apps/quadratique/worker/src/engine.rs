@@ -27,9 +27,9 @@ use quadratique_core::forge::{
     ForgeHttpClient, ForgeService, ForgeWebhookSecrets, ReconcileReport,
 };
 use quadratique_core::hosted::{
-    AUTH_BASE, CfAccessConfig, HostedCore, HostedCoreConfig, HostedResponse, OAuthConfig,
-    STORE_BASE, SURFACE_TARGETS, SurfaceTarget, WEBHOOKS_BASE, is_event_stream_headers,
-    is_ws_upgrade_parts, path_has_prefix,
+    AUTH_BASE, CfAccessConfig, HostedCore, HostedCoreConfig, HostedResponse, Notification,
+    Notifier, OAuthConfig, STORE_BASE, SURFACE_TARGETS, SurfaceTarget, WEBHOOKS_BASE,
+    is_event_stream_headers, is_ws_upgrade_parts, path_has_prefix,
 };
 use quadratique_core::store::backend::{BackendWork, ReadWork, WriteWork};
 use quadratique_core::store::migrate::MIGRATIONS;
@@ -237,6 +237,7 @@ pub struct WorkspaceEngineConfig {
     pub bootstrap_token: Option<String>,
     pub device_poll_interval_secs: Option<i64>,
     pub forge: Option<WorkspaceForgeConfig>,
+    pub notify_http: Option<Arc<dyn ForgeHttpClient>>,
 }
 
 pub struct WorkspaceForgeConfig {
@@ -245,12 +246,15 @@ pub struct WorkspaceForgeConfig {
     pub webhook_secrets: ForgeWebhookSecrets,
 }
 
+pub type NotificationSpawner = Arc<dyn Fn(Arc<Notifier>, Vec<Notification>) + Send + Sync>;
+
 pub struct WorkspaceEngine<B> {
     driver: Arc<DoStoreDriver<B>>,
     core: Arc<HostedCore>,
     forge: Option<Arc<ForgeService>>,
     host: Arc<dyn DoHost>,
     board_state: Mutex<Option<BoardSnapshotState>>,
+    notify_spawner: Option<NotificationSpawner>,
 }
 
 impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
@@ -290,6 +294,7 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
                 token_files: None,
                 device_poll_interval_secs: config.device_poll_interval_secs,
                 forge: forge.clone(),
+                notify_http: config.notify_http,
                 bootstrap_token: config.bootstrap_token,
             },
             revocations,
@@ -300,7 +305,13 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
             forge,
             host,
             board_state: Mutex::new(None),
+            notify_spawner: None,
         })
+    }
+
+    pub fn with_notify_spawner(mut self, spawner: NotificationSpawner) -> Self {
+        self.notify_spawner = Some(spawner);
+        self
     }
 
     pub async fn bootstrap(&self) -> Result<(), String> {
@@ -825,6 +836,37 @@ impl<B: SqlBackend + Send + 'static> WorkspaceEngine<B> {
         self.prime_warm_board_state(&pending);
         for commit in &pending {
             self.broadcast_commit(commit);
+        }
+        self.dispatch_notifications(&pending);
+    }
+
+    fn dispatch_notifications(&self, pending: &[Commit]) {
+        let (Some(hub), Some(spawner)) = (self.core.notifications(), &self.notify_spawner) else {
+            return;
+        };
+        let notifier = match self
+            .driver
+            .with_backend(|backend| hub.sync_notifier_from_backend(backend))
+        {
+            Ok(notifier) => notifier,
+            Err(_) => return,
+        };
+        if !pending.iter().any(|commit| notifier.may_trigger(commit)) {
+            return;
+        }
+        let notifications = self.driver.with_backend(|backend| {
+            let mut batch = Vec::new();
+            for commit in pending {
+                if notifier.may_trigger(commit)
+                    && let Ok(found) = notifier.detect_with_backend(commit, backend)
+                {
+                    batch.extend(found);
+                }
+            }
+            batch
+        });
+        if !notifications.is_empty() {
+            spawner(notifier, notifications);
         }
     }
 

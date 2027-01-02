@@ -173,6 +173,9 @@
       "minLength": 1,
       "type": "string"
     },
+    "AdminOnly": {
+      "type": "object"
+    },
     "AsOf": {
       "anyOf": [
         {
@@ -1031,7 +1034,8 @@
             "issue",
             "project",
             "view",
-            "session"
+            "session",
+            "notification"
           ],
           "type": "string"
         }
@@ -1077,6 +1081,99 @@
         "at"
       ],
       "type": "object"
+    },
+    "NotificationEvent": {
+      "description": "High-signal commit event that can trigger an outgoing notification.",
+      "enum": [
+        "human_assigned",
+        "decision_needed",
+        "review_requested",
+        "checks_failed"
+      ],
+      "type": "string"
+    },
+    "NotificationFormat": {
+      "description": "Payload format for an outgoing notification sink: canonical JSON (`json`) or Discord embed (`discord`).",
+      "enum": [
+        "json",
+        "discord"
+      ],
+      "type": "string"
+    },
+    "NotificationSink": {
+      "description": "Redacted summary of a configured outgoing notification sink. Destination path, query, tokens, and signing secrets are write-only and never returned.",
+      "properties": {
+        "createdAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "createdBy": {
+          "$ref": "#/$defs/ActorName"
+        },
+        "enabled": {
+          "description": "False when delivery to this sink is paused.",
+          "type": "boolean"
+        },
+        "events": {
+          "description": "Events that trigger this sink.",
+          "items": {
+            "$ref": "#/$defs/NotificationEvent"
+          },
+          "maxItems": 4,
+          "type": "array"
+        },
+        "format": {
+          "$ref": "#/$defs/NotificationFormat"
+        },
+        "hasSecret": {
+          "description": "True when an HMAC-SHA256 signing secret is configured.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/NotificationSinkId"
+        },
+        "name": {
+          "$ref": "#/$defs/NotificationSinkName"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectKey"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/Time"
+        },
+        "updatedBy": {
+          "$ref": "#/$defs/ActorName"
+        },
+        "urlHost": {
+          "description": "HTTPS host of the configured destination URL (path and query redacted).",
+          "maxLength": 255,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "format",
+        "urlHost",
+        "hasSecret",
+        "events",
+        "enabled",
+        "createdAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "NotificationSinkId": {
+      "description": "Stable server-assigned id of a notification sink, such as `snk_...`.",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    },
+    "NotificationSinkName": {
+      "description": "Unique lowercase slug name of a notification sink, such as `ops-discord` or `ci-webhook`.",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "type": "string"
     },
     "Principal": {
       "description": "Verified caller identity stamped by the server from authentication.",
@@ -3228,6 +3325,329 @@
       "audience": [
         "cli"
       ]
+    },
+    "notification.create": {
+      "description": "Create an outgoing notification sink for this hosted workspace. Hosted admin only. Destination URLs must be public HTTPS endpoints on port 443 (no HTTP, IP literals, loopback, private ranges, credentials, or fragments; Discord format requires a Discord webhook URL). At most 20 sinks per workspace (`TooManySinks`).",
+      "audience": [
+        "cli",
+        "socket"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Whether delivery to this sink is enabled. Default: true.",
+            "type": "boolean"
+          },
+          "events": {
+            "description": "Events that trigger this sink. Default: all four high-signal events.",
+            "items": {
+              "$ref": "#/$defs/NotificationEvent"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "format": {
+            "$ref": "#/$defs/NotificationFormat"
+          },
+          "name": {
+            "$ref": "#/$defs/NotificationSinkName"
+          },
+          "project": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "secret": {
+            "description": "Optional HMAC-SHA256 signing secret sent as `X-Quadratique-Signature-256` (write-only).",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "description": "Public HTTPS destination URL (write-only; never returned after creation).",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "NotificationCreateInput",
+        "type": "object"
+      },
+      "output": {
+        "$ref": "#/$defs/NotificationSink"
+      },
+      "failures": {
+        "AdminOnly": {
+          "$ref": "#/$defs/AdminOnly"
+        },
+        "InvalidWebhookUrl": {
+          "properties": {
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NameTaken": {
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/NotificationSinkName"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        },
+        "TooManySinks": {
+          "properties": {
+            "most": {
+              "const": 20,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "most"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    "notification.delete": {
+      "description": "Delete a configured outgoing notification sink immediately, removing its URL and secret from the workspace store. Hosted admin only.",
+      "audience": [
+        "cli",
+        "socket"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/NotificationSinkId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NotificationDeleteInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/$defs/NotificationSinkId"
+          }
+        },
+        "required": [
+          "id",
+          "deleted"
+        ],
+        "title": "NotificationDeleted",
+        "type": "object"
+      },
+      "failures": {
+        "AdminOnly": {
+          "$ref": "#/$defs/AdminOnly"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        }
+      }
+    },
+    "notification.list": {
+      "description": "List configured outgoing notification sinks for this hosted workspace. Hosted admin only. Destination URL paths, queries, and signing secrets are write-only and redacted to `urlHost` and `hasSecret`. Changes nothing.",
+      "audience": [
+        "cli",
+        "socket"
+      ],
+      "output": {
+        "properties": {
+          "items": {
+            "description": "Configured notification sinks, ordered by name.",
+            "items": {
+              "$ref": "#/$defs/NotificationSink"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "NotificationList",
+        "type": "object"
+      },
+      "failures": {
+        "AdminOnly": {
+          "$ref": "#/$defs/AdminOnly"
+        }
+      },
+      "readOnly": true
+    },
+    "notification.test": {
+      "description": "Send a fixed synthetic test notification to a configured sink through the normal formatter and SSRF-hardened delivery policy. Hosted admin only. Answers only `delivered` and the HTTP `status` (never response bodies or transport diagnostics).",
+      "audience": [
+        "cli",
+        "socket"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/NotificationSinkId"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NotificationTestInput",
+        "type": "object"
+      },
+      "output": {
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/$defs/NotificationSinkId"
+          },
+          "status": {
+            "description": "HTTP response status returned by the destination, when a response was received.",
+            "maximum": 599,
+            "minimum": 100,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "delivered"
+        ],
+        "title": "NotificationTestResult",
+        "type": "object"
+      },
+      "failures": {
+        "AdminOnly": {
+          "$ref": "#/$defs/AdminOnly"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        }
+      }
+    },
+    "notification.update": {
+      "description": "Update an existing outgoing notification sink. Hosted admin only. Omitted `url` or `secret` keeps the stored value; pass `clearSecret: true` to remove the signing secret, or `clearProject: true` to clear project scoping.",
+      "audience": [
+        "cli",
+        "socket"
+      ],
+      "input": {
+        "additionalProperties": false,
+        "properties": {
+          "clearProject": {
+            "default": false,
+            "description": "Remove project scoping so the sink receives events from all projects.",
+            "type": "boolean"
+          },
+          "clearSecret": {
+            "default": false,
+            "description": "Remove the stored signing secret.",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "Enable or pause delivery to this sink.",
+            "type": "boolean"
+          },
+          "events": {
+            "description": "Replacement set of events that trigger this sink.",
+            "items": {
+              "$ref": "#/$defs/NotificationEvent"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array"
+          },
+          "format": {
+            "$ref": "#/$defs/NotificationFormat"
+          },
+          "id": {
+            "$ref": "#/$defs/NotificationSinkId"
+          },
+          "name": {
+            "$ref": "#/$defs/NotificationSinkName"
+          },
+          "project": {
+            "$ref": "#/$defs/ProjectKey"
+          },
+          "secret": {
+            "description": "Replacement HMAC-SHA256 signing secret (write-only).",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "description": "Replacement public HTTPS destination URL (write-only).",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "NotificationUpdateInput",
+        "type": "object"
+      },
+      "output": {
+        "$ref": "#/$defs/NotificationSink"
+      },
+      "failures": {
+        "AdminOnly": {
+          "$ref": "#/$defs/AdminOnly"
+        },
+        "InvalidWebhookUrl": {
+          "properties": {
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NameTaken": {
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/NotificationSinkName"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "NotFound": {
+          "$ref": "#/$defs/NotFound"
+        }
+      }
     },
     "program.upgrade": {
       "description": "Install the latest release of Quadratique over this binary. Finds the latest release with the GitHub API, downloads this platform's archive from github.com, checks it against the SHA-256 that the API gives for it, runs the new binary with --version in an empty environment, renames it over this one, and stops the server of this home if it ran the replaced file: before the rename it reads, on the home's socket, the server's generation, the file it runs and its flags, and after it asks that generation to stop. It starts no server: its warning gives the server.start command with the same flags, or says to restart the unit that ran it in the foreground. A server that runs another file is left running. Any failure before the rename leaves this binary in place. It refuses a binary inside a git working tree, an install folder that other accounts can write, a store that the release cannot open, and to run as root. When mise or cargo installed this binary, it replaces nothing and gives that manager's command. It never downgrades unless given `allow-downgrade`. Then it reads the main checkout of each project's repository, as init --dry-run does, and lists the repositories whose skill is older than the new build, with the command to run in each, and the skill files a person changed, with the command that prints the new text to merge into them. It writes into no repository. Neither `check` nor `skills` starts a server: the home's server lists the projects when it runs; otherwise the command reads the store file once, read-only.",

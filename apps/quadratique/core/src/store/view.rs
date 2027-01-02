@@ -256,15 +256,7 @@ impl<'c> View<'c> {
     }
 
     pub(crate) fn resolve_live_project_id(&self, key: &str) -> Result<Option<i64>, StoreError> {
-        if let Some(row) = self.row("SELECT id FROM projects WHERE key = ?", &[key.into()])? {
-            return Ok(Some(Cells(&row).int(0)));
-        }
-        Ok(self
-            .row(
-                "SELECT project_id FROM project_old_keys WHERE key = ?",
-                &[key.into()],
-            )?
-            .map(|row| Cells(&row).int(0)))
+        resolve_live_project_id(self.backend, key)
     }
 
     pub(crate) fn resolve_issue_id(&self, id: &str) -> Result<Option<i64>, StoreError> {
@@ -1790,6 +1782,21 @@ fn parse_issue_cursor(cursor: &str) -> Result<(f64, String, i64), StoreError> {
         return Err(StoreError::BadCursor);
     }
     Ok((order, project.to_owned(), number))
+}
+
+pub(crate) fn resolve_live_project_id(
+    backend: &dyn SqlBackend,
+    key: &str,
+) -> Result<Option<i64>, StoreError> {
+    if let Some(row) = backend.query_one("SELECT id FROM projects WHERE key = ?", &[key.into()])? {
+        return Ok(Some(Cells(&row).int(0)));
+    }
+    Ok(backend
+        .query_one(
+            "SELECT project_id FROM project_old_keys WHERE key = ?",
+            &[key.into()],
+        )?
+        .map(|row| Cells(&row).int(0)))
 }
 
 pub(crate) fn parse_issue_key_number(id: &str) -> Option<(&str, i64)> {

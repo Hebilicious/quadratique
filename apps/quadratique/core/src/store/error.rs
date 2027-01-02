@@ -7,6 +7,7 @@ pub enum Kind {
     Issue,
     View,
     Session,
+    Notification,
 }
 
 impl fmt::Display for Kind {
@@ -16,6 +17,7 @@ impl fmt::Display for Kind {
             Kind::Issue => "issue",
             Kind::View => "view",
             Kind::Session => "session",
+            Kind::Notification => "notification",
         })
     }
 }

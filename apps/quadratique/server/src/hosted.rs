@@ -18,15 +18,17 @@ use quadratique_core::app::{GitRuntime, NoGit, application};
 use quadratique_core::auth::csrf::{Origin, parse_https_or_loopback_uri};
 use quadratique_core::auth::oauth::OAuthProviderConfig;
 use quadratique_core::auth::store::AuthError;
-use quadratique_core::forge::ForgeService;
+use quadratique_core::forge::{ForgeHttpClient, ForgeService};
 use quadratique_core::hosted::config as hosted_config;
 pub use quadratique_core::hosted::config::{
     DEFAULT_RECONCILE_INTERVAL, ParsedForgeOptions as HostedForgeOptions,
 };
+use quadratique_core::hosted::notify::NotificationHub;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_rustls::TlsAcceptor;
@@ -39,7 +41,7 @@ use crate::hosted_auth::{
 use crate::pairing::answer as text_response;
 use crate::serve::{self, Served};
 use crate::server::{self, DATABASE_FILE, LOCK_FILE, ServerError};
-use crate::store::{SCHEMA_VERSION, Store, StoreError, refuse_git_work_tree};
+use crate::store::{Commit, SCHEMA_VERSION, Store, StoreError, refuse_git_work_tree};
 use crate::web::{self, WebApp};
 
 pub const HEALTH_PATH: &str = "/health";
@@ -460,10 +462,18 @@ pub struct HostedServer {
     served: Option<Served>,
     reconcile_stop: CancellationToken,
     reconcile_task: Option<JoinHandle<()>>,
+    notify_task: Option<JoinHandle<()>>,
 }
 
 impl HostedServer {
     pub async fn start(options: HostedServerOptions) -> Result<Self, HostedError> {
+        Self::start_with_notify_http(options, None).await
+    }
+
+    async fn start_with_notify_http(
+        options: HostedServerOptions,
+        notify_http_override: Option<Arc<dyn ForgeHttpClient>>,
+    ) -> Result<Self, HostedError> {
         validate_transport_mode(options.tls.is_some(), options.behind_proxy)?;
         if let Some(origin) = &options.public_origin {
             validate_origin_for_tls(origin, options.tls.is_some())?;
@@ -538,6 +548,8 @@ impl HostedServer {
             }
             .into_config(oa.http_override.unwrap_or_else(|| http_client.clone()))
         });
+        let notify_http: Arc<dyn ForgeHttpClient> =
+            notify_http_override.unwrap_or_else(|| Arc::new(http_client.webhook_client()));
         let auth_config = HostedAuthConfig {
             public_origin: Arc::clone(&public_origin_cell),
             cf_access,
@@ -545,6 +557,7 @@ impl HostedServer {
             data_folder: Some(canonical_dir.clone()),
             device_poll_interval_secs: options.device_poll_interval_secs,
             forge: forge.clone(),
+            notify_http: Some(notify_http),
             bootstrap_token: options.bootstrap_token,
         };
 
@@ -570,6 +583,17 @@ impl HostedServer {
         });
         let _ = public_origin_cell.set(public_origin.clone());
 
+        let reconcile_stop = CancellationToken::new();
+        let notify_task = auth.core().notifications().map(|hub| {
+            let (_, notify_rx) = store.subscribe_at();
+            spawn_notify_loop(
+                auth.core().store().clone(),
+                notify_rx,
+                Arc::clone(hub),
+                reconcile_stop.clone(),
+            )
+        });
+
         let routes = auth.routes(vec![
             (HEALTH_PATH.into(), Arc::new(HealthHandler)),
             (web::APP_BASE.into(), web::files(options.web_app)),
@@ -582,7 +606,6 @@ impl HostedServer {
             options.request_limit,
         )?;
 
-        let reconcile_stop = CancellationToken::new();
         let reconcile_task = forge_runtime_info.and_then(|(service, interval)| {
             interval.map(|every| spawn_reconcile_loop(service, every, reconcile_stop.clone()))
         });
@@ -598,6 +621,7 @@ impl HostedServer {
             served: Some(served),
             reconcile_stop,
             reconcile_task,
+            notify_task,
         })
     }
 
@@ -643,6 +667,13 @@ impl HostedServer {
         {
             handle.abort();
         }
+        if let Some(mut handle) = self.notify_task.take()
+            && tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+        {
+            handle.abort();
+        }
     }
 }
 
@@ -650,6 +681,9 @@ impl Drop for HostedServer {
     fn drop(&mut self) {
         self.reconcile_stop.cancel();
         if let Some(handle) = self.reconcile_task.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.notify_task.take() {
             handle.abort();
         }
     }
@@ -866,6 +900,73 @@ impl Handler for HealthHandler {
         };
         Box::pin(std::future::ready(resp))
     }
+}
+
+fn spawn_notify_loop(
+    store: quadratique_core::store::Store,
+    mut rx: broadcast::Receiver<Commit>,
+    hub: Arc<NotificationHub>,
+    stop: CancellationToken,
+) -> JoinHandle<()> {
+    const MAX_IN_FLIGHT_DELIVERIES: usize = 8;
+
+    tokio::spawn(async move {
+        let concurrency = Arc::new(Semaphore::new(MAX_IN_FLIGHT_DELIVERIES));
+
+        loop {
+            let commit = tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                received = rx.recv() => match received {
+                    Ok(commit) => commit,
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("quadratique server notify lagged by {skipped} commits");
+                        continue;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            };
+
+            let notifier = match hub.current_notifier().await {
+                Ok(n) => n,
+                Err(err) => {
+                    eprintln!("quadratique server notify load failed: {err}");
+                    continue;
+                }
+            };
+            if !notifier.may_trigger(&commit) {
+                continue;
+            }
+
+            let notifier_for_read = Arc::clone(&notifier);
+            let commit_for_read = commit.clone();
+            let notifications = match store
+                .unversioned_read(move |db| {
+                    notifier_for_read.detect_with_backend(&commit_for_read, db)
+                })
+                .await
+            {
+                Ok(items) => items,
+                Err(err) => {
+                    eprintln!("quadratique server notify detect failed: {err}");
+                    continue;
+                }
+            };
+            if notifications.is_empty() {
+                continue;
+            }
+
+            let permits = Arc::clone(&concurrency);
+            tokio::spawn(async move {
+                let Ok(_permit) = permits.acquire_owned().await else {
+                    return;
+                };
+                for err in notifier.deliver_all(notifications).await {
+                    eprintln!("quadratique server notify delivery failed: {err}");
+                }
+            });
+        }
+    })
 }
 
 fn spawn_reconcile_loop(
@@ -1597,5 +1698,172 @@ mod tests {
         *http.body.lock().unwrap() = r#"{"keys":["k3"]}"#;
         assert_eq!(provider.refresh_jwks().await.unwrap(), r#"{"keys":["k2"]}"#);
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn hosted_server_dispatches_runtime_created_sinks_asynchronously_without_failing_commits()
+    {
+        use std::sync::{Arc, Mutex};
+
+        use futures::future::BoxFuture;
+        use quadratique_core::app::CreateNotificationSink;
+        use quadratique_core::forge::{ForgeHttpClient, ForgeHttpRequest, ForgeHttpResponse};
+        use tokio::sync::Notify;
+
+        use super::{HostedServer, HostedServerOptions};
+        use crate::store::{Author, Call, NewIssue, Project, Workflow, WorkflowStatus};
+        use crate::web::WebApp;
+
+        struct FailingMockHttp {
+            requests: Mutex<Vec<ForgeHttpRequest>>,
+            received: Notify,
+        }
+
+        impl ForgeHttpClient for FailingMockHttp {
+            fn send<'a>(
+                &'a self,
+                request: ForgeHttpRequest,
+            ) -> BoxFuture<'a, Result<ForgeHttpResponse, String>> {
+                Box::pin(async move {
+                    self.requests.lock().unwrap().push(request);
+                    self.received.notify_one();
+                    Err("simulated webhook outage".into())
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let web_dir = dir.path().join("web");
+        std::fs::create_dir_all(&web_dir).expect("web dir");
+        std::fs::write(web_dir.join("index.html"), "<html>ok</html>").expect("index");
+
+        let mock_http = Arc::new(FailingMockHttp {
+            requests: Mutex::new(Vec::new()),
+            received: Notify::new(),
+        });
+        let options = HostedServerOptions {
+            data_dir,
+            listen: "127.0.0.1:0".parse().expect("loopback"),
+            public_origin: Some(super::Origin::parse("https://board.example.com").unwrap()),
+            tls: None,
+            behind_proxy: true,
+            web_app: WebApp::Directory(web_dir),
+            max_connections: 32,
+            request_limit: Duration::from_secs(5),
+            cf_access: None,
+            oauth: None,
+            allow_token_only: true,
+            bootstrap_token: None,
+            forge: None,
+            device_poll_interval_secs: None,
+            extra_root_certs: Vec::new(),
+        };
+
+        let server = HostedServer::start_with_notify_http(
+            options,
+            Some(Arc::clone(&mock_http) as Arc<dyn ForgeHttpClient>),
+        )
+        .await
+        .expect("server starts");
+
+        server
+            .auth()
+            .core()
+            .notifications()
+            .expect("notification hub configured")
+            .create(
+                Some("admin".into()),
+                CreateNotificationSink {
+                    name: "ops-hook".into(),
+                    url: "https://hooks.example.com/quad".into(),
+                    format: Some(quadratique_core::hosted::SinkFormat::Json),
+                    secret: Some("server-hook-secret".into()),
+                    events: None,
+                    project: None,
+                    enabled: Some(true),
+                },
+            )
+            .await
+            .expect("sink created at runtime without restart");
+
+        let author = Author::new(r#"{"kind":"agent","name":"claude-code"}"#).unwrap();
+        let project = Project {
+            id: 0,
+            key: "QUA".into(),
+            old_keys: Vec::new(),
+            name: "Quadratique".into(),
+            repository: None,
+            remote: None,
+            default_branch: "main".into(),
+            extra: "{}".into(),
+            workflow: Workflow {
+                statuses: vec![
+                    WorkflowStatus {
+                        key: "todo".into(),
+                        name: "Todo".into(),
+                        category: "unstarted".into(),
+                    },
+                    WorkflowStatus {
+                        key: "in-review".into(),
+                        name: "In Review".into(),
+                        category: "started".into(),
+                    },
+                    WorkflowStatus {
+                        key: "done".into(),
+                        name: "Done".into(),
+                        category: "completed".into(),
+                    },
+                ],
+                moves: serde_json::json!({
+                    "claim": "in-review",
+                    "review": "in-review",
+                    "merge": "done",
+                    "release": "todo",
+                })
+                .to_string(),
+            },
+        };
+        server
+            .store()
+            .write::<_, crate::store::StoreError, _>(
+                Call::new(author.clone(), "project.create"),
+                move |tx| tx.create_project(&project),
+            )
+            .await
+            .expect("project created");
+
+        let created = server
+            .store()
+            .write::<_, crate::store::StoreError, _>(Call::new(author, "issue.create"), move |tx| {
+                tx.create_issue(&NewIssue {
+                    project: "QUA".into(),
+                    title: "Verify non-blocking notify".into(),
+                    status: "todo".into(),
+                    priority: 2,
+                    labels: Vec::new(),
+                    assignee: Some(r#"{"kind":"human","user":"heb"}"#.into()),
+                    created_by: r#"{"kind":"agent","name":"claude-code"}"#.into(),
+                    ..NewIssue::default()
+                })
+            })
+            .await
+            .expect("commit succeeds despite webhook failure");
+        assert_eq!(created.value.id(), "QUA-1");
+
+        tokio::time::timeout(Duration::from_secs(5), mock_http.received.notified())
+            .await
+            .expect("async webhook attempt observed");
+
+        let sent = mock_http.requests.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].url, "https://hooks.example.com/quad");
+        let payload: serde_json::Value =
+            serde_json::from_str(sent[0].body.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["event"], "human_assigned");
+        assert_eq!(payload["issue"]["id"], "QUA-1");
+        assert_eq!(payload["url"], "https://board.example.com/issues/QUA-1");
+
+        server.shutdown_draining(Duration::from_secs(2)).await;
     }
 }
